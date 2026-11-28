@@ -75,6 +75,20 @@ public final class DeviceLoginApprovalUrlCheck {
         refused("https://bo.example.org#fragment");
         refused("https://user:secret@bo.example.org");
 
+        section("A derived link is hedged by how likely it is to be the back office");
+        // The command used to print the PATH alone and explain that the back office is usually not the host
+        // --server points at -- while naming that host's origin inside the explanation. It knew a candidate
+        // and withheld it, so the operator retyped a URL they could have clicked, and a five-minute code
+        // expired while they did. A wrong guess costs a 404; that is the cheaper of the two.
+        check("a back-office host is recognised",
+              KbsCli.looksLikeBackOffice("https://backoffice.staging.kadampabookings.org"));
+        check("however it is spelled", KbsCli.looksLikeBackOffice("https://back-office.example.org"));
+        check("including the short form", KbsCli.looksLikeBackOffice("https://bo.example.org"));
+        check("case does not matter", KbsCli.looksLikeBackOffice("https://BackOffice.example.org"));
+        check("a front-office host is NOT, so its link is hedged",
+              !KbsCli.looksLikeBackOffice("https://staging.kadampabookings.org"));
+        check("and nothing is not", !KbsCli.looksLikeBackOffice(null));
+
         System.out.println();
         System.out.println("DeviceLoginApprovalUrlCheck: " + pass + " passed, " + fail + " failed");
         System.exit(fail == 0 ? 0 : 1);

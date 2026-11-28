@@ -75,11 +75,21 @@ public final class ReplCheck {
         }
 
         section("The session-wide defaults reach the commands typed often, and no others");
-        check("probe gets the server",
-              Arrays.asList(KbsCli.withReplDefaults(new String[]{"probe", "x"}, "wss://h", null, false))
+        // THE SERVER GOES TO ANONYMOUS LINES ONLY. A signed-in line connects with its own slot's server and
+        // reads --server for nothing but the mismatch guard, so an injected one could only ever agree or
+        // contradict -- and it contradicted: a repl started against the front-office host refused every
+        // line of a slot signed in against the back-office one, naming a --server nobody had written.
+        check("an anonymous probe gets the server, having no session to take one from",
+              Arrays.asList(KbsCli.withReplDefaults(new String[]{"probe", "x"}, "wss://h", null, true))
                   .containsAll(Arrays.asList("--server", "wss://h")));
-        check("query gets it too",
-              Arrays.asList(KbsCli.withReplDefaults(new String[]{"query", "-c", "x"}, "wss://h", null, false))
+        check("an anonymous query gets it too",
+              Arrays.asList(KbsCli.withReplDefaults(new String[]{"query", "-c", "x"}, "wss://h", null, true))
+                  .contains("--server"));
+        check("a SIGNED-IN probe does not: its slot carries the server",
+              !Arrays.asList(KbsCli.withReplDefaults(new String[]{"probe", "x"}, "wss://h", null, false))
+                  .contains("--server"));
+        check("nor a signed-in query",
+              !Arrays.asList(KbsCli.withReplDefaults(new String[]{"query", "-c", "x"}, "wss://h", null, false))
                   .contains("--server"));
         check("status does not — it takes neither and is typed rarely",
               KbsCli.withReplDefaults(new String[]{"status"}, "wss://h", "back-office", false).length == 1);
@@ -97,9 +107,11 @@ public final class ReplCheck {
         check("and it does still get the server, which --anonymous requires",
               Arrays.asList(KbsCli.withReplDefaults(
                   new String[]{"probe", "x", "--anonymous"}, "wss://h", "back-office", false)).contains("--server"));
-        check("a signed-in probe gets both",
+        // And a signed-in line gets NEITHER, which is the same rule twice: the slot it will use records both
+        // the arm and the host, so anything added here can only contradict the identity being asked as.
+        check("a signed-in probe gets neither — its slot carries both",
               Arrays.asList(KbsCli.withReplDefaults(new String[]{"probe", "x"}, "wss://h", "back-office", false))
-                  .containsAll(Arrays.asList("--server", "--audience")));
+                  .stream().noneMatch(a -> a.equals("--server") || a.equals("--audience")));
 
         section("A line that IS a statement goes to the server; a mistyped command does not");
         // Matched on the verb, not on "not a command I know" — that reading turns every typo into a
@@ -112,6 +124,23 @@ public final class ReplCheck {
         check("nor is a real one", !KbsCli.looksLikeDql("status"));
         check("nor a word merely starting with select", !KbsCli.looksLikeDql("selected"));
         check("nor an empty line", !KbsCli.looksLikeDql(""));
+
+        section("An option a bare statement would SWALLOW is refused, not sent");
+        // The shorthand takes the whole line as the statement, so a trailing --count travels to the server
+        // inside the DQL -- and the refusal that comes back advises using --count, which is what was just
+        // typed. Seen while testing something else, which is how this kind of thing is always seen.
+        check("a trailing --count is caught",
+              KbsCli.optionSwallowedByStatement("select name from Organization --count") != null);
+        check("and the message shows the long form",
+              KbsCli.optionSwallowedByStatement("select 1 --count").contains("query -c"));
+        check("an option with a value is caught, value and all",
+              KbsCli.optionSwallowedByStatement("select 1 --limit 5").contains("--limit 5"));
+        check("a plain statement is left alone", KbsCli.optionSwallowedByStatement("select 1") == null);
+        // '--' with a space after it is a SQL comment, and a comment is part of the statement.
+        check("a SQL comment is not an option",
+              KbsCli.optionSwallowedByStatement("select 1 -- count the rows") == null);
+        check("nor is an option-shaped word earlier in the line, which is the operator's business",
+              KbsCli.optionSwallowedByStatement("select '--count' as literal from Event where id = 1") == null);
 
         section("A session-wide --anonymous reaches the lines that take it");
         check("probe gets it",

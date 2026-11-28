@@ -378,18 +378,25 @@ public final class KbsCli {
                     "The server did not answer with a device-login code. Is this build's device-login"
                     + " gateway deployed there?");
 
+            // A WHOLE URL, ALWAYS. This used to print the path alone and explain, correctly, that the back
+            // office is usually not the host --server points at -- while naming that host's origin in the
+            // explanation. So it knew a candidate and withheld it, and the operator retyped a URL they
+            // could have clicked. A wrong guess costs a 404; a code expires in five minutes, which is the
+            // more expensive of the two, as it proved while this was being tested.
             String approvalOrigin = approvalOrigin(parsed.value("approval-origin", null));
+            boolean derivedFromBusHost = approvalOrigin == null;
+            if (derivedFromBusHost)
+                approvalOrigin = endpoint.httpOrigin();
             System.out.println();
-            if (approvalOrigin != null)
-                System.out.println("  Open   " + approvalOrigin + APPROVAL_PATH);
-            else
-                System.out.println("  Open   " + APPROVAL_PATH + " in the KBS back office");
+            System.out.println("  Open   " + approvalOrigin + APPROVAL_PATH);
             System.out.println("  Type   " + ticket.code());
             System.out.println();
-            if (approvalOrigin == null)
-                System.out.println("No link is printed because the back office is usually not the host this"
-                                   + " run connected to (" + endpoint.httpOrigin() + "). Pass"
-                                   + " --approval-origin <url> to have one.");
+            if (derivedFromBusHost && !looksLikeBackOffice(approvalOrigin))
+                System.out.println("That link is this run's own host, which is usually NOT where the back"
+                                   + " office lives. If it does not open the approval page, pass"
+                                   + " --approval-origin <back-office url>.");
+            else if (derivedFromBusHost)
+                System.out.println("That link is derived from --server; --approval-origin overrides it.");
             System.out.println("Approve it as the person whose session you want. The code is this request's"
                                + " own — a code from anywhere else will not approve this one.");
             System.out.println("Waiting up to " + ticket.expiresInSeconds() / 60 + " minutes. Ctrl-C to stop.");
@@ -427,6 +434,18 @@ public final class KbsCli {
 
     /** Where the back office serves the approval page. Composed here, never taken from the server's reply. */
     private static final String APPROVAL_PATH = "/device-login";
+
+    /**
+     * Whether an origin looks like a back office, which decides how loudly a derived link is hedged.
+     *
+     * <p>A guess about a NAME, never about what the link does — the worst a wrong one costs is a page that
+     * does not open. It exists so the common case, a run pointed at the back-office host itself, stops
+     * being warned about a mismatch that is not there.
+     */
+    static boolean looksLikeBackOffice(String origin) {
+        String host = origin == null ? "" : origin.toLowerCase();
+        return host.contains("backoffice") || host.contains("back-office") || host.contains("//bo.");
+    }
 
     /**
      * The operator's back-office origin, checked before it is printed as something to follow.
@@ -1169,6 +1188,29 @@ public final class KbsCli {
         List.of("help", "probes", "rehearsal", "signin", "device-login", "guest", "signout", "status",
                 "as", "probe", "query", "quit", "exit");
 
+    /** The options a bare statement would swallow, in the order a reader would try them. */
+    private static final List<String> QUERY_OPTIONS =
+        List.of("count", "limit", "offset", "param", "confirm-personal-data", "anonymous", "as", "server",
+                "audience");
+
+    /**
+     * Why this bare statement should have been written the long way, or null when it is fine.
+     *
+     * <p>Only a trailing option is matched, because that is where one actually gets typed, and only the
+     * names this tool knows — so {@code select 1 -- a note} stays a statement with a comment in it, as SQL
+     * says it is.
+     */
+    static String optionSwallowedByStatement(String line) {
+        String[] words = line.strip().split("\\s+");
+        for (int i = Math.max(0, words.length - 2); i < words.length; i++)
+            for (String option : QUERY_OPTIONS)
+                if (words[i].equals("--" + option))
+                    return "'" + words[i] + "' on a bare statement is part of the STATEMENT, not an option —"
+                           + " the whole line is the DQL. Write it the long way:  query -c \"<statement>\" "
+                           + words[i] + (i == words.length - 2 ? " " + words[words.length - 1] : "");
+        return null;
+    }
+
     /** Commands the shared --server and --audience are offered to. The rest are typed rarely, or take neither. */
     private static final List<String> REPL_DEFAULTED_COMMANDS = List.of("probe", "query");
 
@@ -1251,8 +1293,11 @@ public final class KbsCli {
             System.out.println("  ⚠️  --confirm-personal-data is set FOR THE WHOLE SESSION: rows print"
                                + " without asking again. They are not logged; the screen is yours to clear.");
         if (server != null)
-            System.out.println("  --server " + server + (audience == null ? "" : " --audience " + audience)
-                               + " is added to probe and query when the line does not say otherwise.");
+            System.out.println("  --server " + server + " is added to ANONYMOUS probe and query lines, which"
+                               + " have no session to take one from. A signed-in line uses its own slot's"
+                               + " server" + (audience == null ? "" : ", and --audience " + audience
+                                                                     + " is added where the line takes one")
+                               + ".");
         System.out.println("  One connection is held for the whole session: 0.15s a command here against"
                            + " 0.57s from a shell, measured on four probes.");
         System.out.println("  A line naming a different --server is refused, not answered by the connection"
@@ -1287,6 +1332,18 @@ public final class KbsCli {
                 // typed here are DQL, and `query -c "…"` made the common case carry the quoting that only
                 // the rare one needs. Anything more (--count, --limit, --param) still uses the explicit
                 // form; a shorthand that grew options would have to guess where the statement ended.
+                // AN OPTION ON A BARE STATEMENT IS SWALLOWED BY IT, so say so rather than send it. The
+                // shorthand takes the whole line as the statement, which is the point -- but a trailing
+                // --count then travels to the server inside the DQL, and what comes back is a refusal
+                // advising the operator to use --count, which is what they just typed. Matched on the
+                // known option names and on a '--' with no space, so a SQL comment ('-- like this') is
+                // untouched.
+                String swallowed = optionSwallowedByStatement(line);
+                if (swallowed != null) {
+                    System.err.println("\u2716 " + swallowed);
+                    last = EXIT_ERROR;
+                    continue;
+                }
                 lineArgs = new String[]{"query", "-c", line};
             } else try {
                 lineArgs = splitCommandLine(line);
@@ -1319,6 +1376,20 @@ public final class KbsCli {
                 System.out.println("Now asking as nobody: no session, as a signed-out visitor.");
                 last = EXIT_OK;
                 continue;
+            }
+            // A SLOT ON ANOTHER HOST IS REFUSED AT THE SWITCH, which is the step that is wrong. One repl
+            // holds one connection; ClientRuntime refuses a second endpoint, and it says so well — but it
+            // says so on the first thing typed AFTER the switch, by which time the tool has already
+            // announced "Now asking as 'me'" and the prompt is naming an identity that cannot answer.
+            if (lineArgs.length == 2 && "as".equals(lineArgs[0])) {
+                String elsewhere = slotOnAnotherHost(cache, lineArgs[1], server);
+                if (elsewhere == null)
+                    elsewhere = slotOfAnotherArm(cache, lineArgs[1], audience);
+                if (elsewhere != null) {
+                    System.err.println("✖ " + elsewhere);
+                    last = EXIT_ERROR;
+                    continue;
+                }
             }
             // Coming BACK from anonymous — but only if the switch WORKS, which is why this is a flag read
             // after the line has run rather than an assignment before it. Dropping it up front left a
@@ -1369,14 +1440,23 @@ public final class KbsCli {
         if (confirmPersonalData && !out.contains("--confirm-personal-data"))
             out.add("--confirm-personal-data");
         boolean anonymousLine = out.contains("--anonymous");
-        if (server != null && !out.contains("--server")) {
+        // THE SERVER GOES TO ANONYMOUS LINES ONLY, for the same reason the audience is withheld from them:
+        // an argument the repl adds, which the operator cannot see in what they typed, must not be able to
+        // produce a refusal. A signed-in line takes its server from its own slot -- probe() and query()
+        // connect with entry.server() and read --server for nothing but the mismatch guard -- so injecting
+        // one here could only ever agree with the slot or contradict it. It contradicted it: a repl started
+        // against the front-office host refused every line of a slot signed in against the back-office one,
+        // naming a --server nobody had written. A --server the operator types IS still compared, which is
+        // what that guard is for.
+        if (server != null && anonymousLine && !out.contains("--server")) {
             out.add("--server");
             out.add(server);
         }
-        if (audience != null && !anonymousLine && !out.contains("--audience")) {
-            out.add("--audience");
-            out.add(audience);
-        }
+        // THE AUDIENCE IS NEVER ADDED, to either kind of line, and for two different reasons that meet
+        // here. An anonymous line refuses one, because a signed-out caller has no token to carry an arm. A
+        // signed-in line does not need one: its slot records the arm, and requireAudience uses the cached
+        // value when the line names none. So a repl-wide --audience is an assertion about the session
+        // rather than an argument to pass on, and it is checked at the switch, where it can be acted on.
         return out.toArray(new String[0]);
     }
 
@@ -1610,6 +1690,65 @@ public final class KbsCli {
     private static String slotFor(CliArgs parsed) {
         String slot = slotOf(parsed);
         return slot == null ? SessionCache.DEFAULT_SLOT : slot;
+    }
+
+    /**
+     * Why this slot cannot be reached from this repl, or null when it can.
+     *
+     * <p>The host is the one thing a repl cannot change about itself. The ARM is not: a slot carries its own
+     * audience and the server mints whichever was asked for, so a front-office and a back-office identity
+     * sit happily in one session — proved on staging, where a guest signed in against the back-office host
+     * and the server returned a front-office token. It is only the bus endpoint that is fixed, because one
+     * connection is what makes a line here cost 0.15s instead of 0.57s.
+     *
+     * <p>Answers null for a slot that does not exist or records no server: {@code switchTo} says what is
+     * wrong with those, and two refusals for one line help nobody.
+     */
+    private static String slotOnAnotherHost(SessionCache cache, String slot, String replServer) {
+        SessionCache.Entry entry;
+        try {
+            entry = cache.load(System.currentTimeMillis(), slot);
+        } catch (Exception e) {
+            return null;        // Reading the cache is switchTo's problem to report.
+        }
+        if (entry == null || entry.server() == null)
+            return null;
+        ServerEndpoint pinned = ClientRuntime.pinnedEndpoint();
+        // What this process is committed to: the connection if one is open, else what the repl was started
+        // with. Before the first command there is neither, and then nothing is committed yet.
+        String committed = pinned != null ? pinned.describe() : replServer;
+        if (committed == null || sameEndpoint(committed, entry.server()))
+            return null;
+        return "'" + slot + "' was signed in against " + entry.server() + ", and this repl is on " + committed
+               + ". One repl holds ONE connection, so that slot cannot be reached from here — start a"
+               + " separate repl for it. Nothing changed.";
+    }
+
+    /**
+     * Why a repl started with {@code --audience} cannot become this slot, or null when it can.
+     *
+     * <p>A repl-wide {@code --audience} is an assertion about the whole session, so a slot of the other arm
+     * contradicts it. The arm is NOT added to a signed-in line — the slot carries it — which would leave
+     * the option silently ignored; checking it here is what keeps it meaningful, and the switch is the step
+     * that is actually wrong.
+     *
+     * <p>Most sessions should pass no {@code --audience} at all: then each slot's own arm governs, and a
+     * front-office and a back-office identity live side by side, which is the point of slots.
+     */
+    private static String slotOfAnotherArm(SessionCache cache, String slot, String replAudience) {
+        if (replAudience == null)
+            return null;
+        SessionCache.Entry entry;
+        try {
+            entry = cache.load(System.currentTimeMillis(), slot);
+        } catch (Exception e) {
+            return null;
+        }
+        if (entry == null || entry.audience() == null || audienceOf(replAudience) == entry.audience())
+            return null;
+        return "this repl was started with --audience " + replAudience + ", and '" + slot + "' is a "
+               + entry.audience().optionValue() + " session. Start the repl without --audience to switch"
+               + " between arms — each slot carries its own. Nothing changed.";
     }
 
     /** "org-1, booker" — for a refusal to say what the operator could have asked for instead. */
