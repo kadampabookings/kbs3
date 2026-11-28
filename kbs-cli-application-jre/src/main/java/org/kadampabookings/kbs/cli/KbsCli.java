@@ -578,11 +578,23 @@ public final class KbsCli {
         return EXIT_OK;
     }
 
-    /** After a sign-out, who you can still be — and that you are currently nobody. */
+    /**
+     * After a sign-out, who you can still be — and whether you are anybody right now.
+     *
+     * <p><b>Asked rather than assumed.</b> The first version said "NOBODY is current" unconditionally,
+     * which is true only when the slot signed out of was the current one. Signing out of a slot you were
+     * not using told you that you had become nobody while you were still somebody — and a tool whose whole
+     * claim is that it always says who is asking cannot afford to be wrong about that in the one message
+     * that exists to say it. Found on staging, where the previous repl had left a different slot current.
+     */
     private static void sayWhoIsLeft(SessionCache cache) throws Exception {
         String available = liveSlots(cache);
         if (available == null)
             return;
+        if (cache.load(System.currentTimeMillis()) != null) {
+            System.out.println("Still held: " + available + ". Current: " + cache.currentSlot() + ".");
+            return;
+        }
         System.out.println("Still held: " + available + ". NOBODY is current until you choose: 'as <slot>',"
                            + " or --as <slot> on one command.");
     }
