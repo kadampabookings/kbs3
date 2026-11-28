@@ -42,7 +42,9 @@ import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Supplier;
 
 /**
@@ -155,7 +157,7 @@ public final class KbsCli {
     // ---------------------------------------------------------------- commands
 
     private static int signIn(String[] args) throws Exception {
-        CliArgs parsed = commonSpec().option("username").flag("with-code").parse(args);
+        CliArgs parsed = specFor("signin").parse(args);
         refuseStrayWords(parsed, "signin", 0);
         boolean withCode = parsed.flag("with-code");
         Path confDirectory = confDirectory(parsed);
@@ -286,7 +288,7 @@ public final class KbsCli {
      * email — and a run log that leaked what this one learns would be a poor place to find it out.
      */
     private static int guestLogin(String[] args) throws Exception {
-        CliArgs parsed = commonSpec().parse(args);
+        CliArgs parsed = specFor("guest").parse(args);
         refuseStrayWords(parsed, "guest", 0);
         Path confDirectory = confDirectory(parsed);
         ServerEndpoint endpoint = endpointOf(parsed.required("server",
@@ -356,7 +358,7 @@ public final class KbsCli {
     }
 
     private static int deviceLogin(String[] args) throws Exception {
-        CliArgs parsed = commonSpec().option("label").option("approval-origin").parse(args);
+        CliArgs parsed = specFor("device-login").parse(args);
         refuseStrayWords(parsed, "device-login", 0);
         Path confDirectory = confDirectory(parsed);
         ServerEndpoint endpoint = endpointOf(parsed.required("server",
@@ -556,7 +558,7 @@ public final class KbsCli {
      * DELETED locally and said out loud, and expires within the access window.
      */
     private static int signOut(String[] args) throws Exception {
-        CliArgs parsed = commonSpec().parse(args);
+        CliArgs parsed = specFor("signout").parse(args);
         refuseStrayWords(parsed, "signout", 0);
         SessionCache cache = new SessionCache(confDirectory(parsed));
         String only = slotOf(parsed);
@@ -679,7 +681,7 @@ public final class KbsCli {
      * stated rather than left to be inferred from the absence of a mark.
      */
     private static int status(String[] args) throws Exception {
-        CliArgs parsed = commonSpec().flag("anonymous").parse(args);
+        CliArgs parsed = specFor("status").parse(args);
         refuseStrayWords(parsed, "status", 0);
         // WHAT THIS RUN ASKS AS, not only what the file holds. The two diverge in exactly one place -- an
         // anonymous run with sessions cached -- and there they read as a contradiction: the prompt says
@@ -746,7 +748,7 @@ public final class KbsCli {
      * quietly still naming somebody else.
      */
     private static int switchTo(String[] args) throws Exception {
-        CliArgs parsed = commonSpec().parse(args);
+        CliArgs parsed = specFor("as").parse(args);
         refuseStrayWords(parsed, "as", 1);
         String slot = parsed.positional(0, null);
         if (slot == null)
@@ -772,9 +774,7 @@ public final class KbsCli {
     }
 
     private static int probe(String[] args) throws Exception {
-        CliArgs.Spec spec = commonSpec()
-            .option("caller").option("limit").option("offset").option("table")
-            .flag("as-baseline").flag("rows").flag("confirm-personal-data").flag("anonymous").flag("no-ids");
+        CliArgs.Spec spec = specFor("probe");
         // Every probe's parameter names become options, so --eventId works for the probes that take one and
         // is an unknown option for the probes that do not. Declaring a name twice is harmless; the point is
         // that a parameter added to a probe needs no second edit here.
@@ -1249,7 +1249,7 @@ public final class KbsCli {
      * or quietly keeping what they thought they had ended.
      */
     private static int forgetHistory(String[] args) throws Exception {
-        CliArgs parsed = commonSpec().parse(args);
+        CliArgs parsed = specFor("forget-history").parse(args);
         refuseStrayWords(parsed, "forget-history", 0);
         Path file = confDirectory(parsed).resolve(HISTORY_FILE_NAME);
         boolean existed = Files.deleteIfExists(file);
@@ -1540,7 +1540,7 @@ public final class KbsCli {
      * failed on one line is no reason to lose the session on the next.
      */
     private static int repl(String[] args) throws Exception {
-        CliArgs parsed = commonSpec().flag("anonymous").flag("confirm-personal-data").parse(args);
+        CliArgs parsed = specFor("repl").parse(args);
         String server = parsed.value("server", null);
         String audience = parsed.value("audience", null);
         // A session-wide --anonymous, refused on the same terms a single command refuses it: it needs a
@@ -1890,11 +1890,7 @@ public final class KbsCli {
     }
 
     private static int query(String[] args) throws Exception {
-        CliArgs parsed = commonSpec()
-            .option("c").option("f").option("limit").option("offset").option("table").flag("no-ids")
-            .repeatable("param")
-            .flag("count").flag("anonymous").flag("confirm-personal-data")
-            .parse(args);
+        CliArgs parsed = specFor("query").parse(args);
         refuseStrayWords(parsed, "query", 0);
         // WITH THE OTHER ARGUMENT CHECKS, not beside the cache read further down. A contradiction between
         // --as and --anonymous is a fault in what was typed, and a fault in what was typed should be
@@ -2058,10 +2054,93 @@ public final class KbsCli {
 
     // ---------------------------------------------------------------- shared option handling
 
-    private static CliArgs.Spec commonSpec() {
-        return new CliArgs.Spec()
-            .option("server").option("audience").option("conf-dir").option("log-dir").option("timeout")
-            .option("as");
+    // ---------------------------------------------------------- what each command accepts
+
+    /** One accepted argument: an option taking a value, a flag taking none, or an option taking several. */
+    enum Arity { OPTION, FLAG, REPEATABLE }
+
+    /**
+     * What every command accepts, in ONE place, with the parser built from it.
+     *
+     * <h3>Why this exists</h3>
+     *
+     * <p>Three things had to agree about an option and nothing made them: the spec a command parsed with,
+     * the help text, and the code that read the value. In one day they disagreed seven times. An option
+     * was accepted and ignored ({@code --as} on a sign-in, {@code --table} with {@code --count}); an
+     * option was documented and not accepted ({@code repl --table}, refused by the parser while the help
+     * said to use it); an option was accepted and not documented ({@code --table} and {@code --no-ids},
+     * which is how somebody came to ask what the command was).
+     *
+     * <p>Each of those was fixed where it surfaced, which is why there were seven. The fault is not any of
+     * them: it is that a command's arguments were declared three times.
+     *
+     * <p>So the parser is now BUILT from this map — a command cannot accept what is not listed here — and
+     * {@code OptionSurfaceCheck} holds the other two ends to it: every name here appears in the help, every
+     * {@code --name} in the help is here, and every option name read anywhere in this file is declared by
+     * somebody. The remaining gap is honest and stated: this cannot see whether the value, once read, is
+     * USED. Nothing static can.
+     *
+     * <p>Common arguments are listed per command rather than inherited, because "which commands take
+     * {@code --audience}?" is a question somebody asks, and a shared base answers it with "look at the
+     * caller". The repetition is the documentation.
+     */
+    static final Map<String, Map<String, Arity>> ACCEPTED_ARGUMENTS = Map.ofEntries(
+        Map.entry("help", Map.of()),
+        Map.entry("probes", Map.of()),
+        Map.entry("rehearsal", Map.of()),
+        Map.entry("signin", common(Map.of("username", Arity.OPTION, "with-code", Arity.FLAG))),
+        Map.entry("device-login", common(Map.of("label", Arity.OPTION, "approval-origin", Arity.OPTION))),
+        Map.entry("guest", common(Map.of())),
+        Map.entry("signout", common(Map.of())),
+        Map.entry("status", common(Map.of("anonymous", Arity.FLAG))),
+        Map.entry("as", common(Map.of())),
+        Map.entry("forget-history", common(Map.of())),
+        Map.entry("probe", common(Map.ofEntries(
+            Map.entry("caller", Arity.OPTION), Map.entry("limit", Arity.OPTION),
+            Map.entry("offset", Arity.OPTION), Map.entry("table", Arity.OPTION),
+            Map.entry("as-baseline", Arity.FLAG), Map.entry("rows", Arity.FLAG),
+            Map.entry("confirm-personal-data", Arity.FLAG), Map.entry("anonymous", Arity.FLAG),
+            Map.entry("no-ids", Arity.FLAG)))),
+        Map.entry("query", common(Map.ofEntries(
+            Map.entry("c", Arity.OPTION), Map.entry("f", Arity.OPTION),
+            Map.entry("limit", Arity.OPTION), Map.entry("offset", Arity.OPTION),
+            Map.entry("table", Arity.OPTION), Map.entry("param", Arity.REPEATABLE),
+            Map.entry("count", Arity.FLAG), Map.entry("anonymous", Arity.FLAG),
+            Map.entry("confirm-personal-data", Arity.FLAG), Map.entry("no-ids", Arity.FLAG)))),
+        // 'table' here is the one that was missing: the help said `repl --table entities` and the parser
+        // refused it, which is the shape of fault this map exists to make impossible.
+        Map.entry("repl", common(Map.ofEntries(
+            Map.entry("anonymous", Arity.FLAG), Map.entry("confirm-personal-data", Arity.FLAG),
+            Map.entry("table", Arity.OPTION)))));
+
+    /** The arguments nearly every command takes, plus whatever is particular to one. */
+    private static Map<String, Arity> common(Map<String, Arity> particular) {
+        Map<String, Arity> all = new LinkedHashMap<>();
+        all.put("server", Arity.OPTION);
+        all.put("audience", Arity.OPTION);
+        all.put("conf-dir", Arity.OPTION);
+        all.put("log-dir", Arity.OPTION);
+        all.put("timeout", Arity.OPTION);
+        all.put("as", Arity.OPTION);
+        all.putAll(particular);
+        return all;
+    }
+
+    /** The parser for a command, built from {@link #ACCEPTED_ARGUMENTS} so the two cannot disagree. */
+    static CliArgs.Spec specFor(String command) {
+        Map<String, Arity> accepted = ACCEPTED_ARGUMENTS.get(command);
+        if (accepted == null)
+            throw new IllegalStateException("No arguments declared for '" + command + "'. Add it to"
+                                            + " ACCEPTED_ARGUMENTS; nothing may parse what is not listed.");
+        CliArgs.Spec spec = new CliArgs.Spec();
+        accepted.forEach((name, arity) -> {
+            switch (arity) {
+                case OPTION -> spec.option(name);
+                case FLAG -> spec.flag(name);
+                case REPEATABLE -> spec.repeatable(name);
+            }
+        });
+        return spec;
     }
 
     /**
