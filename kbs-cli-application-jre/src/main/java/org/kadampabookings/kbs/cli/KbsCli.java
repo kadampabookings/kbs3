@@ -5,6 +5,7 @@ import dev.webfx.stack.db.query.cli.CallerSession;
 import dev.webfx.stack.db.query.cli.CliArgs;
 import dev.webfx.stack.db.query.cli.ClientRuntime;
 import dev.webfx.stack.db.query.cli.ConsolePrompt;
+import dev.webfx.stack.db.query.cli.DqlEntityTable;
 import dev.webfx.stack.db.query.cli.DqlResult;
 import dev.webfx.stack.db.query.cli.DqlRunner;
 import dev.webfx.stack.db.query.cli.ResultPrinter;
@@ -772,8 +773,8 @@ public final class KbsCli {
 
     private static int probe(String[] args) throws Exception {
         CliArgs.Spec spec = commonSpec()
-            .option("caller").option("limit").option("offset")
-            .flag("as-baseline").flag("rows").flag("confirm-personal-data").flag("anonymous");
+            .option("caller").option("limit").option("offset").option("table")
+            .flag("as-baseline").flag("rows").flag("confirm-personal-data").flag("anonymous").flag("no-ids");
         // Every probe's parameter names become options, so --eventId works for the probes that take one and
         // is an unknown option for the probes that do not. Declaring a name twice is harmless; the point is
         // that a parameter added to a probe needs no second edit here.
@@ -821,6 +822,7 @@ public final class KbsCli {
                 "--anonymous cannot record a baseline: the baseline is what an UNRESTRICTED caller reads,"
                 + " and this run is the most restricted one there is.");
 
+        boolean entityTable = entityTableAsked(parsed);   // Read here so a bad --table refuses the run.
         // READ BEFORE THE TERNARY, which is the whole point: as a ternary argument it is never evaluated on
         // an anonymous run, so `--as org-1 --anonymous` was accepted in silence and ran as nobody. An
         // option that is quietly ignored is worse than one that is refused.
@@ -932,7 +934,7 @@ public final class KbsCli {
                 int offset = parsed.intValue("offset", 0);
                 DqlResult rows = runner.runPaged(probe.rowsDql(), parameters, limit, offset);
                 runLog.append(callerName, audience, probe.name() + " (rows)", probe.rowsDql(), rows.rowCount());
-                ResultPrinter.printRows(System.out, rows, offset);
+                printResult(rows, probe.rowsDql(), entityTable, parsed.flag("no-ids"), offset);
             }
 
             BaselineStore.Baseline baseline = baselines.load(baselineKey);
@@ -1429,6 +1431,51 @@ public final class KbsCli {
     }
 
     /**
+     * How a result is read: as the result set that arrived, or as the table a UI client would draw.
+     *
+     * <p>{@code raw} prints what the server sent, which is honest and is not what was asked for: DQL
+     * prepends each entity's id, so two fields arrive as four columns. {@code entities} rebuilds the
+     * entities and evaluates each select-clause expression against them, which is what every Java and GWT
+     * client in this project does \u2014 the columns are then the ones written down, in that order, and an id
+     * appears only where {@code id} was asked for.
+     *
+     * <p>Raw is the default, deliberately. It is the reading that always works, and it is the one to trust
+     * when the question is "what did the server actually answer?" \u2014 which is this tool's job more often
+     * than drawing a tidy table is.
+     */
+    private static boolean entityTableAsked(CliArgs parsed) {
+        String mode = parsed.value("table", "raw");
+        if ("raw".equals(mode))
+            return false;
+        if ("entities".equals(mode))
+            return true;
+        throw new IllegalArgumentException("--table takes 'raw' or 'entities', not '" + mode + "'. raw"
+                                           + " prints the result set as it arrived; entities rebuilds the"
+                                           + " entities and evaluates the select clause against them, as a"
+                                           + " Java or GWT client does.");
+    }
+
+    /**
+     * Prints a result the way the command line asked for, falling back rather than failing.
+     *
+     * <p>The fallback is said out loud. A table silently printed in the other mode would answer a question
+     * nobody asked, and the two do not look different enough for that to be noticed.
+     */
+    private static void printResult(DqlResult result, String statement, boolean entities, boolean hideIds,
+                                    int offset) {
+        if (entities) {
+            DqlEntityTable.Table table = DqlEntityTable.of(DATA_SOURCE_ID, statement, result.queryResult());
+            if (table != null) {
+                ResultPrinter.printEntityTable(System.out, table, result.rowCount());
+                return;
+            }
+            System.out.println("(--table entities could not read this statement as entities \u2014 an aggregate"
+                               + " is not one \u2014 so this is the raw result set.)");
+        }
+        ResultPrinter.printRows(System.out, result, offset, hideIds);
+    }
+
+    /**
      * The commands that end with a session cached and current — so the repl stops being anonymous when one
      * of them succeeds. Kept beside {@link #REPL_COMMANDS} because adding a fourth way to sign in and
      * forgetting this list would reproduce exactly the bug it was written for.
@@ -1805,7 +1852,7 @@ public final class KbsCli {
 
     private static int query(String[] args) throws Exception {
         CliArgs parsed = commonSpec()
-            .option("c").option("f").option("limit").option("offset")
+            .option("c").option("f").option("limit").option("offset").option("table").flag("no-ids")
             .repeatable("param")
             .flag("count").flag("anonymous").flag("confirm-personal-data")
             .parse(args);
@@ -1814,6 +1861,7 @@ public final class KbsCli {
         // --as and --anonymous is a fault in what was typed, and a fault in what was typed should be
         // reported before the gates about what the answer may contain.
         String slot = slotOf(parsed);
+        boolean entityTable = entityTableAsked(parsed);   // Read here so a bad --table refuses the run.
         String statement = parsed.value("c", null);
         String file = parsed.value("f", null);
         if (statement == null && file == null)
@@ -1910,7 +1958,7 @@ public final class KbsCli {
                                        + " they hold anything personal. They are not logged; the screen is yours"
                                        + " to clear.");
                 }
-                ResultPrinter.printRows(System.out, result, offset);
+                printResult(result, statement, entityTable, parsed.flag("no-ids"), offset);
             }
             // No invariant: an arbitrary statement is a probe record with none, exactly as the design note
             // intended. Nothing was asserted, and the exit code says so rather than implying a pass.
