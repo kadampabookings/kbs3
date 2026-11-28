@@ -1695,11 +1695,19 @@ public final class KbsCli {
     /**
      * Why this slot cannot be reached from this repl, or null when it can.
      *
-     * <p>The host is the one thing a repl cannot change about itself. The ARM is not: a slot carries its own
-     * audience and the server mints whichever was asked for, so a front-office and a back-office identity
-     * sit happily in one session — proved on staging, where a guest signed in against the back-office host
-     * and the server returned a front-office token. It is only the bus endpoint that is fixed, because one
-     * connection is what makes a line here cost 0.15s instead of 0.57s.
+     * <p>The host is the one thing a repl cannot change about itself. The ARM is not, and that is why this
+     * refusal can afford to be strict: a slot carries its own audience, the server mints whichever was
+     * asked for, and BOTH DIRECTIONS WERE PROVED ON STAGING on 2026-11-28 — a guest signed in against the
+     * back-office host came back with a front-office token, and a device login against the front-office
+     * host came back with a back-office one that then counted 59,858 people through it, the same number
+     * the back-office host gave. So no identity is reachable from only one host, and the fix for this
+     * refusal is always to sign in again here rather than to go looking for another repl.
+     *
+     * <p>Which is also why this tool does not reconnect to another host mid-session, though WebFX would
+     * allow it ({@code BusServiceProviderBase.createBus} and {@code ThreadLocalBusContext} exist for
+     * exactly that). The feature would buy a shortcut to something already reachable, at the cost of
+     * closing and reopening the socket that makes a line here cost 0.15s, and of re-opening the class of
+     * bug the configuration guard in {@code ClientRuntime.connectNow} exists to catch.
      *
      * <p>Answers null for a slot that does not exist or records no server: {@code switchTo} says what is
      * wrong with those, and two refusals for one line help nobody.
@@ -1720,8 +1728,10 @@ public final class KbsCli {
         if (committed == null || sameEndpoint(committed, entry.server()))
             return null;
         return "'" + slot + "' was signed in against " + entry.server() + ", and this repl is on " + committed
-               + ". One repl holds ONE connection, so that slot cannot be reached from here — start a"
-               + " separate repl for it. Nothing changed.";
+               + ". One repl holds ONE connection, so that slot cannot be reached from here. Sign that"
+               + " identity in against " + committed + " instead — THE ARM DOES NOT DEPEND ON THE HOST,"
+               + " only --audience does, so every identity is available from either one. A separate repl"
+               + " works too. Nothing changed.";
     }
 
     /**
