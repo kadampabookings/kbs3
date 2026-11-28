@@ -673,27 +673,45 @@ public final class KbsCli {
      * stated rather than left to be inferred from the absence of a mark.
      */
     private static int status(String[] args) throws Exception {
-        CliArgs parsed = commonSpec().parse(args);
+        CliArgs parsed = commonSpec().flag("anonymous").parse(args);
         refuseStrayWords(parsed, "status", 0);
+        // WHAT THIS RUN ASKS AS, not only what the file holds. The two diverge in exactly one place -- an
+        // anonymous run with sessions cached -- and there they read as a contradiction: the prompt says
+        // 'anonymous@kbs>' while this printed '* bo', both true, about different things. A tool whose
+        // claim is that it always says who is asking cannot leave the operator to reconcile that.
+        boolean anonymous = parsed.flag("anonymous");
         SessionCache cache = new SessionCache(confDirectory(parsed));
         List<SessionCache.Slot> slots = cache.slots(System.currentTimeMillis());
         if (slots.isEmpty()) {
-            System.out.println("No usable cached session. Run 'signin' from a terminal.");
+            System.out.println(anonymous
+                                   ? "This run is anonymous, and nothing is cached either: every line runs"
+                                     + " with no session. Run 'signin' from a terminal to have one."
+                                   : "No usable cached session. Run 'signin' from a terminal.");
             return EXIT_OK;
         }
         long now = System.currentTimeMillis();
-        System.out.println("Cached sessions (* is current):");
+        System.out.println(anonymous
+                               ? "Cached sessions — NONE of them is being presented, because this run is"
+                                 + " anonymous:"
+                               : "Cached sessions (* is current):");
         for (SessionCache.Slot slot : slots) {
             SessionCache.Entry entry = slot.entry();
             long leftSeconds = (SessionCache.TTL_MILLIS - (now - entry.storedAtMillis())) / 1000;
-            System.out.println("  " + (slot.current() ? "* " : "  ") + slot.name());
+            // No star while anonymous: a mark meaning "current" beside a session nothing is using is the
+            // whole confusion. The cache's choice is still worth naming, as what leaving would resume.
+            System.out.println("  " + (!anonymous && slot.current() ? "* " : "  ") + slot.name()
+                               + (anonymous && slot.current()
+                                      ? "   ← what the cache would present: 'as " + slot.name()
+                                        + "' leaves anonymous mode" : ""));
             System.out.println("      caller   " + entry.username());
             System.out.println("      audience "
                                + (entry.audience() == null ? "(unknown)" : entry.audience().optionValue()));
             System.out.println("      server   " + entry.server());
             System.out.println("      expires  in " + leftSeconds + "s");
         }
-        if (slots.stream().noneMatch(SessionCache.Slot::current))
+        if (anonymous)
+            System.out.println("  Every line runs with NO session, as a signed-out visitor.");
+        else if (slots.stream().noneMatch(SessionCache.Slot::current))
             System.out.println("  NOBODY is current: every command refuses until you choose one with"
                                + " --as <slot>, or 'as <slot>' in a repl.");
         System.out.println("  file     " + cache.file() + " (no token is printed, ever)");
@@ -1578,6 +1596,16 @@ public final class KbsCli {
                 signIn.add(audience);
             }
             return signIn.toArray(new String[0]);
+        }
+        // STATUS IS TOLD WHETHER THIS RUN IS ANONYMOUS, and nothing else. It needs no server and no arm --
+        // it presents nothing -- but it is the one command that answers "who is asking?", and answering
+        // that from the cache alone contradicted the prompt the operator was looking at.
+        if ("status".equals(lineArgs[0])) {
+            if (!anonymous || Arrays.asList(lineArgs).contains("--anonymous"))
+                return lineArgs;
+            List<String> withFlag = new ArrayList<>(Arrays.asList(lineArgs));
+            withFlag.add("--anonymous");
+            return withFlag.toArray(new String[0]);
         }
         if (!REPL_DEFAULTED_COMMANDS.contains(lineArgs[0]))
             return lineArgs;

@@ -173,7 +173,18 @@ public final class ReplCheck {
         check("and the audience is still withheld, as it is for an explicit one",
               !Arrays.asList(KbsCli.withReplDefaults(new String[]{"probe", "x"}, "wss://h", "back-office", true))
                   .contains("--audience"));
-        check("status does not get it", KbsCli.withReplDefaults(new String[]{"status"}, "wss://h", null, true).length == 1);
+        // STATUS DOES get it, and alone among the commands that present nothing. It is the one that answers
+        // "who is asking?", and answering from the cache alone contradicted the prompt in front of the
+        // operator: '* bo' under an 'anonymous@kbs>' prompt, both true, about different things.
+        check("status gets --anonymous, because it reports who is asking",
+              Arrays.asList(KbsCli.withReplDefaults(new String[]{"status"}, "wss://h", null, true))
+                  .contains("--anonymous"));
+        check("and nothing else: it presents nothing, so it needs no server or arm",
+              KbsCli.withReplDefaults(new String[]{"status"}, "wss://h", "back-office", true).length == 2);
+        check("a signed-in repl leaves status alone",
+              KbsCli.withReplDefaults(new String[]{"status"}, "wss://h", "back-office", false).length == 1);
+        check("and it is not added twice",
+              KbsCli.withReplDefaults(new String[]{"status", "--anonymous"}, "wss://h", null, true).length == 2);
         check("and it is not added twice when the line already says it",
               Arrays.asList(KbsCli.withReplDefaults(new String[]{"probe", "x", "--anonymous"}, "wss://h", null, true))
                   .stream().filter("--anonymous"::equals).count() == 1);
