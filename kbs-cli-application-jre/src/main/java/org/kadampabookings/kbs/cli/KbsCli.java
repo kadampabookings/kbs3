@@ -1211,6 +1211,27 @@ public final class KbsCli {
         return null;
     }
 
+    /**
+     * The commands that end with a session cached and current — so the repl stops being anonymous when one
+     * of them succeeds. Kept beside {@link #REPL_COMMANDS} because adding a fourth way to sign in and
+     * forgetting this list would reproduce exactly the bug it was written for.
+     */
+    static final List<String> SIGN_IN_COMMANDS = List.of("signin", "device-login", "guest");
+
+    /** "'default' (somebody@example.org, front-office)", or just the slot when the cache cannot be read. */
+    private static String whoIsAsking(SessionCache cache) {
+        try {
+            SessionCache.Entry entry = cache.load(System.currentTimeMillis());
+            String slot = cache.currentSlot();
+            if (entry == null)
+                return "'" + slot + "'";
+            return "'" + slot + "' (" + entry.username() + ", "
+                   + (entry.audience() == null ? "unknown arm" : entry.audience().optionValue()) + ")";
+        } catch (Exception e) {
+            return "the session just cached";
+        }
+    }
+
     /** Commands the shared --server and --audience are offered to. The rest are typed rarely, or take neither. */
     private static final List<String> REPL_DEFAULTED_COMMANDS = List.of("probe", "query");
 
@@ -1391,15 +1412,32 @@ public final class KbsCli {
                     continue;
                 }
             }
-            // Coming BACK from anonymous — but only if the switch WORKS, which is why this is a flag read
-            // after the line has run rather than an assignment before it. Dropping it up front left a
-            // refused `as org-1` in neither state: no longer anonymous, and not the identity it had just
-            // failed to become. The prompt said 'nobody' and the operator had asked for neither.
+            // Coming BACK from anonymous — but only if the line WORKS, which is why these are flags read
+            // after it has run rather than assignments before it. Dropping it up front left a refused
+            // `as org-1` in neither state: no longer anonymous, and not the identity it had just failed to
+            // become. The prompt said 'nobody' and the operator had asked for neither.
+            //
+            // A SIGN-IN COUNTS AS A SWITCH. Typing `signin` at this prompt can only mean "be this person
+            // now", and the cache agrees — store() makes the new session current. Only the repl's own
+            // --anonymous disagreed, so a successful sign-in was followed by a prompt still reading
+            // 'anonymous@kbs>' and every later line still asking as nobody. The flag outlived the thing it
+            // described, which is the same fault as the two before it.
+            //
+            // No host check is needed here, unlike `as`: a sign-in inside a repl had to connect, and
+            // ClientRuntime refuses a second endpoint, so a sign-in that SUCCEEDED is on this repl's host.
             boolean switching = lineArgs.length == 2 && "as".equals(lineArgs[0]);
+            boolean signingIn = SIGN_IN_COMMANDS.contains(lineArgs[0]);
             try {
                 last = run(withReplDefaults(lineArgs, server, audience, anonymous, confirmPersonalData));
-                if (switching && last == EXIT_OK)
+                if ((switching || signingIn) && last == EXIT_OK) {
+                    // SAID OUT LOUD when it changes who is asking. The prompt will show it on the next
+                    // line, but a change of identity that the operator did not type as a switch is worth a
+                    // sentence of its own.
+                    if (anonymous && signingIn)
+                        System.out.println("No longer anonymous: " + whoIsAsking(cache)
+                                           + " is current, and the next line asks as them.");
                     anonymous = false;
+                }
             } catch (RuntimeException e) {
                 // run() catches the argument exceptions; this catches the rest, so one failed line does not
                 // end a session somebody signed into.

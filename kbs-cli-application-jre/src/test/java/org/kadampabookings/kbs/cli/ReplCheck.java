@@ -254,6 +254,23 @@ public final class ReplCheck {
                           KbsCli.REPL_COMMANDS.contains(command));
         }
 
+        section("Every command that CACHES a session is known to be one");
+        // A repl stops being anonymous when a sign-in succeeds, which means the loop needs a list of the
+        // commands that end with a session current -- and a hand-written list of those is exactly the kind
+        // that goes stale the day somebody adds a fourth way to sign in. So the list is counted against
+        // the source: a command that caches a session calls store(slotFor(parsed), ...), and there must be
+        // one such call per name in the list. A new sign-in path fails this until it is listed, which is
+        // the moment to remember that a repl in anonymous mode would otherwise stay anonymous through it.
+        if (Files.isReadable(source)) {
+            long cachingCalls = Pattern.compile("cache\\.store\\(slotFor\\(parsed\\)")
+                                       .matcher(Files.readString(source)).results().count();
+            check("one sign-in command per command that caches a session (" + cachingCalls + ")",
+                  cachingCalls == KbsCli.SIGN_IN_COMMANDS.size());
+            for (String command : KbsCli.SIGN_IN_COMMANDS)
+                check("'" + command + "' is a command the dispatch takes",
+                      KbsCli.REPL_COMMANDS.contains(command));
+        }
+
         section("The history is kept in memory and NEVER written to a file");
         // Not a style preference. A line here can be `probe cart-lookup-without-session --cartUuid <uuid>`
         // -- the same uuid the `guest` command reads through readPassword precisely so it never appears on
