@@ -387,19 +387,35 @@ public final class KbsCli {
             // could have clicked. A wrong guess costs a 404; a code expires in five minutes, which is the
             // more expensive of the two, as it proved while this was being tested.
             String approvalOrigin = approvalOrigin(parsed.value("approval-origin", null));
-            boolean derivedFromBusHost = approvalOrigin == null;
-            if (derivedFromBusHost)
-                approvalOrigin = endpoint.httpOrigin();
+            String explanation = null;
+            if (approvalOrigin == null) {
+                String own = endpoint.httpOrigin();
+                if (looksLikeBackOffice(own)) {
+                    approvalOrigin = own;
+                    explanation = "That link is derived from --server; --approval-origin overrides it.";
+                } else {
+                    // THE FRONT OFFICE ANSWERS THIS PATH, and that is why printing the run's own host was
+                    // worse than printing nothing: staging.kadampabookings.org/device-login renders a
+                    // "Coming Soon — this section is being migrated" page. Not a 404, which would have
+                    // read as "wrong host", but a page that reads as "this feature does not exist yet" —
+                    // about a feature that is working and waiting for a code at that very moment.
+                    String guess = backOfficeGuess(own);
+                    approvalOrigin = guess != null ? guess : own;
+                    explanation = "The approval page is a BACK-OFFICE route. " + own + APPROVAL_PATH
+                                  + " belongs to the front office and shows a placeholder page rather than"
+                                  + " the form, so do not be misled by it."
+                                  + (guess == null ? ""
+                                         : " The link above is this tool's GUESS at the back office for"
+                                           + " that host.")
+                                  + " Pass --approval-origin <url> if it is wrong.";
+                }
+            }
             System.out.println();
             System.out.println("  Open   " + approvalOrigin + APPROVAL_PATH);
             System.out.println("  Type   " + ticket.code());
             System.out.println();
-            if (derivedFromBusHost && !looksLikeBackOffice(approvalOrigin))
-                System.out.println("That link is this run's own host, which is usually NOT where the back"
-                                   + " office lives. If it does not open the approval page, pass"
-                                   + " --approval-origin <back-office url>.");
-            else if (derivedFromBusHost)
-                System.out.println("That link is derived from --server; --approval-origin overrides it.");
+            if (explanation != null)
+                System.out.println(explanation);
             System.out.println("Approve it as the person whose session you want. The code is this request's"
                                + " own — a code from anywhere else will not approve this one.");
             System.out.println("Waiting up to " + ticket.expiresInSeconds() / 60 + " minutes. Ctrl-C to stop.");
@@ -445,6 +461,32 @@ public final class KbsCli {
      * does not open. It exists so the common case, a run pointed at the back-office host itself, stops
      * being warned about a mismatch that is not there.
      */
+    /**
+     * This deployment's likely back-office origin for a front-office one, or null when there is no sensible
+     * guess.
+     *
+     * <p>A GUESS, said so where it is printed, and only ever a link to click. It exists because the
+     * alternative was printing the front office's own URL, which answers {@code /device-login} with a
+     * "Coming Soon" page — and a placeholder is a worse answer than a wrong one, because it describes the
+     * feature rather than the address.
+     *
+     * <p>Declines on localhost, bare IPs and single-label hosts: in development the back office is a port
+     * rather than a subdomain, and a guess there would be wrong in a way that teaches nothing.
+     */
+    static String backOfficeGuess(String httpOrigin) {
+        try {
+            if (httpOrigin == null || looksLikeBackOffice(httpOrigin))
+                return null;
+            URI uri = URI.create(httpOrigin);
+            String host = uri.getHost();
+            if (host == null || !host.contains(".") || host.matches("[0-9.]+"))
+                return null;
+            return uri.getScheme() + "://backoffice." + host + (uri.getPort() < 0 ? "" : ":" + uri.getPort());
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
     static boolean looksLikeBackOffice(String origin) {
         String host = origin == null ? "" : origin.toLowerCase();
         return host.contains("backoffice") || host.contains("back-office") || host.contains("//bo.");

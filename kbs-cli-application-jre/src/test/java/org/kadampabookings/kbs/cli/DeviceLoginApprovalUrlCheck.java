@@ -75,7 +75,27 @@ public final class DeviceLoginApprovalUrlCheck {
         refused("https://bo.example.org#fragment");
         refused("https://user:secret@bo.example.org");
 
-        section("A derived link is hedged by how likely it is to be the back office");
+        section("A front-office host gets a GUESS at its back office, not its own address");
+        // Printing the run's own host was worse than printing nothing: staging.kadampabookings.org
+        // /device-login renders "Coming Soon - this section is being migrated". Not a 404, which would
+        // have read as "wrong host", but a page that reads as "this feature does not exist yet" -- about a
+        // feature that is working and waiting for a code at that moment. A guessed address can be wrong;
+        // a placeholder describes the FEATURE, and that is the more expensive kind of wrong.
+        check("the back office is guessed from the front-office host",
+              "https://backoffice.staging.kadampabookings.org"
+                  .equals(KbsCli.backOfficeGuess("https://staging.kadampabookings.org")));
+        check("a port is carried over",
+              "https://backoffice.example.org:8443".equals(KbsCli.backOfficeGuess("https://example.org:8443")));
+        check("a host that IS a back office is not guessed at again",
+              KbsCli.backOfficeGuess("https://backoffice.staging.kadampabookings.org") == null);
+        // In development the back office is a port, not a subdomain, so a guess would be wrong in a way
+        // that teaches nothing.
+        check("localhost gets no guess", KbsCli.backOfficeGuess("http://localhost:8080") == null);
+        check("a bare IP gets none", KbsCli.backOfficeGuess("http://10.0.0.5:443") == null);
+        check("a single-label host gets none", KbsCli.backOfficeGuess("https://kbs") == null);
+        check("and nothing gets none", KbsCli.backOfficeGuess(null) == null);
+
+                section("A derived link is hedged by how likely it is to be the back office");
         // The command used to print the PATH alone and explain that the back office is usually not the host
         // --server points at -- while naming that host's origin inside the explanation. It knew a candidate
         // and withheld it, so the operator retyped a URL they could have clicked, and a five-minute code
