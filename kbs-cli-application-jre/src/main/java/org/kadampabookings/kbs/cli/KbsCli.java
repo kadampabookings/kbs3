@@ -1391,11 +1391,12 @@ public final class KbsCli {
             System.out.println("  ⚠️  --confirm-personal-data is set FOR THE WHOLE SESSION: rows print"
                                + " without asking again. They are not logged; the screen is yours to clear.");
         if (server != null)
-            System.out.println("  --server " + server + " is added to ANONYMOUS probe and query lines, which"
-                               + " have no session to take one from. A signed-in line uses its own slot's"
-                               + " server" + (audience == null ? "" : ", and --audience " + audience
-                                                                     + " is added where the line takes one")
-                               + ".");
+            System.out.println("  --server " + server + " is added to signin, device-login and guest, and to"
+                               + " ANONYMOUS probe and query lines — everything with no session to take a"
+                               + " server from. A signed-in probe or query uses its own slot's."
+                               + (audience == null ? ""
+                                      : " --audience " + audience + " likewise, and a line asking for the"
+                                        + " other arm is refused."));
         System.out.println("  One connection is held for the whole session: 0.15s a command here against"
                            + " 0.57s from a shell, measured on four probes.");
         System.out.println("  A line naming a different --server is refused, not answered by the connection"
@@ -1463,9 +1464,11 @@ public final class KbsCli {
             // single anonymous command does — without which the next probe would run as whoever the previous
             // line was, which is precisely the leak this whole arrangement is built around.
             if (lineArgs.length == 2 && "as".equals(lineArgs[0]) && ANONYMOUS_CALLER.equals(lineArgs[1])) {
-                if (server == null) {
+                if (sessionServer(server) == null) {
                     System.err.println("✖ 'as " + ANONYMOUS_CALLER + "' needs a server, because there is no"
-                                       + " session to take one from. Start the repl with --server <url>.");
+                                       + " session to take one from, and this repl has neither been given"
+                                       + " one nor connected yet. Start it with --server <url>, or run a"
+                                       + " command as a cached identity first.");
                     last = EXIT_ERROR;
                     continue;
                 }
@@ -1504,8 +1507,17 @@ public final class KbsCli {
             // ClientRuntime refuses a second endpoint, so a sign-in that SUCCEEDED is on this repl's host.
             boolean switching = lineArgs.length == 2 && "as".equals(lineArgs[0]);
             boolean signingIn = SIGN_IN_COMMANDS.contains(lineArgs[0]);
+            if (signingIn) {
+                String contradiction = signInArmContradiction(lineArgs, audience);
+                if (contradiction != null) {
+                    System.err.println("\u2716 " + contradiction);
+                    last = EXIT_ERROR;
+                    continue;
+                }
+            }
             try {
-                last = run(withReplDefaults(lineArgs, server, audience, anonymous, confirmPersonalData));
+                last = run(withReplDefaults(lineArgs, sessionServer(server), audience, anonymous,
+                                            confirmPersonalData));
                 if ((switching || signingIn) && last == EXIT_OK) {
                     // SAID OUT LOUD when it changes who is asking. The prompt will show it on the next
                     // line, but a change of identity that the operator did not type as a switch is worth a
@@ -1547,7 +1559,27 @@ public final class KbsCli {
 
     static String[] withReplDefaults(String[] lineArgs, String server, String audience, boolean anonymous,
                                      boolean confirmPersonalData) {
-        if (lineArgs.length == 0 || !REPL_DEFAULTED_COMMANDS.contains(lineArgs[0]))
+        if (lineArgs.length == 0)
+            return lineArgs;
+        // A SIGN-IN TAKES BOTH, ALWAYS. The rule below -- withhold what the slot already records -- is
+        // about a line that PRESENTS a session. A sign-in CREATES one, so there is nothing yet to
+        // contradict, and the server cannot be wrong either way: a sign-in inside a repl has to connect,
+        // and ClientRuntime refuses a second endpoint, so the only server it can succeed against is this
+        // session's. Making the operator retype it on every signin was asking them to repeat the one
+        // answer that was never in doubt.
+        if (SIGN_IN_COMMANDS.contains(lineArgs[0])) {
+            List<String> signIn = new ArrayList<>(Arrays.asList(lineArgs));
+            if (server != null && !signIn.contains("--server")) {
+                signIn.add("--server");
+                signIn.add(server);
+            }
+            if (audience != null && !signIn.contains("--audience")) {
+                signIn.add("--audience");
+                signIn.add(audience);
+            }
+            return signIn.toArray(new String[0]);
+        }
+        if (!REPL_DEFAULTED_COMMANDS.contains(lineArgs[0]))
             return lineArgs;
         List<String> out = new ArrayList<>(Arrays.asList(lineArgs));
         if (anonymous && !out.contains("--anonymous"))
@@ -1875,6 +1907,40 @@ public final class KbsCli {
         return "this repl was started with --audience " + replAudience + ", and '" + slot + "' is a "
                + entry.audience().optionValue() + " session. Start the repl without --audience to switch"
                + " between arms — each slot carries its own. Nothing changed.";
+    }
+
+    /**
+     * The host this repl is committed to: what it was started with, else what it has connected to.
+     *
+     * <p>The second half matters for a repl started bare, which is the shape recommended for switching
+     * between cached identities — it has no {@code --server} of its own, but the moment a slot's line
+     * connects, the session HAS a host, and the things that need one (a sign-in, going anonymous) can have
+     * it without the operator repeating what the tool already knows.
+     */
+    private static String sessionServer(String replServer) {
+        if (replServer != null)
+            return replServer;
+        ServerEndpoint pinned = ClientRuntime.pinnedEndpoint();
+        return pinned == null ? null : pinned.describe();
+    }
+
+    /**
+     * Why this sign-in line contradicts the repl it is typed in, or null when it does not.
+     *
+     * <p>A repl-wide {@code --audience} is an assertion about the session, and {@code as} already refuses
+     * a slot of the other arm. Without this, a sign-in could CREATE such a slot and make it current —
+     * leaving a session you could sign into but not switch back to, which is the kind of inconsistency
+     * that makes people stop trusting the refusals that are right.
+     */
+    private static String signInArmContradiction(String[] lineArgs, String replAudience) {
+        if (replAudience == null)
+            return null;
+        for (int i = 0; i + 1 < lineArgs.length; i++)
+            if ("--audience".equals(lineArgs[i]) && audienceOf(lineArgs[i + 1]) != audienceOf(replAudience))
+                return "this repl was started with --audience " + replAudience + ", and this line asks for "
+                       + lineArgs[i + 1] + ". Start the repl without --audience to hold both arms at once"
+                       + " — each slot carries its own. Nothing was run.";
+        return null;
     }
 
     /** "org-1, booker" — for a refusal to say what the operator could have asked for instead. */

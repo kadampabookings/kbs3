@@ -125,6 +125,30 @@ public final class ReplCheck {
         check("nor a word merely starting with select", !KbsCli.looksLikeDql("selected"));
         check("nor an empty line", !KbsCli.looksLikeDql(""));
 
+        section("A sign-in line inherits the session's host and arm, because it cannot differ");
+        // The opposite of the rule above, and for the opposite reason. A probe PRESENTS a session, whose
+        // slot already records both, so anything added can only contradict it. A sign-in CREATES one:
+        // there is nothing yet to contradict, and the server cannot be wrong either way, because a
+        // sign-in inside a repl has to connect and ClientRuntime refuses a second endpoint. Retyping
+        // --server on every signin was repeating the one answer never in doubt.
+        check("signin gets the server",
+              Arrays.asList(KbsCli.withReplDefaults(new String[]{"signin"}, "wss://h", null, false))
+                  .containsAll(Arrays.asList("--server", "wss://h")));
+        check("and the arm, when the repl named one",
+              Arrays.asList(KbsCli.withReplDefaults(new String[]{"signin"}, "wss://h", "front-office", false))
+                  .containsAll(Arrays.asList("--audience", "front-office")));
+        check("device-login too",
+              Arrays.asList(KbsCli.withReplDefaults(new String[]{"device-login"}, "wss://h", null, false))
+                  .contains("--server"));
+        check("and guest",
+              Arrays.asList(KbsCli.withReplDefaults(new String[]{"guest"}, "wss://h", null, false))
+                  .contains("--server"));
+        check("what the line names is left alone",
+              KbsCli.withReplDefaults(new String[]{"signin", "--server", "wss://mine"}, "wss://h", null, false)
+                  .length == 3);
+        check("and a repl with no server of its own adds nothing",
+              KbsCli.withReplDefaults(new String[]{"signin"}, null, null, false).length == 1);
+
         section("An option a bare statement would SWALLOW is refused, not sent");
         // The shorthand takes the whole line as the statement, so a trailing --count travels to the server
         // inside the DQL -- and the refusal that comes back advises using --count, which is what was just
