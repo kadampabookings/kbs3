@@ -3,6 +3,7 @@ package org.kadampabookings.kbs.cli;
 import dev.webfx.platform.boot.ApplicationBooter;
 import dev.webfx.platform.boot.spi.ApplicationJob;
 import dev.webfx.stack.db.query.cli.CallerSession;
+import dev.webfx.stack.db.query.cli.EphemeralSessionStore;
 
 /**
  * Runs the command, and is the whole of this executable's entry point.
@@ -36,6 +37,12 @@ public final class KbsCliJob implements ApplicationJob {
 
     @Override
     public void onStart() {
+        // FIRST, and earlier than anything else this program does. The WebFX client keeps a session store
+        // of its own under ~/.webfx and reloads it in ClientSideStateSession's constructor, so a reload
+        // that has already happened cannot be withdrawn. This swaps that store for one that keeps nothing
+        // and clears what earlier builds left; CallerSession.forgetInheritedSession covers the window
+        // this cannot reach. See EphemeralSessionStore for what was on the disk and why it mattered.
+        EphemeralSessionStore.install("application start");
         // Named before any command runs, because the name rides in the state of the first message sent. The
         // generic module defaults to "CLI", which already tells a session apart from a browser; this says WHICH.
         CallerSession.setClientName(CLIENT_NAME);
