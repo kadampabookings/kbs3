@@ -1377,7 +1377,7 @@ public final class KbsCli {
      */
     static final List<String> REPL_COMMANDS =
         List.of("help", "probes", "rehearsal", "signin", "device-login", "guest", "signout", "status",
-                "as", "probe", "query", "forget-history", "quit", "exit");
+                "as", "probe", "query", "forget-history", "table", "quit", "exit");
 
     /** The options a bare statement would swallow, in the order a reader would try them. */
     private static final List<String> QUERY_OPTIONS =
@@ -1555,6 +1555,9 @@ public final class KbsCli {
         // than one per line is weaker — and a gate nobody can satisfy is weaker still, because what
         // people do then is stop using the shorthand and stop reading the message.
         boolean confirmPersonalData = parsed.flag("confirm-personal-data");
+        // The session's reading. Mutable, because 'table entities' changes it — and session-wide because a
+        // bare statement has nowhere to carry an option, which is exactly the line people type most.
+        String tableMode = entityTableAsked(parsed) ? "entities" : "raw";
         String anonymousProblem = anonymousRefusal(anonymous, server, audience);
         if (anonymousProblem != null)
             throw new IllegalArgumentException(anonymousProblem);
@@ -1590,6 +1593,9 @@ public final class KbsCli {
                            + " already open to another one.");
         System.out.println("  A line starting with select or with IS the statement — no quoting. Use"
                            + " query -c \"…\" for --count, --limit or --param.");
+        System.out.println("  'table entities' reads results as a Java or GWT client draws them — the"
+                           + " select clause's own columns, no prepended ids. 'table raw' goes back."
+                           + " Currently: " + tableMode + ".");
         if (lines.edits())
             System.out.println("  ↑ recalls the last " + HISTORY_LINES + " lines, this session's and the"
                                + " ones before it, and Tab completes a command, probe or slot name. They"
@@ -1645,6 +1651,25 @@ public final class KbsCli {
             if ("repl".equals(lineArgs[0])) {
                 System.err.println("✖ Already in a repl. 'quit' leaves this one.");
                 last = EXIT_ERROR;
+                continue;
+            }
+            // 'table <mode>' is handled HERE for the same reason 'as anonymous' is: it changes this
+            // loop's state rather than the cache's or the server's. It is also the only way a BARE
+            // STATEMENT reaches the mode, the shorthand having nowhere to put an option.
+            if ("table".equals(lineArgs[0])) {
+                String asked = lineArgs.length == 2 ? lineArgs[1] : null;
+                if (!"raw".equals(asked) && !"entities".equals(asked)) {
+                    System.err.println("\u2716 'table' takes 'raw' or 'entities'. raw prints the result set as"
+                                       + " it arrived; entities rebuilds the entities and evaluates the"
+                                       + " select clause against them. Currently: " + tableMode + ".");
+                    last = EXIT_ERROR;
+                    continue;
+                }
+                tableMode = asked;
+                System.out.println("Reading results as " + ("raw".equals(asked)
+                    ? "the raw result set, ids and all."
+                    : "the table a Java or GWT client would draw: the select clause's own columns."));
+                last = EXIT_OK;
                 continue;
             }
             // 'as anonymous' is handled HERE and not in the dispatch, because being nobody is a property of
@@ -1706,7 +1731,7 @@ public final class KbsCli {
             }
             try {
                 last = run(withReplDefaults(lineArgs, sessionServer(server), audience, anonymous,
-                                            confirmPersonalData));
+                                            confirmPersonalData, tableMode));
                 if ((switching || signingIn) && last == EXIT_OK) {
                     // SAID OUT LOUD when it changes who is asking. The prompt will show it on the next
                     // line, but a change of identity that the operator did not type as a switch is worth a
@@ -1748,6 +1773,16 @@ public final class KbsCli {
 
     static String[] withReplDefaults(String[] lineArgs, String server, String audience, boolean anonymous,
                                      boolean confirmPersonalData) {
+        return withReplDefaults(lineArgs, server, audience, anonymous, confirmPersonalData, null);
+    }
+
+    /**
+     * @param tableMode the session's reading, added to probe and query lines. It is the ONLY way a bare
+     *                  statement can reach it: the shorthand sends the whole line as the DQL, so there is
+     *                  nowhere to put an option, and a trailing one is refused rather than swallowed.
+     */
+    static String[] withReplDefaults(String[] lineArgs, String server, String audience, boolean anonymous,
+                                     boolean confirmPersonalData, String tableMode) {
         if (lineArgs.length == 0)
             return lineArgs;
         // A SIGN-IN TAKES BOTH, ALWAYS. The rule below -- withhold what the slot already records -- is
@@ -1785,6 +1820,10 @@ public final class KbsCli {
             out.add("--anonymous");
         if (confirmPersonalData && !out.contains("--confirm-personal-data"))
             out.add("--confirm-personal-data");
+        if (tableMode != null && !out.contains("--table")) {
+            out.add("--table");
+            out.add(tableMode);
+        }
         boolean anonymousLine = out.contains("--anonymous");
         // THE SERVER GOES TO ANONYMOUS LINES ONLY, for the same reason the audience is withheld from them:
         // an argument the repl adds, which the operator cannot see in what they typed, must not be able to
@@ -2583,6 +2622,15 @@ public final class KbsCli {
                                   super administrator, whose scope has no predicate at all.
               --rows              show rows as well as the count. Paged by the SERVER (DQL limit/offset), so
                                   a row count is never a count - run the count form for that.
+              --table <mode>      how a result is read. 'raw' (the default) prints the result set as it
+                                  arrived: DQL prepends each entity's id, so two fields come back as four
+                                  columns. 'entities' rebuilds the entities and evaluates the select
+                                  clause against them, as a Java or GWT client does, so the columns are
+                                  the ones written down and an id appears only where one was asked for.
+                                  In a repl, 'table entities' switches for the session, which is the only
+                                  way to get it on a bare statement.
+              --no-ids            in raw mode, drop the id columns DQL added. Needs the columns to have
+                                  been named, which they are whenever the statement compiles here.
               --limit <n>         rows per page, default %d.
               --conf-dir <dir>    where the session cache lives, default conf/. scripts/kbs refuses
                                   it, so that every run shares one cache.

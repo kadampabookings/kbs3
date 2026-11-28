@@ -169,6 +169,27 @@ public final class ReplCheck {
         check("and a repl with no server of its own adds nothing",
               KbsCli.withReplDefaults(new String[]{"signin"}, null, null, false).length == 1);
 
+        section("The session's table mode reaches the lines that take one");
+        // The ONLY way a bare statement reaches it: the shorthand sends the whole line as the DQL, so
+        // there is nowhere to put an option, and a trailing one is refused rather than swallowed. Which is
+        // how the mode came to be unreachable for the line people type most, until somebody asked what the
+        // command was and the answer turned out to be "there isn't one".
+        check("a query line gets the mode",
+              Arrays.asList(KbsCli.withReplDefaults(new String[]{"query", "-c", "x"}, null, null, false,
+                                                    false, "entities"))
+                  .containsAll(Arrays.asList("--table", "entities")));
+        check("so does a probe line",
+              Arrays.asList(KbsCli.withReplDefaults(new String[]{"probe", "x"}, null, null, false, false,
+                                                    "entities")).contains("--table"));
+        check("what the line names is left alone",
+              Arrays.asList(KbsCli.withReplDefaults(new String[]{"query", "-c", "x", "--table", "raw"},
+                                                    null, null, false, false, "entities"))
+                  .stream().filter("--table"::equals).count() == 1);
+        check("status takes none of it",
+              KbsCli.withReplDefaults(new String[]{"status"}, null, null, false, false, "entities").length == 1);
+        check("and no mode adds nothing",
+              KbsCli.withReplDefaults(new String[]{"query", "-c", "x"}, null, null, false, false, null).length == 3);
+
         section("An option a bare statement would SWALLOW is refused, not sent");
         // The shorthand takes the whole line as the statement, so a trailing --count travels to the server
         // inside the DQL -- and the refusal that comes back advises using --count, which is what was just
@@ -298,7 +319,9 @@ public final class ReplCheck {
             // refuses to open a second one. quit and exit go the other way -- they exist only at this
             // prompt, so the dispatch has never heard of them.
             Set<String> deliberatelyNotOffered = Set.of("--help", "-h", "repl");
-            Set<String> promptOnly = Set.of("quit", "exit");
+            // 'table' joins quit and exit as prompt-only: it changes the loop's own reading of results, so
+        // the dispatch has never heard of it either.
+        Set<String> promptOnly = Set.of("quit", "exit", "table");
             for (String command : KbsCli.REPL_COMMANDS)
                 if (!promptOnly.contains(command))
                     check("tab offers '" + command + "', and the dispatch takes it",
