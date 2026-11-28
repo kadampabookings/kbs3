@@ -1876,7 +1876,32 @@ public final class KbsCli {
             } else {
                 int limit = parsed.intValue("limit", DEFAULT_LIMIT);
                 int offset = parsed.intValue("offset", 0);
-                DqlResult result = runner.runPaged(statement, parameters, limit, offset);
+                // A STATEMENT THAT PAGES ITSELF IS LEFT ALONE. The default limit is a cap against printing
+                // 294,713 rows by accident, and a statement ending in 'limit 50' is already bounded -- by a
+                // number the operator chose. Appending a second clause was refused, correctly, but the
+                // refusal then stood between somebody and a statement that was fine: `select ... limit 50`
+                // simply did not run, and the advice it gave ("run it with -c as written") was impossible,
+                // because -c is how it was already being run.
+                //
+                // Only a CONTRADICTION is refused now: a statement with its own clause AND a --limit or
+                // --offset asked for beside it, where honouring either silently would make a paged result
+                // look complete.
+                String ownPaging = DqlRunner.existingPagingClause(statement);
+                boolean pagingAsked = parsed.value("limit", null) != null
+                                      || parsed.value("offset", null) != null;
+                DqlResult result;
+                if (ownPaging == null)
+                    result = runner.runPaged(statement, parameters, limit, offset);
+                else if (pagingAsked)
+                    throw new IllegalArgumentException(
+                        "This statement ends with its own '" + ownPaging + "' clause, and --limit or --offset"
+                        + " was given as well. Drop one: the clause in the statement, or the option.");
+                else {
+                    result = runner.run(statement, parameters);
+                    System.out.println("(paged by the statement's own '" + ownPaging + "' clause, so the"
+                                       + " default limit of " + DEFAULT_LIMIT + " did not apply)");
+                    offset = 0;   // The row numbers printed are the statement's own, not an added window's.
+                }
                 runLog.append(callerName, audience, file == null ? "-c" : "-f", shown, result.rowCount());
                 if (anonymous) {
                     System.out.println();

@@ -1,6 +1,7 @@
 package org.kadampabookings.kbs.cli;
 
 import dev.webfx.stack.db.query.cli.CliArgs;
+import dev.webfx.stack.db.query.cli.DqlRunner;
 import dev.webfx.stack.db.query.cli.ClientRuntime;
 import org.jline.reader.LineReader;
 import org.jline.terminal.Terminal;
@@ -113,6 +114,24 @@ public final class ReplCheck {
         check("a signed-in probe gets neither — its slot carries both",
               Arrays.asList(KbsCli.withReplDefaults(new String[]{"probe", "x"}, "wss://h", "back-office", false))
                   .stream().noneMatch(a -> a.equals("--server") || a.equals("--audience")));
+
+        section("A statement that pages itself is run as written, not refused");
+        // The default limit is a cap against printing 294,713 rows by accident. A statement ending in
+        // 'limit 50' is already bounded, by a number the operator chose -- so appending a second clause
+        // was rightly refused and the refusal then stood between somebody and a statement that was fine.
+        // Its advice, "run it with -c as written", was impossible: the repl's shorthand IS -c.
+        check("the tool can see a statement's own limit",
+              "limit".equals(DqlRunner.existingPagingClause("select name from Organization limit 50")));
+        check("and its own offset",
+              DqlRunner.existingPagingClause("select id from Event limit 5 offset 5") != null);
+        check("a statement with none is seen to have none",
+              DqlRunner.existingPagingClause("select id from Event") == null);
+        // The distinction the cap turns on: a subquery's limit is not the statement's own, so a statement
+        // carrying only that one still gets the cap.
+        check("a limit inside a subquery is not the statement's own",
+              DqlRunner.existingPagingClause(
+                  "select id from ChatMessage where conversation in"
+                  + " (select id from Conversation order by id limit 5) and agent") == null);
 
         section("A line that IS a statement goes to the server; a mistyped command does not");
         // Matched on the verb, not on "not a command I know" — that reading turns every typo into a
