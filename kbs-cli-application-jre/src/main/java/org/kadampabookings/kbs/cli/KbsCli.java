@@ -150,6 +150,7 @@ public final class KbsCli {
 
     private static int signIn(String[] args) throws Exception {
         CliArgs parsed = commonSpec().option("username").flag("with-code").parse(args);
+        refuseStrayWords(parsed, "signin", 0);
         boolean withCode = parsed.flag("with-code");
         Path confDirectory = confDirectory(parsed);
         ServerEndpoint endpoint = endpointOf(parsed.required("server",
@@ -280,6 +281,7 @@ public final class KbsCli {
      */
     private static int guestLogin(String[] args) throws Exception {
         CliArgs parsed = commonSpec().parse(args);
+        refuseStrayWords(parsed, "guest", 0);
         Path confDirectory = confDirectory(parsed);
         ServerEndpoint endpoint = endpointOf(parsed.required("server",
             "there is no default server, on purpose — a probe must say which one it asked"));
@@ -349,6 +351,7 @@ public final class KbsCli {
 
     private static int deviceLogin(String[] args) throws Exception {
         CliArgs parsed = commonSpec().option("label").option("approval-origin").parse(args);
+        refuseStrayWords(parsed, "device-login", 0);
         Path confDirectory = confDirectory(parsed);
         ServerEndpoint endpoint = endpointOf(parsed.required("server",
             "there is no default server, on purpose — a probe must say which one it asked"));
@@ -506,6 +509,7 @@ public final class KbsCli {
      */
     private static int signOut(String[] args) throws Exception {
         CliArgs parsed = commonSpec().parse(args);
+        refuseStrayWords(parsed, "signout", 0);
         SessionCache cache = new SessionCache(confDirectory(parsed));
         String only = slotOf(parsed);
         List<SessionCache.Slot> slots = cache.slots(System.currentTimeMillis());
@@ -628,6 +632,7 @@ public final class KbsCli {
      */
     private static int status(String[] args) throws Exception {
         CliArgs parsed = commonSpec().parse(args);
+        refuseStrayWords(parsed, "status", 0);
         SessionCache cache = new SessionCache(confDirectory(parsed));
         List<SessionCache.Slot> slots = cache.slots(System.currentTimeMillis());
         if (slots.isEmpty()) {
@@ -676,6 +681,7 @@ public final class KbsCli {
      */
     private static int switchTo(String[] args) throws Exception {
         CliArgs parsed = commonSpec().parse(args);
+        refuseStrayWords(parsed, "as", 1);
         String slot = parsed.positional(0, null);
         if (slot == null)
             throw new IllegalArgumentException("'as' takes a slot name, or '" + ANONYMOUS_CALLER
@@ -710,6 +716,7 @@ public final class KbsCli {
             for (String parameter : anyProbe.parameters())
                 spec.option(parameter);
         CliArgs parsed = spec.parse(args);
+        refuseStrayWords(parsed, "probe", 1);
 
         String name = parsed.positional(0, null);
         if (name == null)
@@ -1212,6 +1219,34 @@ public final class KbsCli {
     }
 
     /**
+     * Refuses words a command has no use for, rather than ignoring them.
+     *
+     * <p>{@code signin as fo --audience front-office} signed in and cached as {@code default}: {@code as}
+     * and {@code fo} were positional words, {@code signin} reads none, and nothing said so. The operator
+     * had named their session and the tool had not heard \u2014 which it then reported, accurately and
+     * uselessly, as "Cached as 'default'".
+     *
+     * <p>The hint is worth the special case. {@code as <slot>} is a COMMAND and {@code --as <slot>} is an
+     * option, so writing one where the other belongs is the obvious mistake rather than a careless one.
+     *
+     * @param allowed how many words this command genuinely takes ({@code probe <name>} takes one)
+     */
+    static void refuseStrayWords(CliArgs parsed, String command, int allowed) {
+        List<String> words = parsed.positionals();
+        if (words.size() <= allowed)
+            return;
+        List<String> stray = words.subList(allowed, words.size());
+        String hint = "";
+        if ("as".equals(stray.get(0)))
+            hint = stray.size() > 1 ? " Did you mean --as " + stray.get(1) + "?"
+                                    : " Did you mean --as <slot>?";
+        throw new IllegalArgumentException(
+            "'" + command + "' has no use for " + (stray.size() == 1 ? "the word" : "the words") + " '"
+            + String.join(" ", stray) + "', so nothing was run rather than running something that ignored "
+            + (stray.size() == 1 ? "it" : "them") + "." + hint);
+    }
+
+    /**
      * The commands that end with a session cached and current — so the repl stops being anonymous when one
      * of them succeeds. Kept beside {@link #REPL_COMMANDS} because adding a fourth way to sign in and
      * forgetting this list would reproduce exactly the bug it was written for.
@@ -1548,6 +1583,7 @@ public final class KbsCli {
             .repeatable("param")
             .flag("count").flag("anonymous").flag("confirm-personal-data")
             .parse(args);
+        refuseStrayWords(parsed, "query", 0);
         // WITH THE OTHER ARGUMENT CHECKS, not beside the cache read further down. A contradiction between
         // --as and --anonymous is a fault in what was typed, and a fault in what was typed should be
         // reported before the gates about what the answer may contain.
