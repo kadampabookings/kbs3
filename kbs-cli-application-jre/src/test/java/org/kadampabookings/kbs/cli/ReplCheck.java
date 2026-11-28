@@ -1,9 +1,10 @@
 package org.kadampabookings.kbs.cli;
 
+import dev.webfx.stack.db.query.cli.CliArgs;
 import dev.webfx.stack.db.query.cli.ClientRuntime;
 import org.jline.reader.LineReader;
 import org.jline.terminal.Terminal;
-import org.jline.terminal.TerminalBuilder;
+import org.jline.terminal.impl.DumbTerminal;
 import org.kadampabookings.kbs.cli.readscope.Probes;
 
 import java.io.ByteArrayInputStream;
@@ -133,6 +134,19 @@ public final class ReplCheck {
         check("and carries the measurement rather than an adjective", KbsCli.help().contains("0.15s"));
         check("and warns that a different --server is refused", KbsCli.help().contains("refused"));
 
+        section("The promises made about slots are made IN THE HELP, where they can be checked");
+        // Each of these is a decision somebody could reasonably have made the other way, so each has to be
+        // findable by the person it will surprise.
+        check("help describes 'as'", KbsCli.help().contains("as <slot>"));
+        check("and --as", KbsCli.help().contains("--as <slot>"));
+        check("it says an unqualified signin uses 'default', not whichever slot is current",
+              KbsCli.help().contains("'default' when not said"));
+        check("it says signout ends EVERY session unless one is named",
+              KbsCli.help().contains("ends EVERY cached session"));
+        check("and that signing out leaves NOBODY current rather than promoting another slot",
+              KbsCli.help().contains("leaves NOBODY current"));
+        check("it says 'anonymous' is reserved", KbsCli.help().contains("'anonymous' is reserved"));
+
         section("Tab offers the two closed sets, and nothing that could be a value");
         check("the first word offers the commands",
               KbsCli.replCompletions(List.of(), 0).contains("probe"));
@@ -150,6 +164,27 @@ public final class ReplCheck {
         check("a VALUE is never completed, whatever the flag before it",
               KbsCli.replCompletions(List.of("probe", "cart-lookup-without-session", "--cartUuid"), 3).isEmpty());
         check("nor the third word of anything", KbsCli.replCompletions(List.of("probe", "x"), 2).isEmpty());
+
+        section("Tab offers the identities you can switch to, read when it is pressed");
+        // The third set, and the only one that changes during a session: a slot signed into five minutes
+        // ago has to complete, so the names are read at Tab rather than captured when the reader was built.
+        check("the slots held are offered after 'as'",
+              KbsCli.replCompletions(List.of("as"), 1, List.of("org-1", "booker")).containsAll(
+                  List.of("org-1", "booker")));
+        check("and 'anonymous' beside them, because it is a thing to become",
+              KbsCli.replCompletions(List.of("as"), 1, List.of("org-1")).contains("anonymous"));
+        check("with nothing held, only 'anonymous' is offered",
+              KbsCli.replCompletions(List.of("as"), 1, List.of()).equals(List.of("anonymous")));
+        check("the slot is not offered anywhere else",
+              KbsCli.replCompletions(List.of("probe"), 1, List.of("org-1")).contains("org-1") == false);
+
+        section("'anonymous' is a thing to BE and never a slot to name");
+        // A cached session called 'anonymous' would be a session pretending to be the absence of one, and
+        // 'as anonymous' would stop meaning "nobody" the moment somebody created it.
+        check("--as anonymous is refused", refusesSlot("anonymous"));
+        check("and so is a name the cache could not store unambiguously", refusesSlot("a.b"));
+        check("while an ordinary slot name is taken", KbsCli.slotOf(asSlot("org-1")).equals("org-1"));
+        check("and no --as means no slot named", KbsCli.slotOf(asSlot(null)) == null);
 
         section("What tab offers and what the dispatch takes are the SAME list");
         // Read out of the source rather than asserted against a copy, and in BOTH directions. A command
@@ -191,11 +226,15 @@ public final class ReplCheck {
         // under the home directory, taking the umask, outside the directory the deny rules cover and
         // outside everything the anonymiser and the erasure tooling reach. That is the second session
         // store found on 2026-11-28, re-made on purpose.
-        try (Terminal terminal = TerminalBuilder.builder()
-                 .dumb(true)
-                 .streams(new ByteArrayInputStream(new byte[0]), new ByteArrayOutputStream())
-                 .build()) {
-            LineReader reader = KbsCli.buildReplReader(terminal);
+        // CONSTRUCTED, not asked for. TerminalBuilder.dumb(true) says only "a dumb terminal will do if
+        // nothing better can be had", and on Unix something better can: with streams() it reached for a
+        // pty, whose pump thread printed "Bad file descriptor" into the suite's output after the close.
+        // Naming the dumb provider instead failed outright, because that provider only serves system
+        // terminals. A check that prints a stack trace while passing is one people learn to scroll past,
+        // so this builds the one class it wants and leaves the negotiation out of it.
+        try (Terminal terminal = new DumbTerminal(new ByteArrayInputStream(new byte[0]),
+                                                  new ByteArrayOutputStream())) {
+            LineReader reader = KbsCli.buildReplReader(terminal, List::of);
             check("no history file is configured",
                   reader.getVariable(LineReader.HISTORY_FILE) == null);
             reader.getHistory().load();
@@ -218,4 +257,18 @@ public final class ReplCheck {
         System.out.println("ReplCheck: " + pass + " passed, " + fail + " failed");
         System.exit(fail == 0 ? 0 : 1);
     }
+    private static CliArgs asSlot(String slot) {
+        CliArgs.Spec spec = new CliArgs.Spec().option("as");
+        return slot == null ? spec.parse(new String[0]) : spec.parse(new String[]{"--as", slot});
+    }
+
+    private static boolean refusesSlot(String slot) {
+        try {
+            KbsCli.slotOf(asSlot(slot));
+            return false;
+        } catch (IllegalArgumentException e) {
+            return true;
+        }
+    }
+
 }

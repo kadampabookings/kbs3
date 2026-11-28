@@ -38,6 +38,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.function.Supplier;
 
 /**
  * The KBS command-line client: asks a real caller's questions of a real server and asserts invariants.
@@ -135,12 +136,13 @@ public final class KbsCli {
             case "guest" -> guestLogin(rest);
             case "signout" -> signOut(rest);
             case "status" -> status(rest);
+            case "as" -> switchTo(rest);
             case "probe" -> probe(rest);
             case "query" -> query(rest);
             case "repl" -> repl(rest);
             default -> throw new IllegalArgumentException(
                 "Unknown command '" + command + "'. Try: help, probes, rehearsal, signin, device-login, guest,"
-                + " status, probe, query, repl, signout.");
+                + " status, as, probe, query, repl, signout.");
         };
     }
 
@@ -190,11 +192,13 @@ public final class KbsCli {
                 session.signOut(timeout(parsed));
                 throw new IllegalStateException(audienceProblem);
             }
-            cache.store(new SessionCache.Entry(session.token(), username, audience, endpoint.describe(),
+            cache.store(slotFor(parsed), new SessionCache.Entry(session.token(), username, audience,
+                                                                endpoint.describe(),
                                                System.currentTimeMillis()));
             System.out.println("Signed in as " + username + ", confirmed " + audience.optionValue()
                                + " (read back from the server's own token signature).");
-            System.out.println("Cached for " + SessionCache.TTL_MILLIS / 60000 + " minutes in "
+            System.out.println("Cached as '" + slotFor(parsed) + "' for "
+                               + SessionCache.TTL_MILLIS / 60000 + " minutes in "
                                + cache.file() + " — a live session token; mode 600.");
             return EXIT_OK;
         } finally {
@@ -327,14 +331,15 @@ public final class KbsCli {
                 session.signOut(timeout(parsed));
                 throw new IllegalStateException(audienceProblem);
             }
-            cache.store(new SessionCache.Entry(session.token(), GUEST_CALLER, audience, endpoint.describe(),
-                                               System.currentTimeMillis()));
+            cache.store(slotFor(parsed), new SessionCache.Entry(
+                session.token(), GUEST_CALLER, audience, endpoint.describe(), System.currentTimeMillis()));
             System.out.println();
             System.out.println("Signed in as a guest, confirmed " + audience.optionValue()
                                + " (read back from the server's own token signature).");
             System.out.println("The address this identity belongs to is NOT printed and NOT logged; the"
                                + " caller is recorded as \"" + GUEST_CALLER + "\", as the server records it.");
-            System.out.println("Cached in " + cache.file() + " — a live session token; mode 600.");
+            System.out.println("Cached as '" + slotFor(parsed) + "' in " + cache.file()
+                               + " — a live session token; mode 600.");
             return EXIT_OK;
         } finally {
             if (cartSecret != null)
@@ -400,13 +405,14 @@ public final class KbsCli {
                 session.signOut(timeout(parsed));
                 throw new IllegalStateException(audienceProblem);
             }
-            cache.store(new SessionCache.Entry(session.token(), label, audience, endpoint.describe(),
-                                               System.currentTimeMillis()));
+            cache.store(slotFor(parsed), new SessionCache.Entry(
+                session.token(), label, audience, endpoint.describe(), System.currentTimeMillis()));
             System.out.println();
             System.out.println("Approved, confirmed " + audience.optionValue()
                                + " (read back from the server's own token signature).");
             System.out.println("READ-ONLY and capped at thirty minutes by the server, whatever this cache says.");
-            System.out.println("Cached in " + cache.file() + " — a live session token; mode 600.");
+            System.out.println("Cached as '" + slotFor(parsed) + "' in " + cache.file()
+                               + " — a live session token; mode 600.");
             return EXIT_OK;
         }
     }
@@ -457,15 +463,40 @@ public final class KbsCli {
         return text.endsWith("/") ? text.substring(0, text.length() - 1) : text;
     }
 
+    /**
+     * Ends sessions and removes their tokens: one slot with {@code --as}, otherwise ALL of them.
+     *
+     * <p><b>All, by default, and that is the conservative reading of what somebody means by "sign out".</b>
+     * The risk a slot carries is a live token on a disk; the cost of ending one more session than intended
+     * is signing in again. Leaving two tokens behind because the operator was in a third slot would get the
+     * trade exactly backwards.
+     *
+     * <p>Server-side logout reaches the slots sharing the first one's server, because {@code BusService}'s
+     * bus is a singleton and one process cannot hold connections to two. In practice every slot in a cache
+     * is on one server — a repl refuses a line naming another, and comparing callers across servers answers
+     * nothing — so this is a stated limit rather than a common case. Whatever it cannot reach is still
+     * DELETED locally and said out loud, and expires within the access window.
+     */
     private static int signOut(String[] args) throws Exception {
         CliArgs parsed = commonSpec().parse(args);
         SessionCache cache = new SessionCache(confDirectory(parsed));
-        SessionCache.Entry entry = cache.load(System.currentTimeMillis());
-        if (entry == null) {
+        String only = slotOf(parsed);
+        List<SessionCache.Slot> slots = cache.slots(System.currentTimeMillis());
+        if (only != null)
+            slots = slots.stream().filter(slot -> slot.name().equals(only)).toList();
+        if (slots.isEmpty()) {
+            if (only != null) {
+                System.out.println("No cached session in slot '" + only + "'.");
+                return EXIT_OK;
+            }
             cache.clear();
             System.out.println("No cached session.");
             return EXIT_OK;
         }
+        if (only == null)   // Everything, over one connection.
+            return signOutEvery(parsed, cache, slots);
+        SessionCache.Entry entry = slots.get(0).entry();
+        String slotName = slots.get(0).name();
         // Read the server into RunServer's memo while the cache still exists. The bus configuration
         // substitutes its variables on READ, not once at boot, so the resolver is asked inside
         // ClientRuntime.connect() below — after the clear() on the next line. Before this call, signout
@@ -475,7 +506,7 @@ public final class KbsCli {
         // Clear the local copy FIRST. If the server round trip fails, the token is already off this disk,
         // which is the half that can be guaranteed; a token still in a file after a failed logout is worse
         // than a session still open on a server that will expire it within the access window.
-        cache.clear();
+        cache.clear(slotName);
         ServerEndpoint endpoint = ServerEndpoint.parse(entry.server());
         if (endpoint == null) {
             // The cache recorded no usable server, so there is nothing to tell. Said plainly rather than
@@ -486,29 +517,146 @@ public final class KbsCli {
         }
         try (ClientRuntime runtime = ClientRuntime.connect(endpoint, DATA_SOURCE_ID, timeout(parsed))) {
             CallerSession.restore(entry, timeout(parsed)).signOut(timeout(parsed));
-            System.out.println("Signed out, and the cache is gone.");
+            System.out.println("Signed out of '" + slotName + "', and its token is gone.");
         } catch (RuntimeException e) {
-            System.out.println("The cache is gone. The server was not reached (" + e.getMessage()
-                               + "), so the session will expire on its own.");
+            System.out.println("The token for '" + slotName + "' is gone. The server was not reached ("
+                               + e.getMessage() + "), so the session will expire on its own.");
         }
+        sayWhoIsLeft(cache);
         return EXIT_OK;
     }
 
+    /** Signs out of several slots over one connection, and deletes every token whatever the server says. */
+    private static int signOutEvery(CliArgs parsed, SessionCache cache, List<SessionCache.Slot> slots)
+            throws Exception {
+        // The server is read into RunServer's memo while the cache still exists — the bus configuration
+        // substitutes its variables on READ, so the resolver is asked inside connect(), after the clear.
+        RunServer.endpoint();
+        String server = slots.get(0).entry().server();
+        ServerEndpoint endpoint = ServerEndpoint.parse(server);
+        List<SessionCache.Slot> reachable = slots.stream()
+            .filter(slot -> slot.entry().server() != null && sameEndpoint(slot.entry().server(), server))
+            .toList();
+        // LOCAL FIRST, and for every slot, reachable or not. See the single-slot path: a token still on
+        // disk after a failed logout is worse than a session the server will expire on its own.
+        cache.clear();
+        for (SessionCache.Slot slot : slots)
+            if (!reachable.contains(slot))
+                System.out.println("'" + slot.name() + "' is on " + slot.entry().server()
+                                   + ", which this process cannot also reach — its token is deleted and the"
+                                   + " session will expire on its own.");
+        if (endpoint == null) {
+            System.out.println("The cache is gone. No usable server was recorded, so nothing was ended"
+                               + " server-side; the sessions will expire on their own.");
+            return EXIT_OK;
+        }
+        try (ClientRuntime runtime = ClientRuntime.connect(endpoint, DATA_SOURCE_ID, timeout(parsed))) {
+            for (SessionCache.Slot slot : reachable) {
+                try {
+                    CallerSession.restore(slot.entry(), timeout(parsed)).signOut(timeout(parsed));
+                    System.out.println("Signed out of '" + slot.name() + "'.");
+                } catch (RuntimeException e) {
+                    // One slot's token may already have been rejected; that is no reason to leave the rest
+                    // of them open.
+                    System.out.println("'" + slot.name() + "' was not ended server-side (" + e.getMessage()
+                                       + "); it will expire on its own.");
+                }
+            }
+        } catch (RuntimeException e) {
+            System.out.println("The cache is gone. The server was not reached (" + e.getMessage()
+                               + "), so the sessions will expire on their own.");
+        }
+        System.out.println("Every token is gone from " + cache.file() + ".");
+        return EXIT_OK;
+    }
+
+    /** After a sign-out, who you can still be — and that you are currently nobody. */
+    private static void sayWhoIsLeft(SessionCache cache) throws Exception {
+        String available = liveSlots(cache);
+        if (available == null)
+            return;
+        System.out.println("Still held: " + available + ". NOBODY is current until you choose: 'as <slot>',"
+                           + " or --as <slot> on one command.");
+    }
+
+    /**
+     * Who you can be, and who you are.
+     *
+     * <p>Every slot is listed rather than only the current one, because the question this answers is "which
+     * of these am I about to ask as?" — and a list showing one identity cannot answer it. The current slot
+     * is marked, and when NOBODY is current (which is what signing out of a slot leaves behind) that is
+     * stated rather than left to be inferred from the absence of a mark.
+     */
     private static int status(String[] args) throws Exception {
         CliArgs parsed = commonSpec().parse(args);
         SessionCache cache = new SessionCache(confDirectory(parsed));
-        SessionCache.Entry entry = cache.load(System.currentTimeMillis());
-        if (entry == null) {
+        List<SessionCache.Slot> slots = cache.slots(System.currentTimeMillis());
+        if (slots.isEmpty()) {
             System.out.println("No usable cached session. Run 'signin' from a terminal.");
             return EXIT_OK;
         }
-        long ageMillis = System.currentTimeMillis() - entry.storedAtMillis();
-        System.out.println("Cached session:");
-        System.out.println("  caller   " + entry.username());
-        System.out.println("  audience " + (entry.audience() == null ? "(unknown)" : entry.audience().optionValue()));
-        System.out.println("  server   " + entry.server());
-        System.out.println("  age      " + ageMillis / 1000 + "s of " + SessionCache.TTL_MILLIS / 1000 + "s");
-        System.out.println("  file     " + cache.file() + " (the token itself is not printed, ever)");
+        long now = System.currentTimeMillis();
+        System.out.println("Cached sessions (* is current):");
+        for (SessionCache.Slot slot : slots) {
+            SessionCache.Entry entry = slot.entry();
+            long leftSeconds = (SessionCache.TTL_MILLIS - (now - entry.storedAtMillis())) / 1000;
+            System.out.println("  " + (slot.current() ? "* " : "  ") + slot.name());
+            System.out.println("      caller   " + entry.username());
+            System.out.println("      audience "
+                               + (entry.audience() == null ? "(unknown)" : entry.audience().optionValue()));
+            System.out.println("      server   " + entry.server());
+            System.out.println("      expires  in " + leftSeconds + "s");
+        }
+        if (slots.stream().noneMatch(SessionCache.Slot::current))
+            System.out.println("  NOBODY is current: every command refuses until you choose one with"
+                               + " --as <slot>, or 'as <slot>' in a repl.");
+        System.out.println("  file     " + cache.file() + " (no token is printed, ever)");
+        return EXIT_OK;
+    }
+
+    /**
+     * Switches which identity the following commands ask as.
+     *
+     * <p><b>A switch that cannot be made REFUSES</b>, naming what is live, and leaves the current slot
+     * exactly as it was. Falling through to the previous identity is the whole hazard of holding several:
+     * every line after the failed switch would answer, correctly and plausibly, as somebody the operator
+     * believed they had left. That is the shape of the leak found on 2026-11-28, where an anonymous probe
+     * answered as whoever had last signed in — intermittent there, and it would be every line here.
+     *
+     * <p><b>The switch itself is local, and does not ask the server anything.</b> It writes a name; the
+     * identity arrives on the next command, because every probe and query calls
+     * {@code CallerSession.restore} on the cached entry before it runs — which is also where the token is
+     * verified, so a slot the server has since rejected is reported by the first command that uses it, not
+     * by this one. That is a deliberate limit rather than an oversight: {@code as} has to work outside a
+     * repl too, where there is no connection to verify against, and a command that sometimes connected and
+     * sometimes did not would be a command nobody could predict the cost of.
+     *
+     * <p>What it does check is that there IS a live session in that slot, which is the failure worth
+     * catching at the moment of switching: it is the difference between "you are now org-1" and a prompt
+     * quietly still naming somebody else.
+     */
+    private static int switchTo(String[] args) throws Exception {
+        CliArgs parsed = commonSpec().parse(args);
+        String slot = parsed.positional(0, null);
+        if (slot == null)
+            throw new IllegalArgumentException("'as' takes a slot name, or '" + ANONYMOUS_CALLER
+                                               + "'. 'status' lists what is held.");
+        SessionCache cache = new SessionCache(confDirectory(parsed));
+        if (ANONYMOUS_CALLER.equals(slot))      // Handled by the repl, which owns the flag it sets.
+            throw new IllegalStateException("'as " + ANONYMOUS_CALLER + "' works inside a repl. For a single"
+                                            + " command, use --anonymous --server <url>.");
+        String problem = SessionCache.slotNameProblem(slot);
+        if (problem != null)
+            throw new IllegalArgumentException(problem);
+        SessionCache.Entry entry = cache.load(System.currentTimeMillis(), slot);
+        if (entry == null) {
+            String available = liveSlots(cache);
+            throw new IllegalStateException("No live session in '" + slot + "'"
+                + (available == null ? ". Nothing is held; run 'signin'." : ". These are: " + available + "."));
+        }
+        cache.makeCurrent(slot);
+        System.out.println("Now asking as '" + slot + "' (" + entry.username() + ", "
+                           + (entry.audience() == null ? "unknown arm" : entry.audience().optionValue()) + ").");
         return EXIT_OK;
     }
 
@@ -562,7 +710,12 @@ public final class KbsCli {
                 "--anonymous cannot record a baseline: the baseline is what an UNRESTRICTED caller reads,"
                 + " and this run is the most restricted one there is.");
 
-        SessionCache.Entry entry = anonymous ? null : requireSession(new SessionCache(confDirectory(parsed)));
+        // READ BEFORE THE TERNARY, which is the whole point: as a ternary argument it is never evaluated on
+        // an anonymous run, so `--as org-1 --anonymous` was accepted in silence and ran as nobody. An
+        // option that is quietly ignored is worse than one that is refused.
+        String slot = slotOf(parsed);
+        SessionCache.Entry entry = anonymous ? null
+                                             : requireSession(new SessionCache(confDirectory(parsed)), slot);
         Audience audience = anonymous ? null : requireAudience(entry, parsed);
         ServerEndpoint server = anonymous ? endpointOf(parsed.value("server", null))
                                           : ServerEndpoint.parse(entry.server());
@@ -719,7 +872,10 @@ public final class KbsCli {
         }
     }
 
-    /** What the run log and the screen call a run made with no session at all. */
+    /**
+     * What the run log and the screen call a run made with no session at all — and, because of that, the one
+     * slot name nobody may take. See {@link #slotOf}.
+     */
     static final String ANONYMOUS_CALLER = "anonymous";
 
 
@@ -741,12 +897,35 @@ public final class KbsCli {
         return verb.equals("select") || verb.equals("with");
     }
 
-    private static final String REPL_PROMPT = "kbs> ";
+    /**
+     * The prompt names who the next line will be asked as.
+     *
+     * <p>This is the cheapest guard there is against the hazard of holding several identities. The leak
+     * found on 2026-11-28 — an anonymous probe answering as whoever had last signed in — went unnoticed
+     * because nothing on screen said who was asking; a plausible number from the wrong caller looks exactly
+     * like a plausible number from the right one. With four identities in one loop that stops being
+     * cosmetic.
+     *
+     * <p>Read from the cache on every line rather than remembered, because a slot can expire mid-session and
+     * a prompt that goes on naming it would be the same mistake in a smaller place. A cache that cannot be
+     * read at all still gets a prompt: refusing to print one would end the session over a file the operator
+     * may be about to fix.
+     */
+    private static String replPrompt(SessionCache cache, boolean anonymous) {
+        if (anonymous)
+            return ANONYMOUS_CALLER + "@kbs> ";
+        try {
+            SessionCache.Entry entry = cache.load(System.currentTimeMillis());
+            return (entry == null ? "nobody" : cache.currentSlot()) + "@kbs> ";
+        } catch (Exception e) {
+            return "?@kbs> ";
+        }
+    }
 
     /** One line at a time: from a terminal that can edit and remember, or from a plain stream. */
     private interface ReplInput extends AutoCloseable {
         /** The next line, or null at end of input. */
-        String readLine();
+        String readLine(String prompt);
         /** Whether this one edits and remembers — asked by the banner, so it promises only what it has. */
         boolean edits();
         @Override void close();
@@ -784,15 +963,15 @@ public final class KbsCli {
                 terminal.close();
                 return plainInput();
             }
-            LineReader reader = buildReplReader(terminal);
+            LineReader reader = buildReplReader(terminal, KbsCli::cachedSlotNames);
             Terminal open = terminal;
             return new ReplInput() {
                 @Override public boolean edits() {
                     return true;
                 }
-                @Override public String readLine() {
+                @Override public String readLine(String prompt) {
                     try {
-                        return reader.readLine(REPL_PROMPT);
+                        return reader.readLine(prompt);
                     } catch (UserInterruptException e) {    // Ctrl-C
                         // Abandons the LINE, as a shell does, not the session. Ending it here would make
                         // Ctrl-C on a half-typed command throw away a sign-in, which is the one thing a
@@ -856,8 +1035,8 @@ public final class KbsCli {
             @Override public boolean edits() {
                 return false;
             }
-            @Override public String readLine() {
-                System.out.print(REPL_PROMPT);
+            @Override public String readLine(String prompt) {
+                System.out.print(prompt);
                 System.out.flush();
                 try {
                     return lines.readLine();
@@ -899,20 +1078,18 @@ public final class KbsCli {
      * own typing. Nor are values, ever: an id or a uuid completed from somewhere would be a guess about
      * what the operator meant to ask.
      */
-    static LineReader buildReplReader(Terminal terminal) {
+    static LineReader buildReplReader(Terminal terminal, Supplier<List<String>> slotNames) {
         LineReader reader = LineReaderBuilder.builder()
                 .terminal(terminal)
                 .appName("kbs")
-                .completer(REPL_COMPLETER)
+                .completer((completing, line, candidates) -> {
+                    for (String word : replCompletions(line.words(), line.wordIndex(), slotNames.get()))
+                        candidates.add(new Candidate(word));
+                })
                 .build();
         reader.setVariable(LineReader.HISTORY_FILE, null);
         return reader;
     }
-
-    private static final Completer REPL_COMPLETER = (reader, line, candidates) -> {
-        for (String word : replCompletions(line.words(), line.wordIndex()))
-            candidates.add(new Candidate(word));
-    };
 
     /**
      * What tab offers for the word being typed — pure, so the rules are checkable without a terminal.
@@ -920,11 +1097,40 @@ public final class KbsCli {
      * <p>JLine filters the candidates against what is typed so far, so returning the whole set is right.
      */
     static List<String> replCompletions(List<String> words, int wordIndex) {
+        return replCompletions(words, wordIndex, List.of());
+    }
+
+    static List<String> replCompletions(List<String> words, int wordIndex, List<String> slotNames) {
         if (wordIndex <= 0)
             return REPL_COMMANDS;
         if (wordIndex == 1 && !words.isEmpty() && "probe".equals(words.get(0)))
             return PROBE_NAMES;
+        // The third closed set, and the one that changes during a session — so it is READ when Tab is
+        // pressed rather than captured when the reader was built, or a slot signed into five minutes ago
+        // would not complete. 'anonymous' is offered beside them because at this prompt it is one of the
+        // things you can become, even though it is the one that is not a session.
+        if (wordIndex == 1 && !words.isEmpty() && "as".equals(words.get(0))) {
+            List<String> offered = new ArrayList<>(slotNames);
+            offered.add(ANONYMOUS_CALLER);
+            return offered;
+        }
         return List.of();
+    }
+
+    /**
+     * The slots holding a live session, for completion. Answers an empty list rather than throwing: Tab is
+     * not the place to learn that the cache file has the wrong mode, and the next command will say so.
+     *
+     * <p>Reads {@code conf/} directly, because a completer has no parsed command line to take
+     * {@code --conf-dir} from — and the wrapper refuses that option anyway, so there is only ever one.
+     */
+    private static List<String> cachedSlotNames() {
+        try {
+            return new SessionCache(Path.of("conf")).slots(System.currentTimeMillis())
+                       .stream().map(SessionCache.Slot::name).toList();
+        } catch (Exception e) {
+            return List.of();
+        }
     }
 
     /** Every probe in the catalogue, so a probe added there is completed without a second edit here. */
@@ -941,7 +1147,7 @@ public final class KbsCli {
      */
     static final List<String> REPL_COMMANDS =
         List.of("help", "probes", "rehearsal", "signin", "device-login", "guest", "signout", "status",
-                "probe", "query", "quit", "exit");
+                "as", "probe", "query", "quit", "exit");
 
     /** Commands the shared --server and --audience are offered to. The rest are typed rarely, or take neither. */
     private static final List<String> REPL_DEFAULTED_COMMANDS = List.of("probe", "query");
@@ -986,7 +1192,7 @@ public final class KbsCli {
      * prints and the prompt comes back. Anything else it does not catch is caught here, because a bus that
      * failed on one line is no reason to lose the session on the next.
      */
-    private static int repl(String[] args) {
+    private static int repl(String[] args) throws Exception {
         CliArgs parsed = commonSpec().flag("anonymous").flag("confirm-personal-data").parse(args);
         String server = parsed.value("server", null);
         String audience = parsed.value("audience", null);
@@ -994,7 +1200,7 @@ public final class KbsCli {
         // server, and it takes no audience, because a signed-out caller has no token to carry an arm. The
         // shorthand below is why this exists at all — a bare statement has nowhere to put a flag, so
         // without this the whole anonymous half of the tool would be unreachable without typing query -c.
-        boolean anonymous = parsed.flag("anonymous");
+        boolean anonymous = parsed.flag("anonymous");   // Mutable: 'as' changes it mid-session.
         // ACKNOWLEDGED ONCE FOR THE SESSION, because a bare statement has nowhere to put a flag. Without
         // it the gate on anonymous row printing becomes a wall rather than a speed bump: every bare line
         // in an anonymous session is refused with advice it cannot follow, and the only way through is
@@ -1005,6 +1211,12 @@ public final class KbsCli {
         String anonymousProblem = anonymousRefusal(anonymous, server, audience);
         if (anonymousProblem != null)
             throw new IllegalArgumentException(anonymousProblem);
+        // `repl --as org-1` starts in that identity, which is the same switch 'as' makes and so refuses on
+        // the same terms. Done BEFORE the banner, so a repl that could not become who it was asked to be
+        // never opens rather than opening as somebody else.
+        String startIn = slotOf(parsed);
+        if (startIn != null)
+            switchTo(new String[]{startIn, "--conf-dir", confDirectory(parsed).toString()});
 
         // OPENED BEFORE THE BANNER IS PRINTED, because the banner describes it. A line promising the up
         // arrow to somebody reading a script's output is the small kind of false claim that teaches people
@@ -1037,10 +1249,11 @@ public final class KbsCli {
         // than assumed — a boot is 0.14s and a boot plus a connection plus a refused probe is 0.62s, so
         // connecting is most of what a command spends, not booting.
         ClientRuntime.startReusingConnections();
+        SessionCache cache = new SessionCache(confDirectory(parsed));
         int last = EXIT_OK;
         try {
         while (true) {
-            String line = lines.readLine();
+            String line = lines.readLine(replPrompt(cache, anonymous));
             if (line == null)   // Ctrl-D
                 break;
             line = line.strip();
@@ -1069,8 +1282,33 @@ public final class KbsCli {
                 last = EXIT_ERROR;
                 continue;
             }
+            // 'as anonymous' is handled HERE and not in the dispatch, because being nobody is a property of
+            // this loop rather than of the cache: there is no token to make current. It sets the same flag
+            // --anonymous sets, so the two cannot drift, and it clears the inherited session the same way a
+            // single anonymous command does — without which the next probe would run as whoever the previous
+            // line was, which is precisely the leak this whole arrangement is built around.
+            if (lineArgs.length == 2 && "as".equals(lineArgs[0]) && ANONYMOUS_CALLER.equals(lineArgs[1])) {
+                if (server == null) {
+                    System.err.println("✖ 'as " + ANONYMOUS_CALLER + "' needs a server, because there is no"
+                                       + " session to take one from. Start the repl with --server <url>.");
+                    last = EXIT_ERROR;
+                    continue;
+                }
+                anonymous = true;
+                CallerSession.forgetInheritedSession();
+                System.out.println("Now asking as nobody: no session, as a signed-out visitor.");
+                last = EXIT_OK;
+                continue;
+            }
+            // Coming BACK from anonymous — but only if the switch WORKS, which is why this is a flag read
+            // after the line has run rather than an assignment before it. Dropping it up front left a
+            // refused `as org-1` in neither state: no longer anonymous, and not the identity it had just
+            // failed to become. The prompt said 'nobody' and the operator had asked for neither.
+            boolean switching = lineArgs.length == 2 && "as".equals(lineArgs[0]);
             try {
                 last = run(withReplDefaults(lineArgs, server, audience, anonymous, confirmPersonalData));
+                if (switching && last == EXIT_OK)
+                    anonymous = false;
             } catch (RuntimeException e) {
                 // run() catches the argument exceptions; this catches the rest, so one failed line does not
                 // end a session somebody signed into.
@@ -1172,6 +1410,10 @@ public final class KbsCli {
             .repeatable("param")
             .flag("count").flag("anonymous").flag("confirm-personal-data")
             .parse(args);
+        // WITH THE OTHER ARGUMENT CHECKS, not beside the cache read further down. A contradiction between
+        // --as and --anonymous is a fault in what was typed, and a fault in what was typed should be
+        // reported before the gates about what the answer may contain.
+        String slot = slotOf(parsed);
         String statement = parsed.value("c", null);
         String file = parsed.value("f", null);
         if (statement == null && file == null)
@@ -1200,7 +1442,8 @@ public final class KbsCli {
                                                   parsed.flag("confirm-personal-data"));
         if (rowsProblem != null)
             throw new IllegalArgumentException(rowsProblem);
-        SessionCache.Entry entry = anonymous ? null : requireSession(new SessionCache(confDirectory));
+        SessionCache.Entry entry = anonymous ? null
+                                             : requireSession(new SessionCache(confDirectory), slot);
         Audience audience = anonymous ? null : requireAudience(entry, parsed);
         ServerEndpoint server = anonymous ? endpointOf(parsed.value("server", null)) : ServerEndpoint.parse(entry.server());
         String callerName = anonymous ? ANONYMOUS_CALLER : entry.username();
@@ -1305,7 +1548,59 @@ public final class KbsCli {
 
     private static CliArgs.Spec commonSpec() {
         return new CliArgs.Spec()
-            .option("server").option("audience").option("conf-dir").option("log-dir").option("timeout");
+            .option("server").option("audience").option("conf-dir").option("log-dir").option("timeout")
+            .option("as");
+    }
+
+    /**
+     * The slot a command names with {@code --as}, or null for "whichever is current".
+     *
+     * <p>{@code anonymous} is refused as a NAME while being the most useful thing to switch TO. A signed-out
+     * visitor is not a session and cannot be cached — that is the whole point of it — so a slot by that
+     * name could only ever be a session pretending to be one, and {@code as anonymous} must keep meaning
+     * "nobody". Refusing the name is what keeps the word unambiguous at the prompt.
+     */
+    static String slotOf(CliArgs parsed) {
+        String slot = parsed.value("as", null);
+        if (slot == null)
+            return null;
+        // Not a precedence question. One says "ask as this identity" and the other says "ask as nobody";
+        // picking a winner would run something the operator did not ask for either way.
+        if (parsed.flag("anonymous"))
+            throw new IllegalArgumentException("--as " + slot + " and --anonymous contradict each other:"
+                                               + " --anonymous is a run with NO session.");
+        if (ANONYMOUS_CALLER.equals(slot))
+            throw new IllegalArgumentException(
+                "'" + ANONYMOUS_CALLER + "' is not a slot: it is the caller with NO session. Use 'as "
+                + ANONYMOUS_CALLER + "' in a repl, or --anonymous on a single command.");
+        String problem = SessionCache.slotNameProblem(slot);
+        if (problem != null)
+            throw new IllegalArgumentException("--as " + problem);
+        return slot;
+    }
+
+    /**
+     * The slot a SIGN-IN writes into: the one named, else {@code default}.
+     *
+     * <p>Deliberately not "whichever is current". An unqualified {@code signin} that overwrote {@code org-1}
+     * because {@code org-1} happened to be current would destroy an identity the operator never mentioned,
+     * and the tool is for holding several at once. {@code default} is also what a single-identity user
+     * silently uses for ever without learning that slots exist.
+     */
+    private static String slotFor(CliArgs parsed) {
+        String slot = slotOf(parsed);
+        return slot == null ? SessionCache.DEFAULT_SLOT : slot;
+    }
+
+    /** "org-1, booker" — for a refusal to say what the operator could have asked for instead. */
+    private static String liveSlots(SessionCache cache) throws Exception {
+        List<SessionCache.Slot> slots = cache.slots(System.currentTimeMillis());
+        if (slots.isEmpty())
+            return null;
+        StringBuilder names = new StringBuilder();
+        for (SessionCache.Slot slot : slots)
+            names.append(names.length() == 0 ? "" : ", ").append(slot.name());
+        return names.toString();
     }
 
     /**
@@ -1363,12 +1658,32 @@ public final class KbsCli {
     }
 
     private static SessionCache.Entry requireSession(SessionCache cache) throws Exception {
-        SessionCache.Entry entry = cache.load(System.currentTimeMillis());
-        if (entry == null)
+        return requireSession(cache, null);
+    }
+
+    /**
+     * The session a run presents: a named slot, or whichever is current.
+     *
+     * <p><b>Refuses rather than falling through to another identity</b>, and names the ones that are live so
+     * the operator can choose. Signing out of the current slot deliberately leaves nobody current (see
+     * {@code SessionCache.clear(String)}): promoting the next slot along would answer the next probe,
+     * correctly, as somebody who was never asked for, with nothing on screen to say so.
+     */
+    private static SessionCache.Entry requireSession(SessionCache cache, String slot) throws Exception {
+        SessionCache.Entry entry = slot == null ? cache.load(System.currentTimeMillis())
+                                                : cache.load(System.currentTimeMillis(), slot);
+        if (entry == null) {
+            String available = liveSlots(cache);
             throw new IllegalStateException(
-                "No usable cached session. Run 'signin --server <url> --audience <front-office|back-office>'"
-                + " from a terminal first; the cached session then carries unattended runs for "
-                + SessionCache.TTL_MILLIS / 60000 + " minutes.");
+                (slot == null ? "No usable cached session"
+                              : "No usable cached session in slot '" + slot + "'")
+                + (available == null
+                       ? ". Run 'signin --server <url> --audience <front-office|back-office>' from a terminal"
+                         + " first; the cached session then carries unattended runs for "
+                         + SessionCache.TTL_MILLIS / 60000 + " minutes."
+                       : ". These are live: " + available + ". Choose one with --as <slot>, or 'as <slot>'"
+                         + " in a repl."));
+        }
         if (entry.server() == null || ServerEndpoint.parse(entry.server()) == null)
             throw new IllegalStateException("The cached session does not record a usable server. Sign in again.");
         return entry;
@@ -1591,8 +1906,22 @@ public final class KbsCli {
                                        a verification code and waits for it to be typed here. Confirms the
                                        audience the server actually granted, and caches the session for 30
                                        minutes (mode 600, in conf/)
-              status                   what is cached - never the token itself
-              signout                  ends the session and deletes the cache
+              status                   every identity cached, the current one marked - never a token
+              as <slot>                switches which identity the next commands ask as. 'as anonymous',
+                                       inside a repl, becomes the signed-out visitor. A switch that cannot
+                                       be made refuses and changes nothing
+              signout                  ends EVERY cached session and deletes their tokens; --as <slot>
+                                       ends one. Signing out of the current slot leaves NOBODY current,
+                                       rather than promoting whichever slot is left
+
+              --as <slot>              on signin, device-login and guest: which slot to cache the session
+                                       in ('default' when not said, never 'whichever is current', so an
+                                       unqualified signin cannot overwrite an identity you did not name).
+                                       On probe and query: which identity to ask as, for one command,
+                                       without changing the current one. On repl: which to start in.
+                                       (status lists them all, so it takes none.) Slot names are
+                                       lower-case letters, digits, '-' and '_'; 'anonymous' is reserved
+                                       for the caller with no session at all
 
               probe <name> [--<param> <value>] [--caller <label>] [--as-baseline]
                            [--rows [--confirm-personal-data]] [--limit <n>] [--offset <n>]
