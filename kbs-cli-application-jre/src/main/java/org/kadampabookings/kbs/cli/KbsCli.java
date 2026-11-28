@@ -348,15 +348,23 @@ public final class KbsCli {
     }
 
     private static int deviceLogin(String[] args) throws Exception {
-        CliArgs parsed = commonSpec().option("as").option("approval-origin").parse(args);
+        CliArgs parsed = commonSpec().option("label").option("approval-origin").parse(args);
         Path confDirectory = confDirectory(parsed);
         ServerEndpoint endpoint = endpointOf(parsed.required("server",
             "there is no default server, on purpose — a probe must say which one it asked"));
         Audience audience = audienceOf(parsed.required("audience",
             "a run must say which arm it is testing; see the help text"));
         // What this run records about itself. The SERVER decides whose session it is, from whoever approves,
-        // so this is a label and never a request: --as alice does not ask to become alice.
-        String label = parsed.value("as", "(approved in a browser)");
+        // so this is a label and never a request: --label alice does not ask to become alice.
+        //
+        // IT USED TO BE --as, AND SLOTS TOOK THAT NAME AWAY. Leaving both meanings on one option would have
+        // made `device-login --as me` quietly mean two things at once, and would have refused the free text
+        // the label is for -- "David's laptop" is not a slot name. The slot is the better claim on the
+        // word, because it means the same thing on every command; the label is particular to this one. When
+        // a slot IS named and no label is, the slot name serves: having gone to the trouble of calling this
+        // identity 'org-1', nobody wants it recorded as "(approved in a browser)".
+        String slot = slotOf(parsed);
+        String label = parsed.value("label", slot != null ? slot : "(approved in a browser)");
 
         SessionCache cache = new SessionCache(confDirectory);
 
@@ -1939,10 +1947,15 @@ public final class KbsCli {
                            ALONE IN THIS TOOL, IT CAN WRITE: the server mints and attaches a
                            booking-access link when the cart has none. Staging, not production.
 
-              device-login [--as <label>] [--approval-origin <url>]
+              device-login [--as <slot>] [--label <text>] [--approval-origin <url>]
                            asks a person to approve this terminal in a browser, and waits for the
                            session they grant. For accounts a password cannot reach: the operator
                            authenticates where their factor lives. Read-only, thirty minutes.
+                           --label is what the cache and the run log call this session, since a
+                           browser-approved login has no username to record; it defaults to the
+                           slot name, or "(approved in a browser)". It is a LABEL, never a
+                           request: the server decides whose session it is, from whoever approves.
+                           (--label was --as until slots took that word.)
                            The approval page is a BACK-OFFICE route, which is usually NOT the host
                            --server points at, so the page is named rather than linked unless
                            --approval-origin says where the back office is.

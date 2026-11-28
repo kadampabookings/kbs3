@@ -146,6 +146,12 @@ public final class ReplCheck {
         check("and that signing out leaves NOBODY current rather than promoting another slot",
               KbsCli.help().contains("leaves NOBODY current"));
         check("it says 'anonymous' is reserved", KbsCli.help().contains("'anonymous' is reserved"));
+        // --as meant something else on device-login before slots existed: the free-text label for a login
+        // with no username to record. One option carrying both meanings would have made `device-login --as
+        // me` quietly do two things, and would have refused the free text the label exists for.
+        check("device-login's label has an option of its own", KbsCli.help().contains("--label <text>"));
+        check("and the rename is recorded where somebody looking for --as will find it",
+              KbsCli.help().contains("--label was --as until slots took that word"));
 
         section("Tab offers the two closed sets, and nothing that could be a value");
         check("the first word offers the commands",
