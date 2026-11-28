@@ -126,9 +126,10 @@ public final class KbsCli {
             case "status" -> status(rest);
             case "probe" -> probe(rest);
             case "query" -> query(rest);
+            case "repl" -> repl(rest);
             default -> throw new IllegalArgumentException(
                 "Unknown command '" + command + "'. Try: help, probes, rehearsal, signin, device-login, guest,"
-                + " status, probe, query, signout.");
+                + " status, probe, query, repl, signout.");
         };
     }
 
@@ -710,6 +711,162 @@ public final class KbsCli {
     /** What the run log and the screen call a run made with no session at all. */
     static final String ANONYMOUS_CALLER = "anonymous";
 
+
+    /** Commands the shared --server and --audience are offered to. The rest are typed rarely, or take neither. */
+    private static final List<String> REPL_DEFAULTED_COMMANDS = List.of("probe", "query");
+
+    /**
+     * Runs many commands in one process, against one boot.
+     *
+     * <h3>What it is for</h3>
+     *
+     * <p>Every other command pays a full platform boot — module booting, serial codecs, the configuration
+     * substitution — before it does anything, and a session is restored from the cache each time. For one
+     * measurement that is nothing. For the twenty it takes to walk a rehearsal it is most of the wait, and
+     * it is why a probe run feels slow when the probe itself is a counted query.
+     *
+     * <p><b>v1 deliberately does not pool the connection.</b> Each command still opens and closes its own,
+     * exactly as it does from a shell, so nothing about a command's behaviour changes by being typed here:
+     * same session handling, same refusals, same exit codes. The boot is the expensive part and this
+     * already removes it. Reusing one bus connection is the obvious next step and the invasive one —
+     * every command is written as connect-do-close — so it is not bundled with the thing that makes it
+     * worth doing.
+     *
+     * <h3>One process means state outlives a line, and that is the hazard</h3>
+     *
+     * <p>{@code ClientSideStateSession} is a singleton. Run from a shell, a signed-in command and an
+     * anonymous one cannot see each other because they are separate processes; here they share everything.
+     * That is exactly the leak found on 2026-11-28, where an anonymous probe answered as whoever had last
+     * signed in — intermittent from a shell, and it would be EVERY line here. It is safe only because
+     * {@code CallerSession.forgetInheritedSession()} now runs first on both anonymous paths.
+     *
+     * <p>So the rule for anything added later: a command that changes who the caller is must leave that
+     * change where the next line can see it (the session cache does this), and a command that means to be
+     * nobody must say so rather than assume it.
+     *
+     * <h3>The loop survives what a command does not</h3>
+     *
+     * <p>{@code run} already returns an exit code and catches the two argument exceptions, so a refusal
+     * prints and the prompt comes back. Anything else it does not catch is caught here, because a bus that
+     * failed on one line is no reason to lose the session on the next.
+     */
+    private static int repl(String[] args) {
+        CliArgs parsed = commonSpec().parse(args);
+        String server = parsed.value("server", null);
+        String audience = parsed.value("audience", null);
+
+        System.out.println("kbs — one boot, many commands. Ctrl-D or 'quit' to leave.");
+        if (server != null)
+            System.out.println("  --server " + server + (audience == null ? "" : " --audience " + audience)
+                               + " is added to probe and query when the line does not say otherwise.");
+        System.out.println("  Each command still opens its own connection, so every line behaves exactly as"
+                           + " it would from a shell.");
+
+        int last = EXIT_OK;
+        while (true) {
+            String line = ConsolePrompt.readLine("kbs> ");
+            if (line == null)   // Ctrl-D
+                break;
+            line = line.strip();
+            if (line.isEmpty())
+                continue;
+            if (line.equals("quit") || line.equals("exit"))
+                break;
+            String[] lineArgs;
+            try {
+                lineArgs = splitCommandLine(line);
+            } catch (IllegalArgumentException e) {
+                System.err.println("✖ " + e.getMessage());
+                last = EXIT_ERROR;
+                continue;
+            }
+            if (lineArgs.length == 0)
+                continue;
+            if ("repl".equals(lineArgs[0])) {
+                System.err.println("✖ Already in a repl. 'quit' leaves this one.");
+                last = EXIT_ERROR;
+                continue;
+            }
+            try {
+                last = run(withReplDefaults(lineArgs, server, audience));
+            } catch (RuntimeException e) {
+                // run() catches the argument exceptions; this catches the rest, so one failed line does not
+                // end a session somebody signed into.
+                System.err.println("✖ " + e);
+                last = EXIT_ERROR;
+            }
+        }
+        return last;
+    }
+
+    /**
+     * Adds the session-wide {@code --server} and {@code --audience} to a line that does not carry them.
+     *
+     * <p><b>{@code --audience} is withheld from an anonymous line, and that is not a special case but the
+     * rule being respected:</b> {@code --anonymous} REFUSES an audience, because a signed-out caller has no
+     * token to carry an arm. Injecting one would turn a convenience into a refusal the operator did not
+     * write and could not see in what they typed.
+     */
+    static String[] withReplDefaults(String[] lineArgs, String server, String audience) {
+        if (lineArgs.length == 0 || !REPL_DEFAULTED_COMMANDS.contains(lineArgs[0]))
+            return lineArgs;
+        List<String> out = new ArrayList<>(Arrays.asList(lineArgs));
+        boolean anonymous = out.contains("--anonymous");
+        if (server != null && !out.contains("--server")) {
+            out.add("--server");
+            out.add(server);
+        }
+        if (audience != null && !anonymous && !out.contains("--audience")) {
+            out.add("--audience");
+            out.add(audience);
+        }
+        return out.toArray(new String[0]);
+    }
+
+    /**
+     * Splits a typed line the way a shell would, for the quoting that matters here: {@code -c "select …"}.
+     *
+     * <p>Only quotes and whitespace. No escapes, no expansion, no substitution — a line typed at this
+     * prompt is not a shell command and should not quietly behave like one, least of all in a tool whose
+     * arguments include DQL and whose operator may paste something.
+     *
+     * @throws IllegalArgumentException when a quote is left open, rather than guessing where it ended
+     */
+    static String[] splitCommandLine(String line) {
+        List<String> out = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        char quote = 0;
+        boolean inWord = false;
+        for (int i = 0; i < line.length(); i++) {
+            char c = line.charAt(i);
+            if (quote != 0) {
+                if (c == quote)
+                    quote = 0;
+                else
+                    current.append(c);
+            } else if (c == '\'' || c == '"') {
+                quote = c;
+                inWord = true;
+            } else if (Character.isWhitespace(c)) {
+                if (inWord) {
+                    out.add(current.toString());
+                    current.setLength(0);
+                    inWord = false;
+                }
+            } else {
+                current.append(c);
+                inWord = true;
+            }
+        }
+        if (quote != 0)
+            throw new IllegalArgumentException("Unclosed " + quote + " quote. Nothing was run — close it and"
+                                               + " try again, rather than having part of a statement read as"
+                                               + " an option.");
+        if (inWord)
+            out.add(current.toString());
+        return out.toArray(new String[0]);
+    }
+
     private static int query(String[] args) throws Exception {
         CliArgs parsed = commonSpec()
             .option("c").option("f").option("limit").option("offset")
@@ -1161,6 +1318,14 @@ public final class KbsCli {
                            The approval page is a BACK-OFFICE route, which is usually NOT the host
                            --server points at, so the page is named rather than linked unless
                            --approval-origin says where the back office is.
+              repl [--server <url>] [--audience <arm>]
+                           runs many commands against ONE boot, which is most of the wait when a
+                           run is twenty probes. Each command still opens its own connection, so
+                           every line behaves exactly as it would from a shell. --server and
+                           --audience given here are added to probe and query lines that do not
+                           carry them; --audience is withheld from an --anonymous line, which
+                           refuses one. Ctrl-D or 'quit' to leave.
+
               query  -c "<dql>" | -f <file> [--param <value>]... [--count]
                            [--limit <n>] [--offset <n>] [--anonymous --server <url>]
                            [--confirm-personal-data]
