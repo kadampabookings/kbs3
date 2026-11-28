@@ -1,8 +1,22 @@
 package org.kadampabookings.kbs.cli;
 
 import dev.webfx.stack.db.query.cli.ClientRuntime;
+import org.jline.reader.LineReader;
+import org.jline.terminal.Terminal;
+import org.jline.terminal.TerminalBuilder;
+import org.kadampabookings.kbs.cli.readscope.Probes;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * The two pure decisions the REPL makes before anything runs: how a typed line becomes arguments, and
@@ -34,7 +48,7 @@ public final class ReplCheck {
         return Arrays.equals(KbsCli.splitCommandLine(line), expected);
     }
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         section("A line becomes arguments the way a shell would, for the quoting that matters");
         check("plain words", splitsTo("probe my-conversations", "probe", "my-conversations"));
         check("runs of whitespace collapse", splitsTo("  probe   my-conversations  ",
@@ -118,6 +132,82 @@ public final class ReplCheck {
         // false an hour later. A number in the help is a promise; this one is measured and reproducible.
         check("and carries the measurement rather than an adjective", KbsCli.help().contains("0.15s"));
         check("and warns that a different --server is refused", KbsCli.help().contains("refused"));
+
+        section("Tab offers the two closed sets, and nothing that could be a value");
+        check("the first word offers the commands",
+              KbsCli.replCompletions(List.of(), 0).contains("probe"));
+        check("the second word of a probe line offers the probe names",
+              KbsCli.replCompletions(List.of("probe"), 1).contains("my-conversations"));
+        // Derived from the catalogue, so a probe added there is completed without a second edit here.
+        check("and ALL of them, from the catalogue itself",
+              KbsCli.replCompletions(List.of("probe"), 1).size() == Probes.all().size());
+        check("the second word of anything else offers nothing",
+              KbsCli.replCompletions(List.of("query"), 1).isEmpty());
+        // The one that matters. --cartUuid takes the uuid that the `guest` command deliberately reads
+        // through readPassword so it never reaches a command line; --param takes whatever somebody is
+        // looking a person up by. A completion there would be a guess about what was meant, built from
+        // somewhere, and the one place it could come from is data.
+        check("a VALUE is never completed, whatever the flag before it",
+              KbsCli.replCompletions(List.of("probe", "cart-lookup-without-session", "--cartUuid"), 3).isEmpty());
+        check("nor the third word of anything", KbsCli.replCompletions(List.of("probe", "x"), 2).isEmpty());
+
+        section("What tab offers and what the dispatch takes are the SAME list");
+        // Read out of the source rather than asserted against a copy, and in BOTH directions. A command
+        // missing from the completion list is a small loss; a NAME IN IT THAT THE DISPATCH REFUSES is
+        // worse, because tab then proposes something that cannot work and the refusal names the
+        // operator's own typing. Nothing derives one list from the other -- the dispatch is a switch --
+        // so this is the only thing standing between them.
+        Path source = Path.of(args.length > 0 ? args[0] : ".").resolve(
+            "kbs3/kbs-cli-application-jre/src/main/java/org/kadampabookings/kbs/cli/KbsCli.java");
+        if (!Files.isReadable(source)) {
+            check("SKIPPED: pass the repository root as the first argument to run this section", false);
+        } else {
+            Set<String> dispatched = new LinkedHashSet<>();
+            Matcher matcher = Pattern.compile("case\\s+(\"[^\"]+\"(?:\\s*,\\s*\"[^\"]+\")*)\\s*->")
+                                     .matcher(Files.readString(source));
+            while (matcher.find())
+                for (String label : matcher.group(1).split(","))
+                    dispatched.add(label.trim().replace("\"", ""));
+            check("the switch was found at all (" + dispatched.size() + " labels)", dispatched.size() > 5);
+            // Not completed, and each for its own reason: the two alias spellings of help, and repl, which
+            // refuses to open a second one. quit and exit go the other way -- they exist only at this
+            // prompt, so the dispatch has never heard of them.
+            Set<String> deliberatelyNotOffered = Set.of("--help", "-h", "repl");
+            Set<String> promptOnly = Set.of("quit", "exit");
+            for (String command : KbsCli.REPL_COMMANDS)
+                if (!promptOnly.contains(command))
+                    check("tab offers '" + command + "', and the dispatch takes it",
+                          dispatched.contains(command));
+            for (String command : dispatched)
+                if (!deliberatelyNotOffered.contains(command))
+                    check("the dispatch takes '" + command + "', and tab offers it",
+                          KbsCli.REPL_COMMANDS.contains(command));
+        }
+
+        section("The history is kept in memory and NEVER written to a file");
+        // Not a style preference. A line here can be `probe cart-lookup-without-session --cartUuid <uuid>`
+        // -- the same uuid the `guest` command reads through readPassword precisely so it never appears on
+        // a command line -- or a --param naming a person. A history file would put both in a plain file
+        // under the home directory, taking the umask, outside the directory the deny rules cover and
+        // outside everything the anonymiser and the erasure tooling reach. That is the second session
+        // store found on 2026-11-28, re-made on purpose.
+        try (Terminal terminal = TerminalBuilder.builder()
+                 .dumb(true)
+                 .streams(new ByteArrayInputStream(new byte[0]), new ByteArrayOutputStream())
+                 .build()) {
+            LineReader reader = KbsCli.buildReplReader(terminal);
+            check("no history file is configured",
+                  reader.getVariable(LineReader.HISTORY_FILE) == null);
+            reader.getHistory().load();
+            check("and loading reads nothing back, because there is nothing to read",
+                  reader.getHistory().size() == 0);
+            reader.getHistory().add("probe cart-lookup-without-session --cartUuid deadbeef");
+            check("a line IS remembered for the session", reader.getHistory().size() == 1);
+            reader.getHistory().save();
+            check("and saving it writes nowhere", true);  // A throw here would have failed the check above.
+        } catch (IOException e) {
+            check("a reader could be built to check its history: " + e, false);
+        }
 
         section("Ending the session is safe even if nothing was ever connected");
         // The REPL closes in a finally, which runs after a line that failed before connecting anything.

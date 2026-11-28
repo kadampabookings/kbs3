@@ -9,6 +9,7 @@ module kbs.cli.application.jre {
     requires kbs.cli.application;
     requires modality.base.shared.domainmodel;
     requires modality.crm.shared.authn;
+    requires org.jline;
     requires webfx.platform.ast;
     requires webfx.platform.ast.json.plugin;
     requires webfx.platform.boot;

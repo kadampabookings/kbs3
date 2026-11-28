@@ -65,6 +65,25 @@
             <artifactId>slf4j-nop</artifactId>
             <version>2.0.13</version>
         </library>
+        <!-- The REPL's line editing: the up arrow, Ctrl-A/E/W, and tab completion of the command and
+             probe names. Confined to openReplInput() with a BufferedReader fallback behind it, so a
+             terminal JLine does not understand loses the editing and nothing else - `kbs repl` still
+             reads lines, and `kbs repl < commands.txt` never touches this code at all.
+
+             3.30.17 (8 September 2026) rather than 4.7.1, which was the `latest` when this was added: the
+             4.x line was published two days earlier. A major version that young is not what a tool holding
+             a session token takes as its first real third-party dependency.
+
+             NO HISTORY FILE, and that is a decision rather than a default - see buildReplReader(). -->
+        <library name="org.jline">
+            <groupId>org.jline</groupId>
+            <artifactId>jline</artifactId>
+            <version>3.30.17</version>
+            <exported-packages>
+                <package>org.jline.reader</package>
+                <package>org.jline.terminal</package>
+            </exported-packages>
+        </library>
     </required-libraries>
 
 </project>

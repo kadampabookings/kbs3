@@ -14,11 +14,20 @@ import dev.webfx.stack.db.query.cli.SessionCache;
 import one.modality.crm.shared.services.authn.ModalityUserPrincipal;
 import one.modality.crm.shared.services.authn.AuthenticateWithCartCredentials;
 import one.modality.crm.shared.services.authn.RequestDeviceLoginCredentials;
+import org.jline.reader.Candidate;
+import org.jline.reader.Completer;
+import org.jline.reader.EndOfFileException;
+import org.jline.reader.LineReader;
+import org.jline.reader.LineReaderBuilder;
+import org.jline.reader.UserInterruptException;
+import org.jline.terminal.Terminal;
+import org.jline.terminal.TerminalBuilder;
 import org.kadampabookings.kbs.cli.readscope.Invariant;
 import org.kadampabookings.kbs.cli.readscope.Probe;
 import org.kadampabookings.kbs.cli.readscope.Probes;
 import org.kadampabookings.kbs.cli.readscope.RehearsalMatrix;
 
+import java.io.Console;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.BufferedReader;
@@ -732,16 +741,207 @@ public final class KbsCli {
         return verb.equals("select") || verb.equals("with");
     }
 
-    /** Prompts and reads one line, or null at end of input. Flushed, because a prompt nobody sees is a hang. */
-    private static String readReplLine(BufferedReader lines) {
-        System.out.print("kbs> ");
-        System.out.flush();
+    private static final String REPL_PROMPT = "kbs> ";
+
+    /** One line at a time: from a terminal that can edit and remember, or from a plain stream. */
+    private interface ReplInput extends AutoCloseable {
+        /** The next line, or null at end of input. */
+        String readLine();
+        /** Whether this one edits and remembers — asked by the banner, so it promises only what it has. */
+        boolean edits();
+        @Override void close();
+    }
+
+    /**
+     * The REPL's input, with line editing where there is a terminal to edit in.
+     *
+     * <p>Two readers rather than one because the command has two uses that want opposite things. Typed at
+     * a terminal it wants the up arrow, Ctrl-A/E/W and tab completion — a session is twenty commands, most
+     * of them a previous command with one word changed, and retyping those was the whole complaint. Fed a
+     * file ({@code kbs repl < commands.txt}, which is how a rehearsal runs) it wants none of that: a line
+     * editor on a pipe is at best wasted and at worst echoes and re-wraps a script's own text.
+     *
+     * <p><b>Which one is decided by stdin, and only by stdin</b> — see {@link #stdinIsTerminal()}. Asking
+     * JLine instead looks tempting and is wrong: {@code TerminalBuilder} builds a system terminal whenever
+     * the OUTPUT is a tty, so `kbs repl &lt; commands.txt` from an interactive shell got the full editor,
+     * raw mode and all, over lines coming from a file. It worked, which is the dangerous part. Measured
+     * rather than reasoned: that is what the first build of this did.
+     *
+     * <p>{@code dumb(true)} is still set, so a terminal that cannot be opened at all — a bare CI runner,
+     * an IDE console — answers with a dumb one rather than throwing, and the dumb types fall back too.
+     *
+     * <p>Anything unexpected falls back rather than fails. A REPL that refuses to start because it could
+     * not open a terminal would be worse than one without an up arrow.
+     */
+    private static ReplInput openReplInput() {
+        if (!stdinIsTerminal())
+            return plainInput();
+        Terminal terminal = null;
         try {
-            return lines.readLine();
-        } catch (IOException e) {
-            return null;
+            terminal = TerminalBuilder.builder().name("kbs").dumb(true).build();
+            String type = terminal.getType();
+            if (Terminal.TYPE_DUMB.equals(type) || Terminal.TYPE_DUMB_COLOR.equals(type)) {
+                terminal.close();
+                return plainInput();
+            }
+            LineReader reader = buildReplReader(terminal);
+            Terminal open = terminal;
+            return new ReplInput() {
+                @Override public boolean edits() {
+                    return true;
+                }
+                @Override public String readLine() {
+                    try {
+                        return reader.readLine(REPL_PROMPT);
+                    } catch (UserInterruptException e) {    // Ctrl-C
+                        // Abandons the LINE, as a shell does, not the session. Ending it here would make
+                        // Ctrl-C on a half-typed command throw away a sign-in, which is the one thing a
+                        // session holds that cannot be retyped.
+                        return "";
+                    } catch (EndOfFileException e) {        // Ctrl-D
+                        return null;
+                    }
+                }
+                @Override public void close() {
+                    try {
+                        open.close();
+                    } catch (IOException ignored) {         // Nothing left to do about it at this point.
+                    }
+                }
+            };
+        } catch (IOException | RuntimeException e) {
+            if (terminal != null)
+                try {
+                    terminal.close();
+                } catch (IOException ignored) {
+                }
+            System.out.println("  (no line editing — " + e + ")");
+            return plainInput();
         }
     }
+
+    /**
+     * Whether standard input is a terminal — which is the question "did somebody TYPE this?".
+     *
+     * <p>Reflection, for one unusual reason: this module compiles at release 17 (the level GWT fixes for
+     * the rest of the project) and runs on whatever JDK the developer has, which here is 24. The method
+     * that answers exactly, {@code Console.isTerminal()}, arrived in JDK 22 and will not compile at 17.
+     *
+     * <p>And {@code System.console() != null} alone is not the answer on either side of that line. Up to
+     * JDK 21 it meant "both streams are a terminal", which is close enough. From JDK 22 the JDK returns a
+     * Console even for redirected streams, so the null check silently became "always true" — the kind of
+     * test that goes on passing while it stops meaning anything. Hence: use {@code isTerminal} where it
+     * exists, and the null check where it does not, each being right for its own version.
+     *
+     * <p>Unreachable or broken reflection answers "yes", because the line editor degrades gracefully and
+     * refusing one at a real terminal would be the worse mistake.
+     */
+    private static boolean stdinIsTerminal() {
+        Console console = System.console();
+        if (console == null)        // JDK 21 and earlier: a redirected stream.
+            return false;
+        try {
+            return (Boolean) Console.class.getMethod("isTerminal").invoke(console);  // JDK 22 and later.
+        } catch (NoSuchMethodException e) {
+            return true;            // JDK 21 and earlier: a non-null Console IS a terminal.
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            return true;
+        }
+    }
+
+    /** Prompts and reads one line, or null at end of input. Flushed, because a prompt nobody sees is a hang. */
+    private static ReplInput plainInput() {
+        BufferedReader lines = new BufferedReader(new InputStreamReader(System.in));
+        return new ReplInput() {
+            @Override public boolean edits() {
+                return false;
+            }
+            @Override public String readLine() {
+                System.out.print(REPL_PROMPT);
+                System.out.flush();
+                try {
+                    return lines.readLine();
+                } catch (IOException e) {
+                    return null;
+                }
+            }
+            @Override public void close() {
+            }
+        };
+    }
+
+    /**
+     * The line reader, built where a check can reach it.
+     *
+     * <h3>History in memory, never on disk</h3>
+     *
+     * <p>{@code HISTORY_FILE} is set to null deliberately, not left to JLine's default. The default
+     * happens to persist nothing, but that is a fact about a version, and the guarantee wanted here has to
+     * hold for every version the build ever resolves.
+     *
+     * <p>The guarantee: <b>a line typed here can be a credential.</b> {@code probe
+     * cart-lookup-without-session --cartUuid …} carries a cart uuid in the clear, which is the password
+     * the {@code guest} command deliberately reads through {@link ConsolePrompt#readPassword} so it never
+     * appears on a command line; {@code query --param} carries whatever the operator is looking something
+     * up by, which is often a person. A history file would write both to a plain file under the home
+     * directory, world-readable by umask, outside the directory the deny rules cover and outside every
+     * path the anonymiser and the erasure tooling reach. That is precisely the second session store found
+     * on 2026-11-28, re-made on purpose. A session's worth of history is worth having; a disk's worth is
+     * not worth what it costs.
+     *
+     * <h3>Completion: the two closed sets, and no third</h3>
+     *
+     * <p>Command names and probe names, because both are lists this program already has and neither can
+     * drift from what it will accept — the probe names come from the catalogue itself, and a check reads
+     * the dispatch to confirm the command names. Flags are NOT completed: the only list of them would be
+     * a second one, hand-copied beside the specs that define them, and a flag list that is half right is
+     * worse than none — it offers an option a command does not take and the refusal names the operator's
+     * own typing. Nor are values, ever: an id or a uuid completed from somewhere would be a guess about
+     * what the operator meant to ask.
+     */
+    static LineReader buildReplReader(Terminal terminal) {
+        LineReader reader = LineReaderBuilder.builder()
+                .terminal(terminal)
+                .appName("kbs")
+                .completer(REPL_COMPLETER)
+                .build();
+        reader.setVariable(LineReader.HISTORY_FILE, null);
+        return reader;
+    }
+
+    private static final Completer REPL_COMPLETER = (reader, line, candidates) -> {
+        for (String word : replCompletions(line.words(), line.wordIndex()))
+            candidates.add(new Candidate(word));
+    };
+
+    /**
+     * What tab offers for the word being typed — pure, so the rules are checkable without a terminal.
+     *
+     * <p>JLine filters the candidates against what is typed so far, so returning the whole set is right.
+     */
+    static List<String> replCompletions(List<String> words, int wordIndex) {
+        if (wordIndex <= 0)
+            return REPL_COMMANDS;
+        if (wordIndex == 1 && !words.isEmpty() && "probe".equals(words.get(0)))
+            return PROBE_NAMES;
+        return List.of();
+    }
+
+    /** Every probe in the catalogue, so a probe added there is completed without a second edit here. */
+    private static final List<String> PROBE_NAMES =
+        Probes.all().stream().map(Probe::name).toList();
+
+    /**
+     * The commands tab offers. Hand-written — the dispatch is a switch and there is nothing to read it
+     * from — so {@code ReplCheck} reads the switch out of the source and fails when the two disagree, in
+     * BOTH directions. A command missing from here is merely not completed; a name here that the dispatch
+     * does not take is worse, because tab would then propose something that refuses.
+     *
+     * <p>{@code quit} and {@code exit} exist only at this prompt, and the check knows that.
+     */
+    static final List<String> REPL_COMMANDS =
+        List.of("help", "probes", "rehearsal", "signin", "device-login", "guest", "signout", "status",
+                "probe", "query", "quit", "exit");
 
     /** Commands the shared --server and --audience are offered to. The rest are typed rarely, or take neither. */
     private static final List<String> REPL_DEFAULTED_COMMANDS = List.of("probe", "query");
@@ -806,6 +1006,11 @@ public final class KbsCli {
         if (anonymousProblem != null)
             throw new IllegalArgumentException(anonymousProblem);
 
+        // OPENED BEFORE THE BANNER IS PRINTED, because the banner describes it. A line promising the up
+        // arrow to somebody reading a script's output is the small kind of false claim that teaches people
+        // not to read the rest.
+        ReplInput lines = openReplInput();
+
         System.out.println("kbs — one boot, many commands. Ctrl-D or 'quit' to leave.");
         if (anonymous)
             System.out.println("  ANONYMOUS: every probe and query runs with no session, as a signed-out"
@@ -822,22 +1027,20 @@ public final class KbsCli {
                            + " already open to another one.");
         System.out.println("  A line starting with select or with IS the statement — no quoting. Use"
                            + " query -c \"…\" for --count, --limit or --param.");
+        if (lines.edits())
+            System.out.println("  ↑ recalls this session's lines and Tab completes a command or probe name."
+                               + " The history is IN MEMORY: nothing typed here reaches a file, because a"
+                               + " line can carry a cart uuid or a person's details.");
 
         // ONE CONNECTION FOR THE SESSION. Each command still writes its own try-with-resources and is
         // unaware of this: ClientRuntime hands back the held one and ignores the close. Measured rather
         // than assumed — a boot is 0.14s and a boot plus a connection plus a refused probe is 0.62s, so
         // connecting is most of what a command spends, not booting.
         ClientRuntime.startReusingConnections();
-        // STDIN, not the console. ConsolePrompt needs a terminal because readPassword must not echo, and a
-        // typed command has no such need — so this reads the ordinary stream, which IS the terminal when
-        // there is one. That makes `kbs repl < commands.txt` work: a prepared sequence over one boot and
-        // one connection, which is what a rehearsal is. Signing in still needs a terminal, so this buys an
-        // unattended run no credential it did not already have.
-        BufferedReader lines = new BufferedReader(new InputStreamReader(System.in));
         int last = EXIT_OK;
         try {
         while (true) {
-            String line = readReplLine(lines);
+            String line = lines.readLine();
             if (line == null)   // Ctrl-D
                 break;
             line = line.strip();
@@ -876,7 +1079,10 @@ public final class KbsCli {
             }
         }
         } finally {
-            // Closed once, here, however the loop ended.
+            // Closed once, here, however the loop ended. The terminal too: it put the tty into raw mode
+            // to read a keystroke at a time, and a process that exits without restoring it leaves the
+            // shell it came from without an echo.
+            lines.close();
             ClientRuntime.stopReusingConnections();
         }
         return last;
@@ -1422,7 +1628,11 @@ public final class KbsCli {
                            `kbs repl < commands.txt` runs a prepared sequence. --server and
                            --audience given here are added to probe and query lines that do not
                            carry them; --audience is withheld from an --anonymous line, which
-                           refuses one. Ctrl-D or 'quit' to leave.
+                           refuses one. At a terminal the up arrow recalls this session's lines
+                           and Tab completes a command or probe name; the history is kept in
+                           memory and never written to a file, because a line can carry a cart
+                           uuid or a person's details. Ctrl-C abandons the line, Ctrl-D or
+                           'quit' leaves.
 
               query  -c "<dql>" | -f <file> [--param <value>]... [--count]
                            [--limit <n>] [--offset <n>] [--anonymous --server <url>]
