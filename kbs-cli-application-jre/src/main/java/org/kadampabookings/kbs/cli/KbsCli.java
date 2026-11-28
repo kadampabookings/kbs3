@@ -714,6 +714,24 @@ public final class KbsCli {
     static final String ANONYMOUS_CALLER = "anonymous";
 
 
+    /**
+     * Whether a typed line is a statement rather than a command.
+     *
+     * <p><b>Matched on the verb, not on "it is not a command I know".</b> The second reading is the
+     * tempting one and it turns every mistyped command into a statement: {@code prob my-conversations}
+     * would go to the server and come back as a parse error about something the operator did not write,
+     * instead of "Unknown command 'prob'". So the test is narrow — the two verbs this tool's read-only DQL
+     * actually begins with — and everything else keeps the dispatch's own refusal.
+     *
+     * <p>{@code with} is here because DQL supports CTEs, and a probe written as one begins that way.
+     */
+    static boolean looksLikeDql(String line) {
+        String trimmed = line.strip();
+        int firstSpace = trimmed.indexOf(' ');
+        String verb = (firstSpace < 0 ? trimmed : trimmed.substring(0, firstSpace)).toLowerCase();
+        return verb.equals("select") || verb.equals("with");
+    }
+
     /** Prompts and reads one line, or null at end of input. Flushed, because a prompt nobody sees is a hang. */
     private static String readReplLine(BufferedReader lines) {
         System.out.print("kbs> ");
@@ -769,11 +787,32 @@ public final class KbsCli {
      * failed on one line is no reason to lose the session on the next.
      */
     private static int repl(String[] args) {
-        CliArgs parsed = commonSpec().parse(args);
+        CliArgs parsed = commonSpec().flag("anonymous").flag("confirm-personal-data").parse(args);
         String server = parsed.value("server", null);
         String audience = parsed.value("audience", null);
+        // A session-wide --anonymous, refused on the same terms a single command refuses it: it needs a
+        // server, and it takes no audience, because a signed-out caller has no token to carry an arm. The
+        // shorthand below is why this exists at all — a bare statement has nowhere to put a flag, so
+        // without this the whole anonymous half of the tool would be unreachable without typing query -c.
+        boolean anonymous = parsed.flag("anonymous");
+        // ACKNOWLEDGED ONCE FOR THE SESSION, because a bare statement has nowhere to put a flag. Without
+        // it the gate on anonymous row printing becomes a wall rather than a speed bump: every bare line
+        // in an anonymous session is refused with advice it cannot follow, and the only way through is
+        // the explicit form this shorthand exists to avoid. One deliberate decision at the prompt rather
+        // than one per line is weaker — and a gate nobody can satisfy is weaker still, because what
+        // people do then is stop using the shorthand and stop reading the message.
+        boolean confirmPersonalData = parsed.flag("confirm-personal-data");
+        String anonymousProblem = anonymousRefusal(anonymous, server, audience);
+        if (anonymousProblem != null)
+            throw new IllegalArgumentException(anonymousProblem);
 
         System.out.println("kbs — one boot, many commands. Ctrl-D or 'quit' to leave.");
+        if (anonymous)
+            System.out.println("  ANONYMOUS: every probe and query runs with no session, as a signed-out"
+                               + " visitor. The caller is whoever that is, on every line.");
+        if (confirmPersonalData)
+            System.out.println("  ⚠️  --confirm-personal-data is set FOR THE WHOLE SESSION: rows print"
+                               + " without asking again. They are not logged; the screen is yours to clear.");
         if (server != null)
             System.out.println("  --server " + server + (audience == null ? "" : " --audience " + audience)
                                + " is added to probe and query when the line does not say otherwise.");
@@ -781,6 +820,8 @@ public final class KbsCli {
                            + " 0.57s from a shell, measured on four probes.");
         System.out.println("  A line naming a different --server is refused, not answered by the connection"
                            + " already open to another one.");
+        System.out.println("  A line starting with select or with IS the statement — no quoting. Use"
+                           + " query -c \"…\" for --count, --limit or --param.");
 
         // ONE CONNECTION FOR THE SESSION. Each command still writes its own try-with-resources and is
         // unaware of this: ClientRuntime hands back the held one and ignores the close. Measured rather
@@ -805,7 +846,13 @@ public final class KbsCli {
             if (line.equals("quit") || line.equals("exit"))
                 break;
             String[] lineArgs;
-            try {
+            if (looksLikeDql(line)) {
+                // The whole line is the statement, unsplit and unquoted — which is the point. Most lines
+                // typed here are DQL, and `query -c "…"` made the common case carry the quoting that only
+                // the rare one needs. Anything more (--count, --limit, --param) still uses the explicit
+                // form; a shorthand that grew options would have to guess where the statement ended.
+                lineArgs = new String[]{"query", "-c", line};
+            } else try {
                 lineArgs = splitCommandLine(line);
             } catch (IllegalArgumentException e) {
                 System.err.println("✖ " + e.getMessage());
@@ -820,7 +867,7 @@ public final class KbsCli {
                 continue;
             }
             try {
-                last = run(withReplDefaults(lineArgs, server, audience));
+                last = run(withReplDefaults(lineArgs, server, audience, anonymous, confirmPersonalData));
             } catch (RuntimeException e) {
                 // run() catches the argument exceptions; this catches the rest, so one failed line does not
                 // end a session somebody signed into.
@@ -843,16 +890,26 @@ public final class KbsCli {
      * token to carry an arm. Injecting one would turn a convenience into a refusal the operator did not
      * write and could not see in what they typed.
      */
-    static String[] withReplDefaults(String[] lineArgs, String server, String audience) {
+    /** The common case: no standing acknowledgement of personal data. */
+    static String[] withReplDefaults(String[] lineArgs, String server, String audience, boolean anonymous) {
+        return withReplDefaults(lineArgs, server, audience, anonymous, false);
+    }
+
+    static String[] withReplDefaults(String[] lineArgs, String server, String audience, boolean anonymous,
+                                     boolean confirmPersonalData) {
         if (lineArgs.length == 0 || !REPL_DEFAULTED_COMMANDS.contains(lineArgs[0]))
             return lineArgs;
         List<String> out = new ArrayList<>(Arrays.asList(lineArgs));
-        boolean anonymous = out.contains("--anonymous");
+        if (anonymous && !out.contains("--anonymous"))
+            out.add("--anonymous");
+        if (confirmPersonalData && !out.contains("--confirm-personal-data"))
+            out.add("--confirm-personal-data");
+        boolean anonymousLine = out.contains("--anonymous");
         if (server != null && !out.contains("--server")) {
             out.add("--server");
             out.add(server);
         }
-        if (audience != null && !anonymous && !out.contains("--audience")) {
+        if (audience != null && !anonymousLine && !out.contains("--audience")) {
             out.add("--audience");
             out.add(audience);
         }
@@ -1359,7 +1416,9 @@ public final class KbsCli {
                            run is twenty probes, and ONE CONNECTION held for all of them: 0.15s
                            a command against 0.57s from a shell, measured. A line naming a
                            different --server is refused rather than answered by the connection
-                           already open to another. Reads its lines from stdin, so
+                           already open to another. A line beginning select or with is
+                           the statement itself, unquoted; the explicit query -c form stays
+                           for --count, --limit and --param. Reads its lines from stdin, so
                            `kbs repl < commands.txt` runs a prepared sequence. --server and
                            --audience given here are added to probe and query lines that do not
                            carry them; --audience is withheld from an --anonymous line, which

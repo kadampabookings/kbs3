@@ -61,30 +61,54 @@ public final class ReplCheck {
 
         section("The session-wide defaults reach the commands typed often, and no others");
         check("probe gets the server",
-              Arrays.asList(KbsCli.withReplDefaults(new String[]{"probe", "x"}, "wss://h", null))
+              Arrays.asList(KbsCli.withReplDefaults(new String[]{"probe", "x"}, "wss://h", null, false))
                   .containsAll(Arrays.asList("--server", "wss://h")));
         check("query gets it too",
-              Arrays.asList(KbsCli.withReplDefaults(new String[]{"query", "-c", "x"}, "wss://h", null))
+              Arrays.asList(KbsCli.withReplDefaults(new String[]{"query", "-c", "x"}, "wss://h", null, false))
                   .contains("--server"));
         check("status does not — it takes neither and is typed rarely",
-              KbsCli.withReplDefaults(new String[]{"status"}, "wss://h", "back-office").length == 1);
-        check("help does not", KbsCli.withReplDefaults(new String[]{"help"}, "wss://h", "x").length == 1);
+              KbsCli.withReplDefaults(new String[]{"status"}, "wss://h", "back-office", false).length == 1);
+        check("help does not", KbsCli.withReplDefaults(new String[]{"help"}, "wss://h", "x", false).length == 1);
         check("an explicit --server is left alone",
               Arrays.asList(KbsCli.withReplDefaults(
-                  new String[]{"probe", "x", "--server", "wss://mine"}, "wss://default", null))
+                  new String[]{"probe", "x", "--server", "wss://mine"}, "wss://default", null, false))
                   .indexOf("--server") == 2);
 
         section("--audience is WITHHELD from an anonymous line, which refuses one");
         // Adding it would manufacture a refusal the operator did not write and cannot see in their line.
         check("an anonymous probe gets the server but no audience",
               !Arrays.asList(KbsCli.withReplDefaults(
-                  new String[]{"probe", "x", "--anonymous"}, "wss://h", "back-office")).contains("--audience"));
+                  new String[]{"probe", "x", "--anonymous"}, "wss://h", "back-office", false)).contains("--audience"));
         check("and it does still get the server, which --anonymous requires",
               Arrays.asList(KbsCli.withReplDefaults(
-                  new String[]{"probe", "x", "--anonymous"}, "wss://h", "back-office")).contains("--server"));
+                  new String[]{"probe", "x", "--anonymous"}, "wss://h", "back-office", false)).contains("--server"));
         check("a signed-in probe gets both",
-              Arrays.asList(KbsCli.withReplDefaults(new String[]{"probe", "x"}, "wss://h", "back-office"))
+              Arrays.asList(KbsCli.withReplDefaults(new String[]{"probe", "x"}, "wss://h", "back-office", false))
                   .containsAll(Arrays.asList("--server", "--audience")));
+
+        section("A line that IS a statement goes to the server; a mistyped command does not");
+        // Matched on the verb, not on "not a command I know" — that reading turns every typo into a
+        // statement and answers it with a parse error about something nobody wrote.
+        check("select is a statement", KbsCli.looksLikeDql("select count(1) as n from Event"));
+        check("case does not matter", KbsCli.looksLikeDql("SELECT 1"));
+        check("leading space does not matter", KbsCli.looksLikeDql("   select 1"));
+        check("with is one too, because DQL has CTEs", KbsCli.looksLikeDql("with x as (select 1) select 1"));
+        check("a mistyped command is NOT a statement", !KbsCli.looksLikeDql("prob my-conversations"));
+        check("nor is a real one", !KbsCli.looksLikeDql("status"));
+        check("nor a word merely starting with select", !KbsCli.looksLikeDql("selected"));
+        check("nor an empty line", !KbsCli.looksLikeDql(""));
+
+        section("A session-wide --anonymous reaches the lines that take it");
+        check("probe gets it",
+              Arrays.asList(KbsCli.withReplDefaults(new String[]{"probe", "x"}, "wss://h", null, true))
+                  .contains("--anonymous"));
+        check("and the audience is still withheld, as it is for an explicit one",
+              !Arrays.asList(KbsCli.withReplDefaults(new String[]{"probe", "x"}, "wss://h", "back-office", true))
+                  .contains("--audience"));
+        check("status does not get it", KbsCli.withReplDefaults(new String[]{"status"}, "wss://h", null, true).length == 1);
+        check("and it is not added twice when the line already says it",
+              Arrays.asList(KbsCli.withReplDefaults(new String[]{"probe", "x", "--anonymous"}, "wss://h", null, true))
+                  .stream().filter("--anonymous"::equals).count() == 1);
 
         section("The command is listed where a reader looks for it");
         check("help describes the repl", KbsCli.help().contains("repl"));
