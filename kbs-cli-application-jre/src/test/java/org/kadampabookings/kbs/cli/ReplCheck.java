@@ -11,6 +11,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.LinkedHashSet;
@@ -306,34 +307,59 @@ public final class ReplCheck {
                       KbsCli.REPL_COMMANDS.contains(command));
         }
 
-        section("The history is kept in memory and NEVER written to a file");
-        // Not a style preference. A line here can be `probe cart-lookup-without-session --cartUuid <uuid>`
-        // -- the same uuid the `guest` command reads through readPassword precisely so it never appears on
-        // a command line -- or a --param naming a person. A history file would put both in a plain file
-        // under the home directory, taking the umask, outside the directory the deny rules cover and
-        // outside everything the anonymiser and the erasure tooling reach. That is the second session
-        // store found on 2026-11-28, re-made on purpose.
-        // CONSTRUCTED, not asked for. TerminalBuilder.dumb(true) says only "a dumb terminal will do if
-        // nothing better can be had", and on Unix something better can: with streams() it reached for a
-        // pty, whose pump thread printed "Bad file descriptor" into the suite's output after the close.
-        // Naming the dumb provider instead failed outright, because that provider only serves system
-        // terminals. A check that prints a stack trace while passing is one people learn to scroll past,
-        // so this builds the one class it wants and leaves the negotiation out of it.
-        try (Terminal terminal = new DumbTerminal(new ByteArrayInputStream(new byte[0]),
-                                                  new ByteArrayOutputStream())) {
-            LineReader reader = KbsCli.buildReplReader(terminal, List::of);
-            check("no history file is configured",
-                  reader.getVariable(LineReader.HISTORY_FILE) == null);
-            reader.getHistory().load();
-            check("and loading reads nothing back, because there is nothing to read",
-                  reader.getHistory().size() == 0);
-            reader.getHistory().add("probe cart-lookup-without-session --cartUuid deadbeef");
-            check("a line IS remembered for the session", reader.getHistory().size() == 1);
-            reader.getHistory().save();
-            check("and saving it writes nowhere", true);  // A throw here would have failed the check above.
+        section("The history is written down, and the lines that must not outlive the session are not");
+        // This REVERSES a decision taken earlier the same day, at the owner's request. The reasoning for
+        // keeping nothing was that a line can carry a cart uuid -- which mints a guest session, and which
+        // the `guest` command deliberately reads through readPassword so it never reaches a command line
+        // -- or a --param naming a person. That reasoning was not wrong; it was answered. The file is
+        // treated as what it is (conf/, mode 600, named in the deny rules beside the session cache), the
+        // two options whose VALUE is a secret or a person are withheld from it, and the cap bounds how
+        // much of anything accumulates.
+        //
+        // Withheld from the FILE, not from the session: the up arrow still recalls those lines while the
+        // repl is open. A line's usefulness is mostly within the session; its risk is mostly afterwards.
+        try {
+            Path directory = Files.createTempDirectory("kbs-history-check");
+            directory.toFile().deleteOnExit();
+            Path historyFile = directory.resolve(KbsCli.HISTORY_FILE_NAME);
+            try (Terminal terminal = new DumbTerminal(new ByteArrayInputStream(new byte[0]),
+                                                      new ByteArrayOutputStream())) {
+                LineReader reader = KbsCli.buildReplReader(terminal, List::of, historyFile);
+                check("the history file is the one named in the deny rules",
+                      historyFile.equals(reader.getVariable(LineReader.HISTORY_FILE)));
+                check("and it is capped", Integer.valueOf(KbsCli.HISTORY_LINES)
+                          .equals(reader.getVariable(LineReader.HISTORY_FILE_SIZE)));
+                check("at 100", KbsCli.HISTORY_LINES == 100);
+
+                reader.getHistory().add("probe my-conversations");
+                reader.getHistory().add("probe cart-lookup-without-session --cartUuid deadbeef");
+                reader.getHistory().add("query -c \"select count(1) from Person\" --param somebody");
+                check("every line is recallable in the session", reader.getHistory().size() == 3);
+                reader.getHistory().write(historyFile, false);
+                String written = Files.readString(historyFile);
+                check("an ordinary line is written", written.contains("probe my-conversations"));
+                check("a cart uuid is NOT \u2014 it mints a session", !written.contains("deadbeef"));
+                check("nor the option that carried it", !written.contains("--cartUuid"));
+                check("a --param is not either \u2014 it is usually a person",
+                      !written.contains("--param") && !written.contains("somebody"));
+            }
+            check("the file is owner-only", "rw-------".equals(
+                PosixFilePermissions.toString(Files.getPosixFilePermissions(historyFile))));
         } catch (IOException e) {
-            check("a reader could be built to check its history: " + e, false);
+            check("a history could be written to check it: " + e, false);
         }
+
+        section("Which lines are withheld is a rule, not a list of accidents");
+        check("a cart uuid line is withheld",
+              KbsCli.carriesSomethingPrivate("probe cart-lookup-without-session --cartUuid abc"));
+        check("a --param line is withheld", KbsCli.carriesSomethingPrivate("query -c \"select 1\" --param x"));
+        check("an ordinary probe is not", !KbsCli.carriesSomethingPrivate("probe my-conversations"));
+        check("nor a bare statement", !KbsCli.carriesSomethingPrivate("select count(1) from Event"));
+        // Said plainly because it bounds what the rule claims: a statement typed in full can hold an
+        // address in a WHERE clause, and no list of option names catches that. The mode and the deny
+        // rules are what bound the file; this only narrows what reaches it.
+        check("and a statement with a person in it IS written, which the mode is what bounds",
+              !KbsCli.carriesSomethingPrivate("select id from Person where email = 'a@b.c'"));
 
         section("Ending the session is safe even if nothing was ever connected");
         // The REPL closes in a finally, which runs after a line that failed before connecting anything.

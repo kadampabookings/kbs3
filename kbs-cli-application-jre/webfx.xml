@@ -81,7 +81,9 @@
             <version>3.30.17</version>
             <exported-packages>
                 <package>org.jline.reader</package>
+                <package>org.jline.reader.impl.history</package>
                 <package>org.jline.terminal</package>
+                <package>org.jline.terminal.impl</package>
             </exported-packages>
         </library>
     </required-libraries>

@@ -19,6 +19,8 @@ import org.jline.reader.Completer;
 import org.jline.reader.EndOfFileException;
 import org.jline.reader.LineReader;
 import org.jline.reader.LineReaderBuilder;
+import org.jline.reader.History;
+import org.jline.reader.impl.history.DefaultHistory;
 import org.jline.reader.UserInterruptException;
 import org.jline.terminal.Terminal;
 import org.jline.terminal.TerminalBuilder;
@@ -34,6 +36,8 @@ import java.io.BufferedReader;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -137,12 +141,13 @@ public final class KbsCli {
             case "signout" -> signOut(rest);
             case "status" -> status(rest);
             case "as" -> switchTo(rest);
+            case "forget-history" -> forgetHistory(rest);
             case "probe" -> probe(rest);
             case "query" -> query(rest);
             case "repl" -> repl(rest);
             default -> throw new IllegalArgumentException(
                 "Unknown command '" + command + "'. Try: help, probes, rehearsal, signin, device-login, guest,"
-                + " status, as, probe, query, repl, signout.");
+                + " status, as, probe, query, repl, signout, forget-history.");
         };
     }
 
@@ -1058,7 +1063,7 @@ public final class KbsCli {
      * <p>Anything unexpected falls back rather than fails. A REPL that refuses to start because it could
      * not open a terminal would be worse than one without an up arrow.
      */
-    private static ReplInput openReplInput() {
+    private static ReplInput openReplInput(Path confDirectory) {
         if (!stdinIsTerminal())
             return plainInput();
         Terminal terminal = null;
@@ -1069,7 +1074,8 @@ public final class KbsCli {
                 terminal.close();
                 return plainInput();
             }
-            LineReader reader = buildReplReader(terminal, KbsCli::cachedSlotNames);
+            Path historyFile = confDirectory.resolve(HISTORY_FILE_NAME);
+            LineReader reader = buildReplReader(terminal, KbsCli::cachedSlotNames, historyFile);
             Terminal open = terminal;
             return new ReplInput() {
                 @Override public boolean edits() {
@@ -1088,6 +1094,18 @@ public final class KbsCli {
                     }
                 }
                 @Override public void close() {
+                    try {
+                        // Written HERE rather than left to JLine's own exit handling, so that the mode can
+                        // be re-applied immediately afterwards and the operator is told when it cannot be.
+                        // write(), not save(): save() leaves the decision of what and whether to write to
+                        // JLine's incremental bookkeeping, and with a file this tool had just created it
+                        // wrote nothing at all. This says what is meant -- these entries, this file, in
+                        // full -- and the cap is applied in memory before it, by HISTORY_SIZE.
+                        reader.getHistory().write(historyFile, false);
+                        ownerOnly(historyFile);
+                    } catch (IOException e) {
+                        System.err.println("\u2716 The history was not saved (" + e.getMessage() + ").");
+                    }
                     try {
                         open.close();
                     } catch (IOException ignored) {         // Nothing left to do about it at this point.
@@ -1184,17 +1202,121 @@ public final class KbsCli {
      * own typing. Nor are values, ever: an id or a uuid completed from somewhere would be a guess about
      * what the operator meant to ask.
      */
-    static LineReader buildReplReader(Terminal terminal, Supplier<List<String>> slotNames) {
+    static LineReader buildReplReader(Terminal terminal, Supplier<List<String>> slotNames, Path historyFile)
+            throws IOException {
+        // THE FILE IS MADE HERE, by the method that owns it, and owner-only from the moment it exists.
+        // Doing it at the call site left the mode a thing a second caller could forget, and left save()
+        // writing nothing at all when the file was absent.
+        ownerOnly(historyFile);
+        // SET ON THE BUILDER, not afterwards. LineReaderBuilder.build() attaches the history, and attach()
+        // reads the file there and then -- so a path set after the build is a path the history was never
+        // loaded from, and the first save() writes nothing. Found by a check that read back an empty file.
+        History history = new WithheldLinesHistory();
         LineReader reader = LineReaderBuilder.builder()
                 .terminal(terminal)
                 .appName("kbs")
+                .history(history)
+                .variable(LineReader.HISTORY_FILE, historyFile)
+                .variable(LineReader.HISTORY_SIZE, HISTORY_LINES)
+                .variable(LineReader.HISTORY_FILE_SIZE, HISTORY_LINES)
                 .completer((completing, line, candidates) -> {
                     for (String word : replCompletions(line.words(), line.wordIndex(), slotNames.get()))
                         candidates.add(new Candidate(word));
                 })
                 .build();
-        reader.setVariable(LineReader.HISTORY_FILE, null);
+        // ATTACHED EXPLICITLY. Handing the builder a history does not bind it to the reader — it stays
+        // without one, which made save() do nothing and made write() throw a NullPointerException out of
+        // DefaultHistory.format. Attaching also LOADS the file, which is what lets the up arrow reach the
+        // previous session at all. Without this line the feature would have been two bugs in one coat,
+        // and the second would have surfaced only as the repl was closing.
+        history.attach(reader);
         return reader;
+    }
+
+    /**
+     * Deletes the typed history.
+     *
+     * <p>The deletion path, and the reason this feature is allowed to write anything down at all. What
+     * lands in that file is personal data outside the database — a statement can carry an address in a
+     * WHERE clause — where neither the anonymiser nor the erasure tooling reaches it. A cap and a mode
+     * bound it; a way to remove it is the other half, and "delete the file yourself" is not one if nobody
+     * can remember what it is called.
+     *
+     * <p>Separate from {@code signout} on purpose: ending a session and forgetting what was typed are
+     * different intentions, and folding them together would mean either surprising people who wanted one
+     * or quietly keeping what they thought they had ended.
+     */
+    private static int forgetHistory(String[] args) throws Exception {
+        CliArgs parsed = commonSpec().parse(args);
+        refuseStrayWords(parsed, "forget-history", 0);
+        Path file = confDirectory(parsed).resolve(HISTORY_FILE_NAME);
+        boolean existed = Files.deleteIfExists(file);
+        System.out.println(existed ? "The typed history is gone (" + file + ")."
+                                   : "There was no history to forget (" + file + ").");
+        return EXIT_OK;
+    }
+
+    /**
+     * Creates the file owner-only if it is not there, and refuses to use one anybody else can read.
+     *
+     * <p>Same bargain as the session cache: the mode is set at CREATE time, because a create-then-chmod
+     * leaves a window, and it is checked on the way past, because a file made once with the wrong umask
+     * stays wrong for ever and nothing else would notice.
+     */
+    private static void ownerOnly(Path file) throws IOException {
+        Files.createDirectories(file.getParent());
+        if (!Files.exists(file))
+            Files.createFile(file, PosixFilePermissions.asFileAttribute(
+                PosixFilePermissions.fromString("rw-------")));
+        PosixFileAttributeView view = Files.getFileAttributeView(file, PosixFileAttributeView.class);
+        if (view != null)
+            view.setPermissions(PosixFilePermissions.fromString("rw-------"));
+    }
+
+    /** How many lines are kept, in memory and on disk. */
+    static final int HISTORY_LINES = 100;
+
+    /** The history file's name, which is also the literal the deny rules and the credential guard match on. */
+    static final String HISTORY_FILE_NAME = "kbs-cli-history";
+
+    /**
+     * Options whose VALUE is a secret or a person, so the line carrying one is never written down.
+     *
+     * <p>{@code --cartUuid} mints a guest session: it is a credential, and the {@code guest} command goes
+     * to the trouble of reading one through {@link ConsolePrompt#readPassword} so that it never reaches a
+     * command line at all. {@code --param} is whatever somebody is being looked up by, which in this
+     * database is usually a person.
+     *
+     * <p>Withheld from the FILE, not from the session: the up arrow still recalls these lines while the
+     * repl is open. What is being refused is the copy that outlives the process.
+     */
+    private static final List<String> NEVER_WRITTEN_DOWN = List.of("--cartUuid", "--param");
+
+    /**
+     * The history, minus the lines that must not outlive the session.
+     *
+     * <p>{@code isPersistable} is JLine's own hook for this, consulted when the history is written, so a
+     * withheld line is complete in memory and absent from the file — which is the distinction worth
+     * drawing. A line's usefulness is mostly within the session; its risk is mostly afterwards.
+     *
+     * <p>This does NOT make the file safe to read, and it is not meant to. A statement typed in full can
+     * hold an address in a WHERE clause, and no list of option names will catch that. The file is treated
+     * as what it is: personal data at rest, in {@code conf/}, mode 600, named in the deny rules beside the
+     * session cache. This narrows what lands there; the handling is what bounds it.
+     */
+    static final class WithheldLinesHistory extends DefaultHistory {
+        @Override
+        public boolean isPersistable(Entry entry) {
+            return super.isPersistable(entry) && !carriesSomethingPrivate(entry.line());
+        }
+    }
+
+    /** Whether a line carries an option this tool will not write to disk. */
+    static boolean carriesSomethingPrivate(String line) {
+        for (String option : NEVER_WRITTEN_DOWN)
+            if (line.contains(option))
+                return true;
+        return false;
     }
 
     /**
@@ -1253,7 +1375,7 @@ public final class KbsCli {
      */
     static final List<String> REPL_COMMANDS =
         List.of("help", "probes", "rehearsal", "signin", "device-login", "guest", "signout", "status",
-                "as", "probe", "query", "quit", "exit");
+                "as", "probe", "query", "forget-history", "quit", "exit");
 
     /** The options a bare statement would swallow, in the order a reader would try them. */
     private static final List<String> QUERY_OPTIONS =
@@ -1399,7 +1521,7 @@ public final class KbsCli {
         // OPENED BEFORE THE BANNER IS PRINTED, because the banner describes it. A line promising the up
         // arrow to somebody reading a script's output is the small kind of false claim that teaches people
         // not to read the rest.
-        ReplInput lines = openReplInput();
+        ReplInput lines = openReplInput(confDirectory(parsed));
 
         System.out.println("kbs — one boot, many commands. Ctrl-D or 'quit' to leave.");
         if (anonymous)
@@ -1422,9 +1544,11 @@ public final class KbsCli {
         System.out.println("  A line starting with select or with IS the statement — no quoting. Use"
                            + " query -c \"…\" for --count, --limit or --param.");
         if (lines.edits())
-            System.out.println("  ↑ recalls this session's lines and Tab completes a command or probe name."
-                               + " The history is IN MEMORY: nothing typed here reaches a file, because a"
-                               + " line can carry a cart uuid or a person's details.");
+            System.out.println("  ↑ recalls the last " + HISTORY_LINES + " lines, this session's and the"
+                               + " ones before it, and Tab completes a command, probe or slot name. They"
+                               + " are kept in conf/" + HISTORY_FILE_NAME + " (mode 600); a line carrying"
+                               + " a cart uuid or a query parameter is recallable now but never written"
+                               + " down. 'forget-history' deletes the lot.");
 
         // ONE CONNECTION FOR THE SESSION. Each command still writes its own try-with-resources and is
         // unaware of this: ClientRuntime hands back the held one and ignores the close. Measured rather
@@ -2286,6 +2410,12 @@ public final class KbsCli {
                                        audience the server actually granted, and caches the session for 30
                                        minutes (mode 600, in conf/)
               status                   every identity cached, the current one marked - never a token
+              forget-history           deletes the typed history. The repl keeps the last 100 lines in
+                                       conf/kbs-cli-history (mode 600, and named in the repository's deny
+                                       rules), so the up arrow reaches earlier sessions. A line carrying a
+                                       cart uuid or a query parameter is recallable while the repl is open
+                                       and is never written down; a statement typed in full is written as
+                                       typed, so it can hold whatever was in it
               as <slot>                switches which identity the next commands ask as. 'as anonymous',
                                        inside a repl, becomes the signed-out visitor. A switch that cannot
                                        be made refuses and changes nothing
