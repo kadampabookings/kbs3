@@ -169,6 +169,32 @@ public final class ReplCheck {
         check("and a repl with no server of its own adds nothing",
               KbsCli.withReplDefaults(new String[]{"signin"}, null, null, false).length == 1);
 
+        section("The prompt says WHERE, not only who");
+        // Everything else built here answered "who is asking?" and never "where?". The same cache holds a
+        // staging session and a production one, and 'fo@kbs>' read identically for both -- which came to
+        // light only because status prints the server per slot and somebody looked. The tool is pointed at
+        // production deliberately and legitimately; what it must not do is look the same while doing it.
+        check("a staging host is named staging",
+              "staging".equals(KbsCli.hostLabel("wss://staging.kadampabookings.org")));
+        check("so is a back-office staging host",
+              "staging".equals(KbsCli.hostLabel("wss://backoffice.staging.kadampabookings.org")));
+        check("a loopback is local", "local".equals(KbsCli.hostLabel("http://localhost:8080")));
+        check("and so is 127.0.0.1", "local".equals(KbsCli.hostLabel("http://127.0.0.1:8080")));
+        // NOT "production". This cannot know that a host is production, only that it is neither of the two
+        // it recognises, and a label invented from that would be a guess printed as a fact. The host is
+        // the honest version, and just as unmistakable beside 'staging'.
+        check("anything else is named by its host, not guessed at",
+              "kadampabookings.org".equals(KbsCli.hostLabel("wss://kadampabookings.org")));
+        check("which is what makes it unmistakable",
+              !KbsCli.hostLabel("wss://kadampabookings.org").equals(
+                  KbsCli.hostLabel("wss://staging.kadampabookings.org")));
+        check("nothing known is said to be nothing known", "?".equals(KbsCli.hostLabel(null)));
+        check("staging and local are the recognised ones",
+              KbsCli.isRecognisedEnvironment("wss://staging.kadampabookings.org")
+              && KbsCli.isRecognisedEnvironment("http://localhost:8080"));
+        check("and a bare domain is not, so a listing can mark it",
+              !KbsCli.isRecognisedEnvironment("wss://kadampabookings.org"));
+
         section("The session's table mode reaches the lines that take one");
         // The ONLY way a bare statement reaches it: the shorthand sends the whole line as the DQL, so
         // there is nowhere to put an option, and a trailing one is refused rather than swallowed. Which is

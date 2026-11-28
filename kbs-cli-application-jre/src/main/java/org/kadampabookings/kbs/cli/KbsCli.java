@@ -714,7 +714,12 @@ public final class KbsCli {
             System.out.println("      caller   " + entry.username());
             System.out.println("      audience "
                                + (entry.audience() == null ? "(unknown)" : entry.audience().optionValue()));
-            System.out.println("      server   " + entry.server());
+            // MARKED, not judged. The tool cannot know a host is production; it can say that this one is
+            // neither staging nor local, which is the fact worth noticing in a list where every other line
+            // looks the same.
+            System.out.println("      server   " + entry.server()
+                               + (isRecognisedEnvironment(entry.server()) ? ""
+                                      : "   ← neither staging nor local"));
             System.out.println("      expires  in " + leftSeconds + "s");
         }
         if (anonymous)
@@ -769,7 +774,10 @@ public final class KbsCli {
         }
         cache.makeCurrent(slot);
         System.out.println("Now asking as '" + slot + "' (" + entry.username() + ", "
-                           + (entry.audience() == null ? "unknown arm" : entry.audience().optionValue()) + ").");
+                           + (entry.audience() == null ? "unknown arm" : entry.audience().optionValue())
+                           + ") on " + hostLabel(entry.server())
+                           + (isRecognisedEnvironment(entry.server()) ? "" : " — neither staging nor local")
+                           + ".");
         return EXIT_OK;
     }
 
@@ -1011,6 +1019,45 @@ public final class KbsCli {
     }
 
     /**
+     * A short name for WHERE a session is, for the places that say who it is.
+     *
+     * <h3>Why the prompt needs this</h3>
+     *
+     * <p>Everything added here to make the caller visible answered "who?" and never "where?". The same
+     * cache holds a staging session and a production one, and {@code fo@kbs>} read identically for both.
+     * The tool is pointed at production deliberately and legitimately; what it must not do is look the
+     * same while doing it.
+     *
+     * <h3>What it will and will not claim</h3>
+     *
+     * <p>{@code staging} when the host says so, {@code local} for a loopback, and otherwise THE HOST
+     * ITSELF. Not "production": this code cannot know that a host is production, only that it is neither
+     * of the two it can recognise, and a label invented from that would be a guess printed as a fact.
+     * Naming the host is the honest version and is just as unmistakable beside {@code staging}.
+     */
+    static String hostLabel(String server) {
+        if (server == null)
+            return "?";
+        ServerEndpoint endpoint = ServerEndpoint.parse(server);
+        String host = endpoint == null ? server : endpoint.host();
+        if (host == null)
+            return "?";
+        String lower = host.toLowerCase();
+        if (lower.equals("localhost") || lower.equals("127.0.0.1") || lower.equals("::1")
+            || lower.endsWith(".localhost") || lower.endsWith(".test"))
+            return "local";
+        if (lower.contains("staging"))
+            return "staging";
+        return host;
+    }
+
+    /** Whether this host is one of the two recognisable kinds — used to mark the others in a listing. */
+    static boolean isRecognisedEnvironment(String server) {
+        String label = hostLabel(server);
+        return "staging".equals(label) || "local".equals(label);
+    }
+
+    /**
      * The prompt names who the next line will be asked as.
      *
      * <p>This is the cheapest guard there is against the hazard of holding several identities. The leak
@@ -1024,14 +1071,18 @@ public final class KbsCli {
      * read at all still gets a prompt: refusing to print one would end the session over a file the operator
      * may be about to fix.
      */
-    private static String replPrompt(SessionCache cache, boolean anonymous) {
+    private static String replPrompt(SessionCache cache, boolean anonymous, String sessionServer) {
         if (anonymous)
-            return ANONYMOUS_CALLER + "@kbs> ";
+            return ANONYMOUS_CALLER + "@" + hostLabel(sessionServer) + "> ";
         try {
             SessionCache.Entry entry = cache.load(System.currentTimeMillis());
-            return (entry == null ? "nobody" : cache.currentSlot()) + "@kbs> ";
+            if (entry == null)
+                return "nobody@" + hostLabel(sessionServer) + "> ";
+            // The SLOT's own server, not the session's: they agree inside a repl, and when they somehow do
+            // not, the one that matters is where this identity's token will be presented.
+            return cache.currentSlot() + "@" + hostLabel(entry.server()) + "> ";
         } catch (Exception e) {
-            return "?@kbs> ";
+            return "?@" + hostLabel(sessionServer) + "> ";
         }
     }
 
@@ -1612,7 +1663,7 @@ public final class KbsCli {
         int last = EXIT_OK;
         try {
         while (true) {
-            String line = lines.readLine(replPrompt(cache, anonymous));
+            String line = lines.readLine(replPrompt(cache, anonymous, sessionServer(server)));
             if (line == null)   // Ctrl-D
                 break;
             line = line.strip();
