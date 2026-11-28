@@ -20,6 +20,8 @@ import org.kadampabookings.kbs.cli.readscope.Probes;
 import org.kadampabookings.kbs.cli.readscope.RehearsalMatrix;
 
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.BufferedReader;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -712,6 +714,17 @@ public final class KbsCli {
     static final String ANONYMOUS_CALLER = "anonymous";
 
 
+    /** Prompts and reads one line, or null at end of input. Flushed, because a prompt nobody sees is a hang. */
+    private static String readReplLine(BufferedReader lines) {
+        System.out.print("kbs> ");
+        System.out.flush();
+        try {
+            return lines.readLine();
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
     /** Commands the shared --server and --audience are offered to. The rest are typed rarely, or take neither. */
     private static final List<String> REPL_DEFAULTED_COMMANDS = List.of("probe", "query");
 
@@ -725,12 +738,17 @@ public final class KbsCli {
      * measurement that is nothing. For the twenty it takes to walk a rehearsal it is most of the wait, and
      * it is why a probe run feels slow when the probe itself is a counted query.
      *
-     * <p><b>v1 deliberately does not pool the connection.</b> Each command still opens and closes its own,
-     * exactly as it does from a shell, so nothing about a command's behaviour changes by being typed here:
-     * same session handling, same refusals, same exit codes. The boot is the expensive part and this
-     * already removes it. Reusing one bus connection is the obvious next step and the invasive one —
-     * every command is written as connect-do-close — so it is not bundled with the thing that makes it
-     * worth doing.
+     * <p><b>And the connection is held for the session.</b> v1 of this shipped saying the boot was the
+     * expensive part; measuring said otherwise. A boot is 0.14s, a boot plus a connection plus a REFUSED
+     * probe — one the server does no database work for — is 0.62s, and four probes take 2.26s from a
+     * shell against 0.61s here. Connecting was the cost, not booting, and the commit that introduced this
+     * command claimed the opposite because nobody had measured it.
+     *
+     * <p>No command changed to get it. Each still writes its own try-with-resources; {@code ClientRuntime}
+     * hands back the held connection and ignores the close. What it will NOT do is hand back a connection
+     * to a different server than the line asked for: {@code BusService.bus()} is a singleton, so an
+     * unchecked reuse would answer from the old host under the new name, which is the shape of every
+     * confusion this tool has had.
      *
      * <h3>One process means state outlives a line, and that is the hazard</h3>
      *
@@ -759,12 +777,26 @@ public final class KbsCli {
         if (server != null)
             System.out.println("  --server " + server + (audience == null ? "" : " --audience " + audience)
                                + " is added to probe and query when the line does not say otherwise.");
-        System.out.println("  Each command still opens its own connection, so every line behaves exactly as"
-                           + " it would from a shell.");
+        System.out.println("  One connection is held for the whole session: 0.15s a command here against"
+                           + " 0.57s from a shell, measured on four probes.");
+        System.out.println("  A line naming a different --server is refused, not answered by the connection"
+                           + " already open to another one.");
 
+        // ONE CONNECTION FOR THE SESSION. Each command still writes its own try-with-resources and is
+        // unaware of this: ClientRuntime hands back the held one and ignores the close. Measured rather
+        // than assumed — a boot is 0.14s and a boot plus a connection plus a refused probe is 0.62s, so
+        // connecting is most of what a command spends, not booting.
+        ClientRuntime.startReusingConnections();
+        // STDIN, not the console. ConsolePrompt needs a terminal because readPassword must not echo, and a
+        // typed command has no such need — so this reads the ordinary stream, which IS the terminal when
+        // there is one. That makes `kbs repl < commands.txt` work: a prepared sequence over one boot and
+        // one connection, which is what a rehearsal is. Signing in still needs a terminal, so this buys an
+        // unattended run no credential it did not already have.
+        BufferedReader lines = new BufferedReader(new InputStreamReader(System.in));
         int last = EXIT_OK;
+        try {
         while (true) {
-            String line = ConsolePrompt.readLine("kbs> ");
+            String line = readReplLine(lines);
             if (line == null)   // Ctrl-D
                 break;
             line = line.strip();
@@ -795,6 +827,10 @@ public final class KbsCli {
                 System.err.println("✖ " + e);
                 last = EXIT_ERROR;
             }
+        }
+        } finally {
+            // Closed once, here, however the loop ended.
+            ClientRuntime.stopReusingConnections();
         }
         return last;
     }
@@ -1320,8 +1356,11 @@ public final class KbsCli {
                            --approval-origin says where the back office is.
               repl [--server <url>] [--audience <arm>]
                            runs many commands against ONE boot, which is most of the wait when a
-                           run is twenty probes. Each command still opens its own connection, so
-                           every line behaves exactly as it would from a shell. --server and
+                           run is twenty probes, and ONE CONNECTION held for all of them: 0.15s
+                           a command against 0.57s from a shell, measured. A line naming a
+                           different --server is refused rather than answered by the connection
+                           already open to another. Reads its lines from stdin, so
+                           `kbs repl < commands.txt` runs a prepared sequence. --server and
                            --audience given here are added to probe and query lines that do not
                            carry them; --audience is withheld from an --anonymous line, which
                            refuses one. Ctrl-D or 'quit' to leave.

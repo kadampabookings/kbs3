@@ -1,5 +1,7 @@
 package org.kadampabookings.kbs.cli;
 
+import dev.webfx.stack.db.query.cli.ClientRuntime;
+
 import java.util.Arrays;
 
 /**
@@ -86,8 +88,17 @@ public final class ReplCheck {
 
         section("The command is listed where a reader looks for it");
         check("help describes the repl", KbsCli.help().contains("repl"));
-        check("and says each line still behaves as it would from a shell",
-              KbsCli.help().contains("own connection"));
+        check("and says the connection is held for the session",
+              KbsCli.help().contains("ONE CONNECTION"));
+        // The claim this replaces said each command opened its own connection, which was true of v1 and
+        // false an hour later. A number in the help is a promise; this one is measured and reproducible.
+        check("and carries the measurement rather than an adjective", KbsCli.help().contains("0.15s"));
+        check("and warns that a different --server is refused", KbsCli.help().contains("refused"));
+
+        section("Ending the session is safe even if nothing was ever connected");
+        // The REPL closes in a finally, which runs after a line that failed before connecting anything.
+        ClientRuntime.stopReusingConnections();
+        check("stopping with nothing held does not throw", true);
 
         System.out.println();
         System.out.println("ReplCheck: " + pass + " passed, " + fail + " failed");
