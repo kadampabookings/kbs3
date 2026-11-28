@@ -576,6 +576,10 @@ public final class KbsCli {
         String baselineKey = BaselineStore.keyFor(probe.name(), parameters);
 
         try (ClientRuntime runtime = ClientRuntime.connect(server, DATA_SOURCE_ID, timeout(parsed))) {
+            if (anonymous)
+                // Declining to open this tool's cache was never enough: the WebFX client restores a SECOND
+                // copy from local storage in its own constructor. See CallerSession.forgetInheritedSession.
+                CallerSession.forgetInheritedSession();
             if (!anonymous) {
                 CallerSession session = CallerSession.restore(entry, timeout(parsed));
                 String confirmation = session.confirmAudience();
@@ -747,6 +751,9 @@ public final class KbsCli {
 
         try (ClientRuntime runtime = ClientRuntime.connect(server, DATA_SOURCE_ID, timeout(parsed))) {
             if (anonymous) {
+                // See CallerSession.forgetInheritedSession: not opening this tool's cache left a second,
+                // unmentioned copy in local storage, which the client restores before any of this runs.
+                CallerSession.forgetInheritedSession();
                 System.out.println("caller   " + ANONYMOUS_CALLER + " (no session: what a signed-out visitor may read)");
             } else {
                 CallerSession session = CallerSession.restore(entry, timeout(parsed));
