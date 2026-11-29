@@ -52,6 +52,17 @@ public final class GuestLoginCheck {
         section("The identity is recorded as a label, never as the address");
         // ModalityGuestPrincipal holds an e-mail and nothing else, and the server's own CallerLabel maps
         // it to "guest" for the same reason: an address in a log is the one thing this must not leave.
+        check("the arm defaults to front-office, and the help says so",
+              help.contains("default front-office"));
+        // DEFAULTED, NOT IMPLIED, and the distinction is the server's not this tool's.
+        // ModalityGuestAuthenticationGateway mints SessionAudience.ofBackofficeFlag(
+        // ThreadLocalStateHolder.isBackoffice()), and that flag is whatever the CLIENT declared -- so a
+        // guest asking for back-office is a question the server answers rather than refuses. Dropping the
+        // option would have the tool assert front-office while hiding that the other arm exists, which is
+        // why --audience survives as an option on this command.
+        check("but --audience is still accepted, because the server does not enforce the arm",
+              KbsCli.ACCEPTED_ARGUMENTS.get("guest").containsKey("audience"));
+
         check("the caller label is 'guest'", "guest".equals(KbsCli.GUEST_CALLER));
         check("the help promises the address is never printed or logged",
               help.contains("never printed or logged"));

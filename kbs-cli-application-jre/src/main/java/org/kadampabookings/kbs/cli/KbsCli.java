@@ -293,8 +293,19 @@ public final class KbsCli {
         Path confDirectory = confDirectory(parsed);
         ServerEndpoint endpoint = endpointOf(parsed.required("server",
             "there is no default server, on purpose — a probe must say which one it asked"));
-        Audience audience = audienceOf(parsed.required("audience",
-            "a run must say which arm it is testing; see the help text"));
+        // DEFAULTED, not implied. A guest is a front-office identity in every product sense -- the cart
+        // page is where a booking link lands -- but the SERVER does not enforce that:
+        // ModalityGuestAuthenticationGateway mints SessionAudience.ofBackofficeFlag(
+        // ThreadLocalStateHolder.isBackoffice()), and that flag is whatever the CLIENT declared
+        // (ClientSideStateSessionSyncer sets it from the client's own session state). So asking for
+        // back-office as a guest is a question the server will answer, and removing the option would have
+        // this tool assert front-office on the operator's behalf while hiding that the other arm exists.
+        //
+        // A default is different from an assumption because the result is READ BACK: the confirmation
+        // below prints the arm from the token's own signature, so a defaulted front-office is stated
+        // rather than presumed, and a server that minted something else would say so.
+        String askedArm = parsed.value("audience", Audience.FRONT_OFFICE.optionValue());
+        Audience audience = audienceOf(askedArm);
         SessionCache cache = new SessionCache(confDirectory);
         // READ AS A PASSWORD IS, never from the command line — the rule this file already states for a
         // verification code, and for the same reason: this string MINTS A SESSION, so it is a credential
@@ -345,7 +356,12 @@ public final class KbsCli {
                 session.token(), GUEST_CALLER, audience, endpoint.describe(), System.currentTimeMillis()));
             System.out.println();
             System.out.println("Signed in as a guest, confirmed " + audience.optionValue()
-                               + " (read back from the server's own token signature).");
+                               + " (read back from the server's own token signature)."
+                               + (parsed.value("audience", null) == null
+                                      ? " No --audience was given, so front-office was asked for: the arm"
+                                        + " the cart page uses. The server does not enforce it —"
+                                        + " --audience back-office asks for the other."
+                                      : ""));
             System.out.println("The address this identity belongs to is NOT printed and NOT logged; the"
                                + " caller is recorded as \"" + GUEST_CALLER + "\", as the server records it.");
             System.out.println("Cached as '" + slotFor(parsed) + "' in " + cache.file()
@@ -2680,7 +2696,8 @@ public final class KbsCli {
                            --anonymous runs the probe with NO session, for the probes that
                            measure what a signed-out visitor may read. It takes no --audience,
                            no --caller and no --as-baseline, and the session cache is not opened.
-              guest        signs in as a GUEST — the identity a booking's cart link buys, which is
+              guest        [--audience <arm>, default front-office]
+               signs in as a GUEST — the identity a booking's cart link buys, which is
                            neither a signed-in person nor nobody. The read rules govern "a caller
                            who is nobody" and a guest is not that, so what one may read is a
                            question nothing else here can ask.
