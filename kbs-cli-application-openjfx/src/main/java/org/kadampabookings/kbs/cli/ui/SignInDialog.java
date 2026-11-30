@@ -85,11 +85,23 @@ final class SignInDialog {
     private final Label message = new Label();
     private final Consumer<String> onSignedIn;
 
+    /**
+     * How to open a link in the operator's own browser.
+     *
+     * <p>Passed in rather than reached for: opening one needs {@code HostServices}, which belongs to the
+     * {@code Application} and not to a dialog. A {@link Hyperlink} does NOTHING on its own — it is a
+     * button that looks like a link — so without this the whole browser-approval flow ended at a URL
+     * somebody had to retype while a five-minute code ran down.
+     */
+    private final Consumer<String> openInBrowser;
+
     /** Set when the operator closes or cancels, so a wait that finishes afterwards stores nothing. */
     private volatile boolean abandoned;
 
-    SignInDialog(Stage owner, ServerEndpoint server, Consumer<String> onSignedIn) {
+    SignInDialog(Stage owner, ServerEndpoint server, Consumer<String> onSignedIn,
+                 Consumer<String> openInBrowser) {
         this.onSignedIn = onSignedIn;
+        this.openInBrowser = openInBrowser;
         this.server = server;
         audience.getItems().addAll(Audience.FRONT_OFFICE, Audience.BACK_OFFICE);
         audience.setValue(Audience.BACK_OFFICE);
@@ -124,6 +136,16 @@ final class SignInDialog {
         code.setStyle("-fx-font-size: 22; -fx-font-weight: bold");
         Hyperlink link = new Hyperlink();
         link.setVisible(false);
+        link.setOnAction(event -> {
+            if (link.getText() == null || link.getText().isBlank())
+                return;
+            openInBrowser.accept(link.getText());
+            // Said out loud because showDocument reports nothing: it hands the URL to the desktop and
+            // returns whether or not a browser ever appears. An operator watching a five-minute code run
+            // down should not be left wondering whether the click did anything.
+            message.setText("Opened " + link.getText() + " in your browser. If nothing appeared, use Copy"
+                            + " link and paste it there — the code below is still waiting.");
+        });
         Label hedge = new Label();
         hedge.setWrapText(true);
         hedge.setMaxWidth(560);
@@ -131,11 +153,22 @@ final class SignInDialog {
         Button copyLink = new Button("Copy link");
         copyLink.setVisible(false);
         copyLink.setOnAction(e -> {
-            ClipboardContent content = new ClipboardContent();
-            content.putString(link.getText());
-            Clipboard.getSystemClipboard().setContent(content);
+            copyToClipboard(link.getText());
             message.setText("Link copied. Open it, type the code, and approve as the person whose session"
                             + " you want.");
+        });
+        /*
+         * A BUTTON, NOT AUTOMATIC. Putting the code on the clipboard the moment it arrives would be the
+         * convenient thing and the wrong one: the clipboard is shared, this same window copies query
+         * results onto it, and somebody who had just copied a result and then asked for a device login
+         * would lose it without ever seeing why. A copy somebody asked for cannot surprise them.
+         */
+        Button copyCode = new Button("Copy code");
+        copyCode.setVisible(false);
+        copyCode.setOnAction(e -> {
+            copyToClipboard(code.getText());
+            message.setText("Code copied. Paste it into the approval page and approve as the person whose"
+                            + " session you want.");
         });
         start.setOnAction(e -> {
             Audience arm = audience.getValue();
@@ -164,6 +197,7 @@ final class SignInDialog {
                         link.setText(approval.url());
                         link.setVisible(true);
                         copyLink.setVisible(true);
+                        copyCode.setVisible(true);
                         code.setText(ticket.code());
                         hedge.setText(approval.explanation() == null ? "" : approval.explanation());
                         message.setText("Waiting up to " + ticket.expiresInSeconds() / 60
@@ -188,7 +222,7 @@ final class SignInDialog {
             new Label("Nothing is typed here. Open the link, enter the code, and approve it as the person"
                       + " whose session you want — including an account with a second factor, which no"
                       + " password in this window could reach."),
-            new HBox(8, start, copyLink),
+            new HBox(8, start, copyLink, copyCode),
             link, code, hedge);
         box.setPadding(new Insets(10));
         return new Tab("Approve in a browser", box);
@@ -319,6 +353,15 @@ final class SignInDialog {
                       + " never shown or logged."));
         box.setPadding(new Insets(10));
         return new Tab("Guest (cart link)", box);
+    }
+
+    /** One place that touches the clipboard, so both buttons behave the same way. */
+    private static void copyToClipboard(String text) {
+        if (text == null || text.isBlank())
+            return;
+        ClipboardContent content = new ClipboardContent();
+        content.putString(text);
+        Clipboard.getSystemClipboard().setContent(content);
     }
 
     // ------------------------------------------------------------------ the shared ending

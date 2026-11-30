@@ -708,7 +708,23 @@ public final class KbsCliUiApplication extends Application {
             anonymousCaller = false;
             refreshSlots();
             status.setText("Signed in; '" + slotName + "' is now this window's caller.");
-        }).show();
+        }, this::openInBrowser).show();
+    }
+
+    /**
+     * Hands a URL to the desktop's own browser.
+     *
+     * <p>{@code HostServices.showDocument} is the only way out of a JavaFX process to a browser, and it
+     * answers nothing at all — no result, no exception on a desktop that ignores it. So the failure that
+     * can be seen is reported here and the rest is covered by the dialog saying what to do if no window
+     * appears.
+     */
+    private void openInBrowser(String url) {
+        try {
+            getHostServices().showDocument(url);
+        } catch (RuntimeException e) {
+            status.setText("✖ This desktop would not open " + url + " — copy the link instead.");
+        }
     }
 
     /**
