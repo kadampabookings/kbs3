@@ -2,6 +2,7 @@ package org.kadampabookings.kbs.cli.ui;
 
 import dev.webfx.stack.db.query.cli.CallerSession;
 import dev.webfx.stack.db.query.cli.ClientRuntime;
+import dev.webfx.stack.db.query.cli.DelimitedText;
 import dev.webfx.stack.db.query.cli.DqlEntityTable;
 import dev.webfx.stack.db.query.cli.DqlResult;
 import dev.webfx.stack.db.query.cli.DqlRunner;
@@ -18,6 +19,8 @@ import javafx.geometry.Insets;
 import javafx.scene.Scene;
 import javafx.geometry.Pos;
 import javafx.scene.control.Button;
+import javafx.scene.control.Alert;
+import javafx.scene.control.ButtonType;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListView;
@@ -30,6 +33,9 @@ import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
+import javafx.scene.control.SelectionMode;
+import javafx.scene.input.Clipboard;
+import javafx.scene.input.ClipboardContent;
 import javafx.stage.Stage;
 import javafx.util.StringConverter;
 
@@ -91,6 +97,10 @@ public final class KbsCliUiApplication extends Application {
     private final Label caller = new Label();
     private final Label status = new Label();
     private final Button run = new Button("Run");
+    private final Button copy = new Button("Copy");
+
+    /** The result on screen, kept so that Copy sends exactly what is being looked at. */
+    private Result shown;
 
     @Override
     public void start(Stage stage) {
@@ -110,6 +120,9 @@ public final class KbsCliUiApplication extends Application {
         // needs and the policy scales them together to fill the width.
         table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_ALL_COLUMNS);
         run.setOnAction(e -> runStatement());
+        copy.setDisable(true);
+        copy.setOnAction(e -> copyToClipboard());
+        table.getSelectionModel().setSelectionMode(SelectionMode.MULTIPLE);
         // Ctrl/Cmd+Enter, because a developer tool that makes you reach for the mouse to run a query is a
         // developer tool people stop using.
         statementBox.setOnKeyPressed(event -> {
@@ -144,7 +157,7 @@ public final class KbsCliUiApplication extends Application {
         HBox callerRow = new HBox(8, new Label("as"), slotPicker, caller);
         callerRow.setAlignment(Pos.CENTER_LEFT);
 
-        VBox top = new VBox(6, callerRow, statementBox, new HBox(8, run, status));
+        VBox top = new VBox(6, callerRow, statementBox, new HBox(8, run, copy, status));
         top.setPadding(new Insets(10));
         BorderPane queryPane = new BorderPane(table);
         queryPane.setTop(top);
@@ -370,6 +383,72 @@ public final class KbsCliUiApplication extends Application {
     }
 
     /**
+     * The rows on screen, onto the clipboard, as tab-separated text.
+     *
+     * <h3>The clipboard and not a file, deliberately</h3>
+     *
+     * <p>This is what replacing DBeaver actually needs: rows in a spreadsheet. A file would be the obvious
+     * thing and is the one choice this tool should not make lightly — a CSV of members on a laptop is
+     * personal data OUTSIDE the database, where {@code scripts/gdpr-anonymise} never reaches it and an
+     * erasure request can never find it. The clipboard holds it until the next copy, leaves nothing
+     * behind, and needs no deletion path because there is nothing to delete. Somebody can still paste it
+     * into a file, and that is then their act rather than this tool's.
+     *
+     * <p>Tab-separated rather than comma: it is what a spreadsheet accepts from a paste. The quoting rules
+     * are the same ones the terminal's CSV uses — see {@link DelimitedText} for why a value containing the
+     * separator matters more than it sounds.
+     *
+     * <h3>Asking, when the host is not one we recognise</h3>
+     *
+     * <p>Staging and local copy without a word. Anything else — production today, a second environment
+     * tomorrow — asks once, naming the host and the row count, because the moment data leaves the database
+     * is the moment worth a pause. The terminal does the same thing with a flag instead of a dialog, since
+     * a prompt there would land in the file somebody redirected into.
+     */
+    private void copyToClipboard() {
+        Result result = shown;
+        if (result == null || result.rows.isEmpty())
+            return;
+        List<String[]> selected = new java.util.ArrayList<>(table.getSelectionModel().getSelectedItems());
+        List<String[]> rows = selected.isEmpty() ? result.rows : selected;
+        String host = hostOfChosenSlot();
+        if (!ServerEndpoint.isRecognisedEnvironment(host) && !confirmCopy(rows.size(), host))
+            return;
+        ClipboardContent content = new ClipboardContent();
+        content.putString(DelimitedText.render(result.headers, rows, DelimitedText.TAB));
+        Clipboard.getSystemClipboard().setContent(content);
+        status.setText("Copied " + rows.size() + " row" + (rows.size() == 1 ? "" : "s")
+                       + (selected.isEmpty() ? "" : " (the selection)") + " to the clipboard");
+    }
+
+    /** Names the host and the count, because "are you sure?" on its own tells nobody anything. */
+    private boolean confirmCopy(int rowCount, String host) {
+        Alert alert = new Alert(Alert.AlertType.CONFIRMATION);
+        alert.setTitle("Copy rows from " + ServerEndpoint.hostLabel(host));
+        alert.setHeaderText("Copy " + rowCount + " row" + (rowCount == 1 ? "" : "s") + " from "
+                            + ServerEndpoint.hostLabel(host) + "?");
+        alert.setContentText("This host is neither staging nor local. Anything pasted out of here is"
+            + " personal data outside the database: the anonymiser does not reach it and an erasure"
+            + " request cannot find it. The clipboard holds it until you copy something else.");
+        return alert.showAndWait().filter(ButtonType.OK::equals).isPresent();
+    }
+
+    /** The server of the slot the picker holds, or null when there is none. */
+    private String hostOfChosenSlot() {
+        try {
+            SessionCache cache = new SessionCache(Path.of("conf"));
+            String slot = selectedSlot;
+            SessionCache.Entry entry = slot == null
+                ? cache.load(System.currentTimeMillis())
+                : cache.load(System.currentTimeMillis(), slot);
+            return entry == null ? null : entry.server();
+        } catch (Exception e) {
+            // Unreadable means unrecognised, which means it asks. The safe direction.
+            return null;
+        }
+    }
+
+    /**
      * One statement, through exactly the path the terminal takes: the cached session restored into client
      * state, a connection to that session's own server, and the entity table where the statement allows it.
      */
@@ -434,6 +513,8 @@ public final class KbsCliUiApplication extends Application {
         // the width in the ratio the columns asked for — 614 and 220. Measured both ways.
         table.getColumns().addAll(columns);
         table.getItems().addAll(result.rows);
+        shown = result;
+        copy.setDisable(result.rows.isEmpty());
     }
 
     /**

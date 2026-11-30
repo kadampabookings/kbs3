@@ -5,6 +5,7 @@ import dev.webfx.stack.db.query.cli.CallerSession;
 import dev.webfx.stack.db.query.cli.CliArgs;
 import dev.webfx.stack.db.query.cli.ClientRuntime;
 import dev.webfx.stack.db.query.cli.ConsolePrompt;
+import dev.webfx.stack.db.query.cli.DelimitedText;
 import dev.webfx.stack.db.query.cli.DomainModelDescription;
 import dev.webfx.stack.db.query.cli.DqlEntityTable;
 import dev.webfx.stack.db.query.cli.DqlResult;
@@ -964,6 +965,7 @@ public final class KbsCli {
                 + " and this run is the most restricted one there is.");
 
         boolean entityTable = entityTableAsked(parsed);   // Read here so a bad --table refuses the run.
+        String format = exportFormat(parsed);            // ... and so an ungated export refuses before it.
         // READ BEFORE THE TERNARY, which is the whole point: as a ternary argument it is never evaluated on
         // an anonymous run, so `--as org-1 --anonymous` was accepted in silence and ran as nobody. An
         // option that is quietly ignored is worse than one that is refused.
@@ -1075,7 +1077,7 @@ public final class KbsCli {
                 int offset = parsed.intValue("offset", 0);
                 DqlResult rows = runner.runPaged(probe.rowsDql(), parameters, limit, offset);
                 runLog.append(callerName, audience, probe.name() + " (rows)", probe.rowsDql(), rows.rowCount());
-                printResult(rows, probe.rowsDql(), entityTable, parsed.flag("no-ids"), offset);
+                printResult(rows, probe.rowsDql(), entityTable, parsed.flag("no-ids"), offset, format);
             }
 
             BaselineStore.Baseline baseline = baselines.load(baselineKey);
@@ -1169,25 +1171,14 @@ public final class KbsCli {
      * Naming the host is the honest version and is just as unmistakable beside {@code staging}.
      */
     static String hostLabel(String server) {
-        if (server == null)
-            return "?";
-        ServerEndpoint endpoint = ServerEndpoint.parse(server);
-        String host = endpoint == null ? server : endpoint.host();
-        if (host == null)
-            return "?";
-        String lower = host.toLowerCase();
-        if (lower.equals("localhost") || lower.equals("127.0.0.1") || lower.equals("::1")
-            || lower.endsWith(".localhost") || lower.endsWith(".test"))
-            return "local";
-        if (lower.contains("staging"))
-            return "staging";
-        return host;
+        // Moved to ServerEndpoint when the window needed the same answer: see the note there on why two
+        // copies of "is this production" is the one duplication this tool cannot afford.
+        return ServerEndpoint.hostLabel(server);
     }
 
     /** Whether this host is one of the two recognisable kinds — used to mark the others in a listing. */
     static boolean isRecognisedEnvironment(String server) {
-        String label = hostLabel(server);
-        return "staging".equals(label) || "local".equals(label);
+        return ServerEndpoint.isRecognisedEnvironment(server);
     }
 
     /**
@@ -1686,15 +1677,71 @@ public final class KbsCli {
     }
 
     /**
+     * {@code grid} (the default), {@code csv} or {@code tsv} — and, for the last two, permission.
+     *
+     * <h3>An export is not another way of printing</h3>
+     *
+     * <p>The grid is read and scrolls away. CSV and TSV exist to be redirected into a file, and a file of
+     * members' details on somebody's laptop is personal data OUTSIDE the database: {@code
+     * scripts/gdpr-anonymise} never touches it, {@code erase_past_event} never reaches it, and an erasure
+     * request can never find it. That is the whole difference, and it is why the format is gated and the
+     * grid is not.
+     *
+     * <h3>A flag rather than a question</h3>
+     *
+     * <p>The obvious design is to ask. But the whole point of CSV here is {@code kbs query … --format csv
+     * > file.csv}, and a prompt on that either lands in the file or hangs a script waiting for an answer
+     * nobody is there to give. So the acknowledgement is {@code --confirm-export}, typed once, in the
+     * command, where it is visible in shell history and in a script review.
+     *
+     * <h3>It gates on the host being UNRECOGNISED, not on it being production</h3>
+     *
+     * <p>{@link ServerEndpoint#hostLabel} knows {@code local} and {@code staging} and nothing else, so
+     * anything unfamiliar — production today, a second environment tomorrow — needs the flag. Wrong in
+     * the direction of asking too often, which is the only direction worth being wrong in here.
+     */
+    private static String exportFormat(CliArgs parsed) {
+        String format = parsed.value("format", "grid");
+        if (!List.of("grid", "csv", "tsv").contains(format))
+            throw new IllegalArgumentException("--format takes 'grid', 'csv' or 'tsv', not '" + format
+                + "'. grid is the table you read; csv and tsv are for redirecting into a file.");
+        if ("grid".equals(format))
+            return format;
+        ServerEndpoint endpoint = RunServer.endpoint();
+        String server = endpoint == null ? null : endpoint.describe();
+        if (!ServerEndpoint.isRecognisedEnvironment(server) && !parsed.flag("confirm-export"))
+            throw new IllegalStateException("--format " + format + " writes rows meant to be kept, and this"
+                + " session is on " + (server == null ? "an unnamed server" : hostLabel(server))
+                + ", which is neither staging nor local. A file of this is personal data outside the"
+                + " database: the anonymiser never touches it and an erasure request can never reach it."
+                + " Add --confirm-export if that is what you mean to do.");
+        return format;
+    }
+
+    /**
      * Prints a result the way the command line asked for, falling back rather than failing.
      *
      * <p>The fallback is said out loud. A table silently printed in the other mode would answer a question
      * nobody asked, and the two do not look different enough for that to be noticed.
      */
     private static void printResult(DqlResult result, String statement, boolean entities, boolean hideIds,
-                                    int offset) {
+                                    int offset, String format) {
+        DqlEntityTable.Table table = entities
+            ? DqlEntityTable.of(DATA_SOURCE_ID, statement, result.queryResult()) : null;
+        if (!"grid".equals(format)) {
+            // Exported from the same extraction the grid prints, entity table or raw, so a file can never
+            // hold a column the screen did not. Nothing but the rows goes to stdout: no heading, no count,
+            // no note, because all of those would land in the file somebody redirects this into.
+            char separator = "csv".equals(format) ? DelimitedText.COMMA : DelimitedText.TAB;
+            if (table != null)
+                System.out.print(DelimitedText.render(table.headers(), List.of(table.cells()), separator));
+            else {
+                ResultPrinter.Grid grid = ResultPrinter.asGrid(result, hideIds);
+                System.out.print(DelimitedText.render(grid.headers(), grid.rows(), separator));
+            }
+            return;
+        }
         if (entities) {
-            DqlEntityTable.Table table = DqlEntityTable.of(DATA_SOURCE_ID, statement, result.queryResult());
             if (table != null) {
                 ResultPrinter.printEntityTable(System.out, table, result.rowCount());
                 return;
@@ -2142,6 +2189,7 @@ public final class KbsCli {
         // reported before the gates about what the answer may contain.
         String slot = slotOf(parsed);
         boolean entityTable = entityTableAsked(parsed);   // Read here so a bad --table refuses the run.
+        String format = exportFormat(parsed);            // ... and so an ungated export refuses before it.
         String statement = parsed.value("c", null);
         String file = parsed.value("f", null);
         if (statement == null && file == null)
@@ -2238,7 +2286,7 @@ public final class KbsCli {
                                        + " they hold anything personal. They are not logged; the screen is yours"
                                        + " to clear.");
                 }
-                printResult(result, statement, entityTable, parsed.flag("no-ids"), offset);
+                printResult(result, statement, entityTable, parsed.flag("no-ids"), offset, format);
             }
             // No invariant: an arbitrary statement is a probe record with none, exactly as the design note
             // intended. Nothing was asserted, and the exit code says so rather than implying a pass.
@@ -2348,13 +2396,15 @@ public final class KbsCli {
             Map.entry("offset", Arity.OPTION), Map.entry("table", Arity.OPTION),
             Map.entry("as-baseline", Arity.FLAG), Map.entry("rows", Arity.FLAG),
             Map.entry("confirm-personal-data", Arity.FLAG), Map.entry("anonymous", Arity.FLAG),
-            Map.entry("no-ids", Arity.FLAG)))),
+            Map.entry("no-ids", Arity.FLAG), Map.entry("format", Arity.OPTION),
+            Map.entry("confirm-export", Arity.FLAG)))),
         Map.entry("query", common(Map.ofEntries(
             Map.entry("c", Arity.OPTION), Map.entry("f", Arity.OPTION),
             Map.entry("limit", Arity.OPTION), Map.entry("offset", Arity.OPTION),
             Map.entry("table", Arity.OPTION), Map.entry("param", Arity.REPEATABLE),
             Map.entry("count", Arity.FLAG), Map.entry("anonymous", Arity.FLAG),
-            Map.entry("confirm-personal-data", Arity.FLAG), Map.entry("no-ids", Arity.FLAG)))),
+            Map.entry("confirm-personal-data", Arity.FLAG), Map.entry("no-ids", Arity.FLAG),
+            Map.entry("format", Arity.OPTION), Map.entry("confirm-export", Arity.FLAG)))),
         // 'table' here is the one that was missing: the help said `repl --table entities` and the parser
         // refused it, which is the shape of fault this map exists to make impossible.
         Map.entry("repl", common(Map.ofEntries(
@@ -2963,6 +3013,17 @@ public final class KbsCli {
                                   the ones written down and an id appears only where one was asked for.
                                   In a repl, 'table entities' switches for the session, which is the only
                                   way to get it on a bare statement.
+              --format <kind>     'grid' (the default) is the table you read. 'csv' and 'tsv' print the
+                                  rows and NOTHING else - no heading, no count, no note - so that
+                                  `kbs query -c "..." --format csv > centres.csv` is a file a spreadsheet
+                                  reads. Values are quoted by RFC 4180 rules, so a name holding a comma,
+                                  a quote or a newline stays in its own column.
+              --confirm-export    required by --format csv/tsv when the session is on a host that is
+                                  neither staging nor local. A file of rows is personal data OUTSIDE the
+                                  database: the anonymiser never touches it, the erasure routines never
+                                  reach it, and an erasure request can never find it. The flag is typed
+                                  rather than prompted for, because a prompt would land in the file or
+                                  hang a script.
               --no-ids            in raw mode, drop the id columns DQL added. Needs the columns to have
                                   been named, which they are whenever the statement compiles here.
               --limit <n>         rows per page, default %d.
