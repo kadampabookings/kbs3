@@ -1,12 +1,15 @@
 package org.kadampabookings.kbs.cli.ui;
 
+import dev.webfx.stack.db.query.cli.Audience;
 import dev.webfx.stack.db.query.cli.CallerSession;
 import dev.webfx.stack.db.query.cli.ClientRuntime;
 import dev.webfx.stack.db.query.cli.DelimitedText;
 import dev.webfx.stack.db.query.cli.DqlEntityTable;
 import dev.webfx.stack.db.query.cli.DqlResult;
 import dev.webfx.stack.db.query.cli.DqlRunner;
+import dev.webfx.stack.db.query.cli.ResultPrinter;
 import dev.webfx.stack.db.query.cli.ServerEndpoint;
+import dev.webfx.stack.db.query.cli.ServerHistory;
 import dev.webfx.stack.db.query.cli.SessionCache;
 import dev.webfx.stack.db.query.cli.DomainModelDescription;
 import dev.webfx.stack.orm.domainmodel.DomainClass;
@@ -28,6 +31,7 @@ import javafx.scene.control.TableColumn;
 import javafx.scene.control.TableView;
 import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
+import javafx.scene.control.Tooltip;
 import javafx.scene.control.SplitPane;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
@@ -91,9 +95,70 @@ public final class KbsCliUiApplication extends Application {
      */
     private volatile String selectedSlot;
 
+    /** Whether the next statement is asked with NO session at all. Volatile for the query thread. */
+    private volatile boolean anonymousCaller;
+
     private final TextArea statementBox = new TextArea("select name,country.name from Organization order by name limit 20");
     private final TableView<String[]> table = new TableView<>();
-    private final ComboBox<SessionCache.Slot> slotPicker = new ComboBox<>();
+    private final ComboBox<Caller> slotPicker = new ComboBox<>();
+    private final Button signOut = new Button("Sign out");
+
+    /**
+     * Somebody this window can ask as: a cached slot, or the visitor with no session at all.
+     *
+     * <p>Anonymous is in the picker rather than in the sign-in dialog because it is not a sign-in — there
+     * is nothing to mint and nothing to cache. It is here because what a signed-out visitor can read is a
+     * question worth asking on purpose: the point is to see a refusal or an empty answer where personal
+     * data would be, and that is a check somebody should be able to run without leaving this window.
+     *
+     * <p>Signing in is an ENTRY here rather than a button beside it. The picker already answers "who is
+     * asking"; adding a caller is the same question, and the row had run out of width for a third control.
+     *
+     * @param entry null for anything that is not a cached slot
+     */
+    private record Caller(String name, SessionCache.Entry entry, boolean current, Kind kind) {
+        boolean anonymous() {
+            return kind == Kind.ANONYMOUS;
+        }
+    }
+
+    /** A slot, the visitor with no session, or the row that opens the sign-in dialog. */
+    private enum Kind { SLOT, ANONYMOUS, SIGN_IN }
+
+    private static final Caller ANONYMOUS = new Caller("anonymous", null, false, Kind.ANONYMOUS);
+    private static final Caller SIGN_IN = new Caller("sign in", null, false, Kind.SIGN_IN);
+
+    /** What was selected before, so choosing "Sign in…" can put it back rather than becoming a caller. */
+    private Caller previousCaller = ANONYMOUS;
+
+    /** Kept for the sign-in dialog, which needs an owner. */
+    private Stage stage;
+
+    /**
+     * The server this window talks to — the one control everything else reads.
+     *
+     * <h3>Why it is here and not in the sign-in dialog</h3>
+     *
+     * <p>It was asked for three times in three ways: typed into the dialog to sign in, inherited from
+     * whichever slot was last picked, and prompted for when the anonymous caller had nowhere to go. Three
+     * routes to one fact, and the third existed only because the first two could not answer it. A process
+     * talks to ONE server; that is a property of the window, so it belongs in the window's header where it
+     * can be seen, changed, and — once the bus is connected — visibly locked.
+     *
+     * <p>Editable, with what has worked before on the list: {@link ServerHistory} remembers a server when
+     * it answers, so the common two or three are a click and a new one is still typed once.
+     */
+    private final ComboBox<String> serverBox = new ComboBox<>();
+
+    /**
+     * Whether rows from an anonymous read may be shown, decided once per window.
+     *
+     * <p>The terminal makes this {@code --confirm-personal-data} and calls it a speed bump rather than a
+     * prohibition. The reasoning carries over exactly: with no session there is no caller to attribute the
+     * read to, and what a signed-out caller can reach is BY DEFINITION exposed — so those rows are the
+     * likeliest of any in this tool to hold somebody's details, and the count is usually the finding.
+     */
+    private boolean anonymousRowsAllowed;
     private final Label caller = new Label();
     private final Label status = new Label();
     private final Button run = new Button("Run");
@@ -104,6 +169,7 @@ public final class KbsCliUiApplication extends Application {
 
     @Override
     public void start(Stage stage) {
+        this.stage = stage;
         // One connection for the window's life, as the REPL does for a session: connecting is most of what
         // a command spends (0.14s to boot, 0.62s to boot-connect-and-refuse a probe). It also brings the
         // tested refusal with it — ClientRuntime holds a session to ONE server, which matters here because
@@ -132,16 +198,21 @@ public final class KbsCliUiApplication extends Application {
 
         slotPicker.setConverter(new StringConverter<>() {
             @Override
-            public String toString(SessionCache.Slot slot) {
-                if (slot == null)
+            public String toString(Caller caller) {
+                if (caller == null)
                     return "";
+                if (caller.kind() == Kind.SIGN_IN)
+                    return "Sign in…";
+                if (caller.anonymous())
+                    return "anonymous (no session)";
                 // The terminal's slot is marked rather than hidden: this window does not change it, and an
                 // operator who has both open should be able to see at a glance whether they agree.
-                return slot.name() + " · " + slot.entry().username() + (slot.current() ? "  (terminal's)" : "");
+                return caller.name() + " · " + caller.entry().username()
+                       + (caller.current() ? "  (terminal's)" : "");
             }
             @Override
-            public SessionCache.Slot fromString(String string) {
-                return null; // not editable; a slot is picked, never typed
+            public Caller fromString(String string) {
+                return null; // not editable; a caller is picked, never typed
             }
         });
         // Re-read as the list DROPS DOWN, not once at startup: the terminal beside this window signs in and
@@ -149,12 +220,45 @@ public final class KbsCliUiApplication extends Application {
         // than one that is slow to open.
         slotPicker.setOnShowing(event -> refreshSlots());
         slotPicker.setOnAction(event -> {
-            SessionCache.Slot chosen = slotPicker.getValue();
-            if (chosen != null)
-                selectedSlot = chosen.name();
+            Caller chosen = slotPicker.getValue();
+            if (chosen != null && chosen.kind() == Kind.SIGN_IN) {
+                // Not a caller: put the previous one back before opening, so the picker never sits on a
+                // row that nobody is asking as.
+                slotPicker.setValue(previousCaller);
+                openSignIn(stage);
+                return;
+            }
+            if (chosen != null) {
+                previousCaller = chosen;
+                anonymousCaller = chosen.anonymous();
+                selectedSlot = chosen.anonymous() ? null : chosen.name();
+                // A slot's session belongs to the server it was minted on, so picking one points the
+                // header there. Anonymous has no server of its own and keeps whatever is in the header.
+                if (!chosen.anonymous())
+                    serverBox.setValue(chosen.entry().server());
+            }
             showCaller();
         });
-        HBox callerRow = new HBox(8, new Label("as"), slotPicker, caller);
+        signOut.setOnAction(event -> signOutSelected());
+        serverBox.setEditable(true);
+        serverBox.setPrefWidth(300);
+        serverBox.getEditor().setPromptText("wss://host or http://localhost:8080");
+        serverBox.getItems().setAll(knownServers());
+        if (!serverBox.getItems().isEmpty())
+            serverBox.setValue(serverBox.getItems().get(0));
+        serverBox.valueProperty().addListener((o, was, is) -> showCaller());
+        serverBox.getEditor().textProperty().addListener((o, was, is) -> showCaller());
+
+        Label serverLabel = new Label("server");
+        Label asLabel = new Label("as");
+        // NOT SHRINKABLE. An HBox short of width shrinks its children towards their minimums, and the
+        // minimum of a Label or a Button is an ellipsis — so "server", "as" and "Sign out" had all become
+        // "...". Only the caller line, which is the longest and the most expendable, gives way now.
+        for (javafx.scene.control.Labeled fixed : new javafx.scene.control.Labeled[]{serverLabel, asLabel, signOut})
+            fixed.setMinWidth(javafx.scene.layout.Region.USE_PREF_SIZE);
+        caller.setMinWidth(0);
+        HBox.setHgrow(caller, Priority.ALWAYS);
+        HBox callerRow = new HBox(8, serverLabel, serverBox, asLabel, slotPicker, signOut, caller);
         callerRow.setAlignment(Pos.CENTER_LEFT);
 
         VBox top = new VBox(6, callerRow, statementBox, new HBox(8, run, copy, status));
@@ -301,13 +405,32 @@ public final class KbsCliUiApplication extends Application {
             found = List.of();
         }
         List<SessionCache.Slot> live = found;
-        slotPicker.getItems().setAll(live);
+        List<Caller> callers = new java.util.ArrayList<>(live.stream()
+            .map(slot -> new Caller(slot.name(), slot.entry(), slot.current(), Kind.SLOT)).toList());
+        // Always offered, even with nothing signed in anywhere: asking what a visitor can read is a
+        // question that needs no identity, only a host.
+        callers.add(ANONYMOUS);
+        callers.add(SIGN_IN);
+        // READ THE INTENT FIRST. Replacing the items fires the picker's own action handler, which writes
+        // these two fields — so reading them afterwards read what the repopulation had just reset them to,
+        // never what the caller of this method wanted. Signing in then left the window on 'anonymous'
+        // while the query ran as the person who had just signed in: the heading said one caller and the
+        // tool asked as another, which is the one failure this whole window is arranged to prevent.
         String wanted = selectedSlot;
-        SessionCache.Slot keep = live.stream().filter(slot -> slot.name().equals(wanted)).findFirst()
-            .orElseGet(() -> live.stream().filter(SessionCache.Slot::current).findFirst()
-                .orElse(live.isEmpty() ? null : live.get(0)));
+        boolean wantedAnonymous = anonymousCaller;
+        slotPicker.getItems().setAll(callers);
+        Caller keep = callers.stream()
+            .filter(c -> wantedAnonymous ? c.anonymous()
+                                         : c.kind() == Kind.SLOT && c.name().equals(wanted))
+            .findFirst()
+            .orElseGet(() -> callers.stream().filter(Caller::current).findFirst()
+                .orElse(ANONYMOUS));
+        previousCaller = keep;
         slotPicker.setValue(keep);
-        selectedSlot = keep == null ? null : keep.name();
+        anonymousCaller = keep.anonymous();
+        selectedSlot = keep.anonymous() ? null : keep.name();
+        if (!keep.anonymous())
+            serverBox.setValue(keep.entry().server());
         showCaller();
     }
 
@@ -320,7 +443,34 @@ public final class KbsCliUiApplication extends Application {
      * reads identically for both.
      */
     private void showCaller() {
+        // Here rather than where a caller is chosen, because two paths choose one — the picker and a
+        // refresh — and the probe caught the second forgetting: Sign out stayed enabled on the anonymous
+        // caller, where it does nothing. A button that looks live and is not is worse than one that is
+        // absent, because the next thing it teaches is that the others may be lying too.
+        signOut.setDisable(anonymousCaller || selectedSlot == null);
         try {
+            ServerEndpoint named = windowServer();
+            // Locked once the bus is up: a process talks to one server, so the control stops offering a
+            // choice it could not honour, rather than taking one and refusing later.
+            ServerEndpoint pinned = ClientRuntime.pinnedEndpoint();
+            // Disabled, but NOT dimmed: JavaFX renders a disabled control at 0.4 opacity, which left the
+            // one piece of text saying which server everything is talking to the palest thing on screen.
+            // An inline opacity wins over that rule, so it stays as readable as it was and the tooltip
+            // says why it can no longer be changed.
+            serverBox.setDisable(pinned != null);
+            serverBox.setStyle(pinned != null ? "-fx-opacity: 1;" : "");
+            serverBox.setTooltip(pinned == null ? null : new Tooltip(
+                "Connected to " + pinned.describe() + ". One process talks to one server, so this is"
+                + " settled for the life of this window — open another for another server."));
+            if (pinned != null && named != null && !pinned.equals(named))
+                serverBox.setValue(pinned.describe());
+            if (anonymousCaller) {
+                caller.setText(named == null
+                    ? "anonymous — name a server above and this reads as a signed-out visitor."
+                    : "anonymous — a signed-out visitor · " + named.describe());
+                run.setDisable(named == null);
+                return;
+            }
             SessionCache cache = new SessionCache(Path.of("conf"));
             String slot = selectedSlot;
             SessionCache.Entry entry = slot == null
@@ -343,6 +493,16 @@ public final class KbsCliUiApplication extends Application {
                 run.setDisable(true);
                 return;
             }
+            // The slot's session was minted on ITS server and is worthless anywhere else, so a header
+            // pointing elsewhere is refused here rather than at the first query — the header is the thing
+            // that was changed, and this is the moment to say so.
+            ServerEndpoint slotServer = ServerEndpoint.parse(entry.server());
+            if (named != null && slotServer != null && !named.equals(slotServer)) {
+                caller.setText(entry.username() + " · " + entry.server()
+                               + " — that session belongs to this server, not the one named above.");
+                run.setDisable(true);
+                return;
+            }
             caller.setText(entry.username() + " · "
                            + (entry.audience() == null ? "unknown arm" : entry.audience().optionValue())
                            + " · " + entry.server());
@@ -351,6 +511,159 @@ public final class KbsCliUiApplication extends Application {
             caller.setText("The session cache could not be read: " + e.getMessage());
             run.setDisable(true);
         }
+    }
+
+    /**
+     * The same statement asked by NOBODY — what a signed-out visitor may read.
+     *
+     * <h3>Forgetting is the whole thing, and it is not optional</h3>
+     *
+     * <p>A window that has already run as somebody holds that session in this process's client state, and
+     * a read issued without clearing it is answered AS THAT PERSON while the screen says "anonymous". That
+     * is not hypothetical: it is the leak found on 2026-11-28, where an anonymous probe answered as
+     * whoever had last signed in, and it went unnoticed because a plausible number from the wrong caller
+     * looks exactly like a plausible number from the right one. {@code forgetInheritedSession} is called
+     * on every anonymous run, after connecting and before asking, for that reason alone.
+     *
+     * <p>The host comes from the last caller that had one, because a visitor names no server of their own.
+     */
+    private Result executeAnonymously(String statement) throws Exception {
+        ServerEndpoint endpoint = windowServer();
+        if (endpoint == null)
+            throw new IllegalStateException("An anonymous read still needs a server to ask. Name one in the"
+                + " header: a signed-out visitor carries no session, so there is nothing else to read it"
+                + " from.");
+        try (ClientRuntime runtime = KbsCliUiVariablesResolver.connect(endpoint, TIMEOUT_MILLIS)) {
+            CallerSession.forgetInheritedSession();
+            DqlResult result = new DqlRunner(KbsDataSource.ID, TIMEOUT_MILLIS).run(statement, new Object[0]);
+            DqlEntityTable.Table entities = DqlEntityTable.from(KbsDataSource.ID, statement, result);
+            if (entities != null)
+                return new Result(entities.headers(), java.util.List.of(entities.cells()),
+                                  result.rowCount() + " rows, read with NO session");
+            ResultPrinter.Grid grid = ResultPrinter.asGrid(result, false);
+            return new Result(grid.headers(), grid.rows(), result.rowCount() + " rows, read with NO session");
+        }
+    }
+
+    /**
+     * Whether rows from an anonymous read may be shown — asked once, then remembered for this window.
+     *
+     * <h3>The count is usually the whole finding</h3>
+     *
+     * <p>The terminal makes this {@code --confirm-personal-data} and calls it a speed bump rather than a
+     * prohibition, and the reasoning carries over exactly. With no session there is no caller to attribute
+     * the read to, and what a signed-out caller can reach is BY DEFINITION exposed — so these rows are the
+     * likeliest in this tool to hold somebody's details. Knowing that forty rows came back answers the
+     * security question; putting forty names on a screen does not answer it any better.
+     *
+     * <p>Remembered for the window rather than asked each time, as the REPL's flag is remembered for the
+     * session: somebody deliberately checking what a visitor can read will run twenty statements, and a
+     * dialog on each would be answered without being read by the third.
+     */
+    private boolean allowAnonymousRows(int rowCount) {
+        if (anonymousRowsAllowed)
+            return true;
+        Alert alert = new Alert(Alert.AlertType.CONFIRMATION);
+        alert.setTitle("Rows readable with no session");
+        alert.setHeaderText(rowCount + " row" + (rowCount == 1 ? "" : "s") + " came back to a caller with"
+                            + " NO session. Show them?");
+        alert.setContentText("That count is the finding. These are the likeliest rows in this tool to hold"
+            + " somebody's details, because what a signed-out caller can reach is by definition exposed."
+            + " Showing them is not refused — but the count already answers the question. This choice is"
+            + " remembered until the window is closed.");
+        boolean yes = alert.showAndWait().filter(ButtonType.OK::equals).isPresent();
+        anonymousRowsAllowed = yes;
+        return yes;
+    }
+
+    /** What the header names, or null when it names nothing this tool can parse. */
+    private ServerEndpoint windowServer() {
+        String typed = serverBox.getEditor().getText();
+        if (typed == null || typed.isBlank())
+            typed = serverBox.getValue();
+        // A bare "staging.kadampabookings.org" is what somebody types; assumeScheme makes it wss:// — and
+        // ws:// only for a visibly local host, never for a remote one. See it for why parse() itself
+        // still refuses to guess.
+        return ServerEndpoint.parse(ServerEndpoint.assumeScheme(typed));
+    }
+
+    /** What has answered before, plus whatever the cached slots were minted on. */
+    private List<String> knownServers() {
+        java.util.LinkedHashSet<String> servers =
+            new java.util.LinkedHashSet<>(new ServerHistory(Path.of("conf")).load());
+        try {
+            for (SessionCache.Slot slot : new SessionCache(Path.of("conf")).slots(System.currentTimeMillis()))
+                servers.add(slot.entry().server());
+        } catch (Exception e) {
+            // The history alone is enough to offer; an unreadable cache is the caller picker's problem.
+        }
+        return List.copyOf(servers);
+    }
+
+    /**
+     * Opens the sign-in dialog, fixed to this window's server once it has one.
+     *
+     * <p>Fixed rather than refused afterwards: the bus is one per process, so a sign-in to another host
+     * cannot work, and finding that out after typing a password is the wrong moment to learn it.
+     */
+    private void openSignIn(Stage owner) {
+        ServerEndpoint endpoint = windowServer();
+        if (endpoint == null) {
+            status.setText("✖ Name a server in the header first — a sign-in has to happen somewhere.");
+            return;
+        }
+        new SignInDialog(owner, endpoint, slotName -> {
+            selectedSlot = slotName;
+            anonymousCaller = false;
+            refreshSlots();
+            status.setText("Signed in; '" + slotName + "' is now this window's caller.");
+        }).show();
+    }
+
+    /**
+     * Ends the selected slot's session and forgets its token.
+     *
+     * <p>One slot, never all of them: the terminal's {@code signout} takes every session by default
+     * because a token on a disk is the risk it is about, but a button beside a picker means the identity
+     * the picker is naming. Taking three others with it would be a surprise, and a surprising destructive
+     * default is how somebody ends a colleague's session.
+     */
+    private void signOutSelected() {
+        String slot = selectedSlot;
+        if (slot == null || anonymousCaller)
+            return;
+        signOut.setDisable(true);
+        status.setText("Signing out…");
+        new Thread(() -> {
+            try {
+                SessionCache cache = new SessionCache(Path.of("conf"));
+                SessionCache.Entry entry = cache.load(System.currentTimeMillis(), slot);
+                if (entry != null) {
+                    ServerEndpoint endpoint = ServerEndpoint.parse(entry.server());
+                                try (ClientRuntime runtime = KbsCliUiVariablesResolver.connect(endpoint, TIMEOUT_MILLIS)) {
+                        CallerSession.restore(entry, TIMEOUT_MILLIS).signOut(TIMEOUT_MILLIS);
+                    }
+                }
+                cache.clear(slot);
+                Platform.runLater(() -> {
+                    status.setText("Signed out of '" + slot + "'; its token is gone from the cache.");
+                    refreshSlots();
+                });
+            } catch (Exception e) {
+                // The cache entry is cleared even when the server could not be told: a token this window
+                // can no longer present is the safer half of the job, and leaving it cached because the
+                // network failed would be the wrong way round.
+                try {
+                    new SessionCache(Path.of("conf")).clear(slot);
+                } catch (Exception ignored) {
+                    // Nothing further to try; the message below says what happened.
+                }
+                Platform.runLater(() -> {
+                    status.setText("✖ " + e.getMessage() + " — the cached token was removed anyway.");
+                    refreshSlots();
+                });
+            }
+        }, "kbs-ui-signout").start();
     }
 
     /** Runs off the UI thread, because a bus call blocks and a frozen window tells the operator nothing. */
@@ -363,7 +676,17 @@ public final class KbsCliUiApplication extends Application {
         new Thread(() -> {
             try {
                 Result result = execute(statement);
+                boolean anonymous = anonymousCaller;
                 Platform.runLater(() -> {
+                    if (anonymous && !result.rows.isEmpty() && !allowAnonymousRows(result.rows.size())) {
+                        table.getColumns().clear();
+                        table.getItems().clear();
+                        copy.setDisable(true);
+                        status.setText(result.rows.size() + " rows were readable with NO session"
+                                       + " — which is the finding. Run it again to see them.");
+                        run.setDisable(false);
+                        return;
+                    }
                     show(result);
                     status.setText(result.note);
                     run.setDisable(false);
@@ -453,6 +776,8 @@ public final class KbsCliUiApplication extends Application {
      * state, a connection to that session's own server, and the entity table where the statement allows it.
      */
     private Result execute(String statement) throws Exception {
+        if (anonymousCaller)
+            return executeAnonymously(statement);
         SessionCache cache = new SessionCache(Path.of("conf"));
         String slot = selectedSlot;
         SessionCache.Entry entry = slot == null
@@ -465,10 +790,7 @@ public final class KbsCliUiApplication extends Application {
         ServerEndpoint endpoint = ServerEndpoint.parse(entry.server());
         if (endpoint == null)
             throw new IllegalStateException("The cached session records no usable server.");
-        // Before connecting, because the configuration substitutes BUS_SERVER_* when the bus is created and
-        // the bus is created inside connect(). Unset, it would resolve to localhost:80 and refuse itself.
-        KbsCliUiVariablesResolver.use(endpoint);
-        try (ClientRuntime runtime = ClientRuntime.connect(endpoint, org.kadampabookings.kbs.cli.config.KbsDataSource.ID, TIMEOUT_MILLIS)) {
+        try (ClientRuntime runtime = KbsCliUiVariablesResolver.connect(endpoint, TIMEOUT_MILLIS)) {
             CallerSession.restore(entry, TIMEOUT_MILLIS);
             DqlResult result = new DqlRunner(org.kadampabookings.kbs.cli.config.KbsDataSource.ID, TIMEOUT_MILLIS)
                 .run(statement, new Object[0]);

@@ -6,12 +6,15 @@ import dev.webfx.stack.db.query.cli.CliArgs;
 import dev.webfx.stack.db.query.cli.ClientRuntime;
 import dev.webfx.stack.db.query.cli.ConsolePrompt;
 import dev.webfx.stack.db.query.cli.DelimitedText;
+import dev.webfx.stack.db.query.cli.DeviceLoginApproval;
+import dev.webfx.stack.db.query.cli.DeviceLoginTicket;
 import dev.webfx.stack.db.query.cli.DomainModelDescription;
 import dev.webfx.stack.db.query.cli.DqlEntityTable;
 import dev.webfx.stack.db.query.cli.DqlResult;
 import dev.webfx.stack.db.query.cli.DqlRunner;
 import dev.webfx.stack.db.query.cli.ResultPrinter;
 import dev.webfx.stack.db.query.cli.RunLog;
+import dev.webfx.stack.db.query.cli.SignIn;
 import dev.webfx.stack.orm.domainmodel.DomainClass;
 import dev.webfx.stack.db.query.cli.ServerEndpoint;
 import dev.webfx.stack.db.query.cli.SessionCache;
@@ -188,26 +191,17 @@ public final class KbsCli {
             // "[LoginLinkUnrecognisedError] Magic link not found". So this command asks, then waits with the
             // connection open while somebody fetches the code.
             if (withCode) {
-                CallerSession.sendVerificationCode(username, endpoint, audience, timeout(parsed));
+                SignIn.sendVerificationCode(username, endpoint, audience, timeout(parsed));
                 System.out.println("A verification code was sent to " + username + ".");
                 System.out.println("This run must redeem it: the server ties a code to the run that asked for"
                                    + " it, so the code is useless to any other command. Waiting.");
             }
             secret = ConsolePrompt.readPassword(
                 (withCode ? "Verification code for " : "Password for ") + username + ": ");
-            CallerSession session = withCode
-                ? CallerSession.signInWithVerificationCode(username, secret, audience, timeout(parsed))
-                : CallerSession.signIn(username, secret, audience, timeout(parsed));
-            String audienceProblem = session.confirmAudience();
-            if (audienceProblem != null) {
-                // The session exists server-side but is the wrong arm. NOT cached: a cache of it would be
-                // presented by the next run, which would then test the arm this one refused.
-                session.signOut(timeout(parsed));
-                throw new IllegalStateException(audienceProblem);
-            }
-            cache.store(slotFor(parsed), new SessionCache.Entry(session.token(), username, audience,
-                                                                endpoint.describe(),
-                                               System.currentTimeMillis()));
+            // The arm is confirmed and a wrong one signed out without being cached, in SignIn.accept,
+            // which is the same ending the window uses. See it for why that must not be written twice.
+            cache.store(slotFor(parsed), SignIn.withPassword(username, secret, withCode, audience,
+                                                             endpoint, timeout(parsed)));
             System.out.println("Signed in as " + username + ", confirmed " + audience.optionValue()
                                + " (read back from the server's own token signature).");
             System.out.println("Cached as '" + slotFor(parsed) + "' for "
@@ -348,16 +342,11 @@ public final class KbsCli {
                     + " address, so this is a delivery failure rather than a refusal — a refused link fails"
                     + " the call above with its reason.");
 
-            String audienceProblem = session.confirmAudience();
-            if (audienceProblem != null) {
-                // The guest session's arm comes from the backoffice flag the CLIENT carried, and this
-                // executable carries neither. Not cached — see signIn for why a session whose arm is not
-                // the one asked for is ended rather than kept.
-                session.signOut(timeout(parsed));
-                throw new IllegalStateException(audienceProblem);
-            }
-            cache.store(slotFor(parsed), new SessionCache.Entry(
-                session.token(), GUEST_CALLER, audience, endpoint.describe(), System.currentTimeMillis()));
+            // The guest session's arm comes from the backoffice flag the CLIENT carried, and this
+            // executable carries neither. SignIn.accept ends a session whose arm is not the one asked for
+            // rather than caching it — see it for why that ending is written once.
+            cache.store(slotFor(parsed),
+                        SignIn.accept(session, GUEST_CALLER, audience, endpoint, timeout(parsed)));
             System.out.println();
             System.out.println("Signed in as a guest, confirmed " + audience.optionValue()
                                + " (read back from the server's own token signature)."
@@ -414,32 +403,16 @@ public final class KbsCli {
             // explanation. So it knew a candidate and withheld it, and the operator retyped a URL they
             // could have clicked. A wrong guess costs a 404; a code expires in five minutes, which is the
             // more expensive of the two, as it proved while this was being tested.
-            String approvalOrigin = approvalOrigin(parsed.value("approval-origin", null));
-            String explanation = null;
-            if (approvalOrigin == null) {
-                String own = endpoint.httpOrigin();
-                if (looksLikeBackOffice(own)) {
-                    approvalOrigin = own;
-                    explanation = "That link is derived from --server; --approval-origin overrides it.";
-                } else {
-                    // THE FRONT OFFICE ANSWERS THIS PATH, and that is why printing the run's own host was
-                    // worse than printing nothing: staging.kadampabookings.org/device-login renders a
-                    // "Coming Soon — this section is being migrated" page. Not a 404, which would have
-                    // read as "wrong host", but a page that reads as "this feature does not exist yet" —
-                    // about a feature that is working and waiting for a code at that very moment.
-                    String guess = backOfficeGuess(own);
-                    approvalOrigin = guess != null ? guess : own;
-                    explanation = "The approval page is a BACK-OFFICE route. " + own + APPROVAL_PATH
-                                  + " belongs to the front office and shows a placeholder page rather than"
-                                  + " the form, so do not be misled by it."
-                                  + (guess == null ? ""
-                                         : " The link above is this tool's GUESS at the back office for"
-                                           + " that host.")
-                                  + " Pass --approval-origin <url> if it is wrong.";
-                }
-            }
+            // Validated through THIS class's wrapper, not by passing the raw value on: the wrapper is what
+            // names --approval-origin in the refusal, and routing around it both lost that wording and left
+            // DeviceLoginApprovalUrlCheck testing a method the command no longer called.
+            DeviceLoginApproval.Link link =
+                DeviceLoginApproval.of(endpoint, approvalOrigin(parsed.value("approval-origin", null)));
+            String approvalOrigin = link.url();
+            String explanation = link.explanation() == null ? null
+                : link.explanation() + " Pass --approval-origin <url> if it is wrong.";
             System.out.println();
-            System.out.println("  Open   " + approvalOrigin + APPROVAL_PATH);
+            System.out.println("  Open   " + approvalOrigin);
             System.out.println("  Type   " + ticket.code());
             System.out.println();
             if (explanation != null)
@@ -459,16 +432,10 @@ public final class KbsCli {
                 return EXIT_NOTHING_EVALUATED;
             }
 
-            String audienceProblem = session.confirmAudience();
-            if (audienceProblem != null) {
-                // The arm comes from the APPROVING session, so this is the honest outcome when a factored
-                // account approves from the recovery-only session its mailbox buys: a front-office session,
-                // when the back office was asked for. Not cached — see signIn for why.
-                session.signOut(timeout(parsed));
-                throw new IllegalStateException(audienceProblem);
-            }
-            cache.store(slotFor(parsed), new SessionCache.Entry(
-                session.token(), label, audience, endpoint.describe(), System.currentTimeMillis()));
+            // The arm comes from the APPROVING session, so a wrong one here is the honest outcome when a
+            // factored account approves from the recovery-only session its mailbox buys. SignIn.accept
+            // ends it server-side rather than caching it.
+            cache.store(slotFor(parsed), SignIn.accept(session, label, audience, endpoint, timeout(parsed)));
             System.out.println();
             System.out.println("Approved, confirmed " + audience.optionValue()
                                + " (read back from the server's own token signature).");
@@ -480,8 +447,6 @@ public final class KbsCli {
     }
 
     /** Where the back office serves the approval page. Composed here, never taken from the server's reply. */
-    private static final String APPROVAL_PATH = "/device-login";
-
     /**
      * Whether an origin looks like a back office, which decides how loudly a derived link is hedged.
      *
@@ -502,65 +467,27 @@ public final class KbsCli {
      * rather than a subdomain, and a guess there would be wrong in a way that teaches nothing.
      */
     static String backOfficeGuess(String httpOrigin) {
-        try {
-            if (httpOrigin == null || looksLikeBackOffice(httpOrigin))
-                return null;
-            URI uri = URI.create(httpOrigin);
-            String host = uri.getHost();
-            if (host == null || !host.contains(".") || host.matches("[0-9.]+"))
-                return null;
-            return uri.getScheme() + "://backoffice." + host + (uri.getPort() < 0 ? "" : ":" + uri.getPort());
-        } catch (RuntimeException e) {
-            return null;
-        }
+        return DeviceLoginApproval.backOfficeGuess(httpOrigin);
     }
 
     static boolean looksLikeBackOffice(String origin) {
-        String host = origin == null ? "" : origin.toLowerCase();
-        return host.contains("backoffice") || host.contains("back-office") || host.contains("//bo.");
+        return DeviceLoginApproval.looksLikeBackOffice(origin);
     }
 
     /**
      * The operator's back-office origin, checked before it is printed as something to follow.
      *
-     * <p>Null in, null out: no link is the honest default, because this client cannot know where the back
-     * office is. What it CAN do is refuse to print nonsense as a link. The value is the operator's own, so
-     * this guards against a typo dressed up as a destination rather than against an attacker - the same
-     * reason the URL is never taken from the server's reply.
-     *
-     * <p>A path, query or fragment is refused rather than trimmed. {@code --approval-origin
-     * https://bo.example.org/device-login} would otherwise print {@code .../device-login/device-login}, and
-     * silently repairing it would teach the flag a shape it does not have.
-     *
-     * @param raw what the operator typed, or null if they did not use the flag
-     * @return the origin with no trailing slash, or null to name the page instead of linking it
-     * @throws IllegalArgumentException if it is not an http(s) origin
+     * <p>The checking moved to {@link DeviceLoginApproval} when the window needed the same link. What stays
+     * here is the WORDING: the shared class cannot know which option carried the value, and a refusal that
+     * does not name the flag you typed is a refusal you have to go and look up.
      */
     static String approvalOrigin(String raw) {
-        if (raw == null || raw.isBlank())
-            return null;
-        String text = raw.trim();
-        URI uri;
         try {
-            uri = new URI(text);
-        } catch (Exception e) {
-            throw new IllegalArgumentException("--approval-origin is not a URL: " + text);
+            return DeviceLoginApproval.origin(raw);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException(
+                String.valueOf(e.getMessage()).replace("The approval origin", "--approval-origin"));
         }
-        String scheme = uri.getScheme();
-        if (scheme == null || !(scheme.equalsIgnoreCase("http") || scheme.equalsIgnoreCase("https")))
-            throw new IllegalArgumentException(
-                "--approval-origin must start with http:// or https://, and this does not: " + text);
-        if (uri.getHost() == null || uri.getHost().isBlank())
-            throw new IllegalArgumentException("--approval-origin names no host: " + text);
-        if (uri.getQuery() != null || uri.getFragment() != null || uri.getUserInfo() != null)
-            throw new IllegalArgumentException(
-                "--approval-origin is an origin, not a link - drop the query, fragment or credentials: "
-                + text);
-        String path = uri.getPath();
-        if (path != null && !path.isEmpty() && !path.equals("/"))
-            throw new IllegalArgumentException(
-                "--approval-origin is an origin, not a page - " + APPROVAL_PATH + " is added to it: " + text);
-        return text.endsWith("/") ? text.substring(0, text.length() - 1) : text;
     }
 
     /**
@@ -1727,7 +1654,7 @@ public final class KbsCli {
     private static void printResult(DqlResult result, String statement, boolean entities, boolean hideIds,
                                     int offset, String format) {
         DqlEntityTable.Table table = entities
-            ? DqlEntityTable.of(DATA_SOURCE_ID, statement, result.queryResult()) : null;
+            ? DqlEntityTable.from(DATA_SOURCE_ID, statement, result) : null;
         if (!"grid".equals(format)) {
             // Exported from the same extraction the grid prints, entity table or raw, so a file can never
             // hold a column the screen did not. Nothing but the rows goes to stdout: no heading, no count,

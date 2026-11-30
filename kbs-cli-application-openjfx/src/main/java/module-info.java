@@ -11,6 +11,7 @@ module kbs.cli.application.openjfx {
     requires javafx.graphics;
     requires kbs.cli.application;
     requires modality.base.shared.domainmodel;
+    requires modality.crm.shared.authn;
     requires webfx.kit.javafxgraphics.openjfx;
     requires webfx.kit.platform.visibility.openjfx;
     requires webfx.platform.boot.java;
@@ -27,6 +28,7 @@ module kbs.cli.application.openjfx {
     exports org.kadampabookings.kbs.cli.ui;
 
     // Resources packages
+    opens dev.webfx.extras.i18n.exe;
     opens dev.webfx.platform.conf.exe;
     opens dev.webfx.platform.meta.exe;
 

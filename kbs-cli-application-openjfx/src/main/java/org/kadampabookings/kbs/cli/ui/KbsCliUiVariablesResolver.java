@@ -1,7 +1,12 @@
 package org.kadampabookings.kbs.cli.ui;
 
 import dev.webfx.platform.substitution.var.spi.impl.VariablesResolverBase;
+import dev.webfx.stack.db.query.cli.ClientRuntime;
 import dev.webfx.stack.db.query.cli.ServerEndpoint;
+import dev.webfx.stack.db.query.cli.ServerHistory;
+
+import java.nio.file.Path;
+import org.kadampabookings.kbs.cli.config.KbsDataSource;
 
 import java.util.Optional;
 
@@ -44,6 +49,31 @@ public final class KbsCliUiVariablesResolver extends VariablesResolverBase {
     /** Told by the window immediately before it connects. Null until then, which resolves to nothing. */
     static void use(ServerEndpoint chosen) {
         endpoint = chosen;
+    }
+
+    /**
+     * THE ONLY WAY THIS WINDOW CONNECTS. Sets the server this resolver answers with, then connects to it.
+     *
+     * <h3>Why a door rather than a convention</h3>
+     *
+     * <p>Telling the resolver and connecting are two calls that must always happen together, in that
+     * order, because the configuration substitutes {@code BUS_SERVER_*} when the bus is created inside the
+     * second one. A convention held for three call sites and broke on the fourth: the sign-in dialog
+     * connected without telling the resolver, the configuration fell back to {@code localhost:80}, and the
+     * first sign-in refused itself with a message about a substitution plugin — the same failure this
+     * resolver was written to fix, reintroduced a few hours later by new code that could not see the
+     * coupling.
+     *
+     * <p>So the two are one call, and {@code ClientRuntime.connect} is not called directly anywhere in
+     * this module. A fifth site cannot forget what it cannot reach past.
+     */
+    static ClientRuntime connect(ServerEndpoint chosen, long timeoutMillis) {
+        use(chosen);
+        ClientRuntime runtime = ClientRuntime.connect(chosen, KbsDataSource.ID, timeoutMillis);
+        // Remembered HERE, after it answered, because this is the one place that knows a server worked.
+        // A list that also kept every typo would need pruning by hand.
+        new ServerHistory(Path.of("conf")).remember(chosen.describe());
+        return runtime;
     }
 
     @Override
