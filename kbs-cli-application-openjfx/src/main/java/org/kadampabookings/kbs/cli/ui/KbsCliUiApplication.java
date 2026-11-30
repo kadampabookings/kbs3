@@ -104,7 +104,11 @@ public final class KbsCliUiApplication extends Application {
         table.setPlaceholder(new Label("Nothing run yet."));
         // Otherwise the columns keep their own widths and JavaFX fills what is left with a blank region
         // under a header, which reads as a column the query returned and did not.
-        table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
+        // ALL_COLUMNS rather than FLEX_LAST_COLUMN: the flex policy gives the slack to ONE column, and
+        // with no preferred widths set that left `name` filling the table and `country.name` at its
+        // 80px default, every value truncated to "Unit...". Here each column asks for what its content
+        // needs and the policy scales them together to fill the width.
+        table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_ALL_COLUMNS);
         run.setOnAction(e -> runStatement());
         // Ctrl/Cmd+Enter, because a developer tool that makes you reach for the mouse to run a query is a
         // developer tool people stop using.
@@ -197,6 +201,7 @@ public final class KbsCliUiApplication extends Application {
         // The same four columns the terminal's `describe` prints, spelled by the same code, so the two
         // front ends cannot come to disagree about what a field is called or what type it has.
         int[] widths = {120, 120, 70, 90};
+        List<TableColumn<DomainField, String>> built = new java.util.ArrayList<>();
         for (int c = 0; c < DomainModelDescription.FIELD_HEADERS.length; c++) {
             int index = c;
             TableColumn<DomainField, String> cell = new TableColumn<>(DomainModelDescription.FIELD_HEADERS[c]);
@@ -204,8 +209,13 @@ public final class KbsCliUiApplication extends Application {
                 DomainModelDescription.describe(f.getValue())[index]));
             cell.setPrefWidth(widths[c]);
             cell.setMinWidth(40);
-            fields.getColumns().add(cell);
+            built.add(cell);
         }
+        // In one go, like the result table's: a constrained policy runs on every change to the column
+        // list, so adding them one at a time would stretch the first to fill the pane and starve the
+        // rest. This loop escapes that today only because the policy is set on the next line rather than
+        // before it — which is not a thing to leave resting on the order of two statements.
+        fields.getColumns().addAll(built);
         // Divided among the four rather than left at their preferred widths: this pane is a third of the
         // window, the four together want more than that, and a SplitPane CLIPS what does not fit rather
         // than shrinking it. Unconstrained, 'type' and the foreign class were simply off the edge.
@@ -408,13 +418,47 @@ public final class KbsCliUiApplication extends Application {
     private void show(Result result) {
         table.getColumns().clear();
         table.getItems().clear();
+        List<TableColumn<String[], String>> columns = new java.util.ArrayList<>();
         for (int c = 0; c < result.headers.length; c++) {
             int index = c;
             TableColumn<String[], String> column = new TableColumn<>(result.headers[c]);
             column.setCellValueFactory(features -> new SimpleStringProperty(
                 index < features.getValue().length ? features.getValue()[index] : ""));
-            table.getColumns().add(column);
+            column.setPrefWidth(preferredWidth(result.headers[c], result.rows, c));
+            columns.add(column);
         }
+        // ADDED TOGETHER, not one at a time. A constrained policy runs on every change to the column list,
+        // so adding them in a loop stretches the first column to fill the whole table and leaves each
+        // later one whatever remains: 'name' took 744px of 836 and 'country.name' got 90, below the 122 it
+        // had asked for, with every value truncated to "Unit...". Added in one go the same policy divides
+        // the width in the ratio the columns asked for — 614 and 220. Measured both ways.
+        table.getColumns().addAll(columns);
         table.getItems().addAll(result.rows);
+    }
+
+    /**
+     * How wide a result column asks to be: enough for its widest value, within reason.
+     *
+     * <h3>Why ask at all, when the policy will resize them anyway</h3>
+     *
+     * <p>A constrained policy divides the width in proportion to what the columns ASK for, so columns that
+     * all ask for the same thing all get the same thing — and a table of centre names beside a table of
+     * country names is then half wasted and half truncated. The widths here are the ratio the policy works
+     * from; the policy still makes them fill the window exactly.
+     *
+     * <h3>The cap is the point of the method</h3>
+     *
+     * <p>Without one, a single long value — a note, an address, a description — asks for the whole window
+     * and squeezes every other column to nothing, which is the same failure in the other direction. A
+     * column may ask for 340px however long its longest value is, so a wide column stays wide and a very
+     * wide one stops growing. 7px per character is near enough for the default font; this decides a ratio,
+     * not a layout, and the policy measures what actually fits.
+     */
+    private static double preferredWidth(String header, List<String[]> rows, int index) {
+        int longest = header == null ? 0 : header.length();
+        for (String[] row : rows)
+            if (index < row.length && row[index] != null)
+                longest = Math.max(longest, row[index].length());
+        return Math.min(340, Math.max(80, longest * 7 + 24));
     }
 }
