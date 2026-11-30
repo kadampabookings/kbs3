@@ -12,6 +12,7 @@ import dev.webfx.stack.db.query.cli.Scratchpad;
 import dev.webfx.stack.db.query.cli.ServerEndpoint;
 import dev.webfx.stack.db.query.cli.ServerHistory;
 import dev.webfx.stack.db.query.cli.StatementBlocks;
+import dev.webfx.stack.db.query.cli.WindowLayout;
 import dev.webfx.stack.db.query.cli.SessionCache;
 import dev.webfx.stack.db.query.cli.DomainModelDescription;
 import dev.webfx.stack.orm.domainmodel.DomainClass;
@@ -138,6 +139,12 @@ public final class KbsCliUiApplication extends Application {
     /** Kept for the sign-in dialog, which needs an owner. */
     private Stage stage;
 
+    /** Folds the model browser away. Its arrow says which way it would move the edge. */
+    private final Button browserToggle = new Button("◀");
+
+    /** Where the divider was when the browser was last folded away, so it comes back the same width. */
+    private double browserWidth = WindowLayout.DEFAULT_WIDTH;
+
     /** Waits for typing to stop before writing the pad down. */
     private final PauseTransition saveSoon = new PauseTransition(Duration.seconds(2));
 
@@ -185,7 +192,10 @@ public final class KbsCliUiApplication extends Application {
         // that closing the window never loses what is in it.
         statementBox.textProperty().addListener((o, was, is) -> saveSoon.playFromStart());
         saveSoon.setOnFinished(e -> saveScratchpad());
-        stage.setOnHiding(e -> saveScratchpad());
+        // addEventHandler, NOT setOnHiding: that is a single-handler property, so the second thing to
+        // want this moment would silently replace the first. The layout wants it too, and the statements
+        // would have stopped being saved on the way out without a word.
+        stage.addEventHandler(javafx.stage.WindowEvent.WINDOW_HIDING, e -> saveScratchpad());
         // One connection for the window's life, as the REPL does for a session: connecting is most of what
         // a command spends (0.14s to boot, 0.62s to boot-connect-and-refuse a probe). It also brings the
         // tested refusal with it — ClientRuntime holds a session to ONE server, which matters here because
@@ -274,7 +284,9 @@ public final class KbsCliUiApplication extends Application {
             fixed.setMinWidth(javafx.scene.layout.Region.USE_PREF_SIZE);
         caller.setMinWidth(0);
         HBox.setHgrow(caller, Priority.ALWAYS);
-        HBox callerRow = new HBox(8, serverLabel, serverBox, asLabel, slotPicker, signOut, caller);
+        HBox callerRow = new HBox(8, browserToggle, serverLabel, serverBox, asLabel, slotPicker,
+                                  signOut, caller);
+        callerRow.setAlignment(Pos.CENTER_LEFT);
         callerRow.setAlignment(Pos.CENTER_LEFT);
 
         // The same treatment as the caller row, for the same reason: a long refusal in the status line
@@ -283,6 +295,9 @@ public final class KbsCliUiApplication extends Application {
             fixed.setMinWidth(javafx.scene.layout.Region.USE_PREF_SIZE);
         status.setMinWidth(0);
         HBox runRow = new HBox(8, run, copy, status);
+        // An HBox aligns TOP_LEFT by default, which left the result note floating above the buttons
+        // rather than reading as their answer.
+        runRow.setAlignment(Pos.CENTER_LEFT);
         HBox.setHgrow(status, Priority.ALWAYS);
         VBox top = new VBox(6, callerRow, statementBox, runRow);
         top.setPadding(new Insets(10));
@@ -295,8 +310,10 @@ public final class KbsCliUiApplication extends Application {
                 refreshSlots();
         });
 
-        SplitPane root = new SplitPane(buildModelBrowser(), queryPane);
+        javafx.scene.Node browser = buildModelBrowser();
+        SplitPane root = new SplitPane(browser, queryPane);
         root.setDividerPositions(0.3);
+        wireBrowserToggle(root, browser);
 
         stage.setTitle("KBS read-scope client");
         stage.setScene(new Scene(root, 1200, 700));
@@ -411,6 +428,57 @@ public final class KbsCliUiApplication extends Application {
         VBox.setVgrow(classes, Priority.ALWAYS);
         VBox.setVgrow(fields, Priority.ALWAYS);
         return box;
+    }
+
+    /**
+     * Folds the model browser away, and remembers how wide it was.
+     *
+     * <h3>Removed from the SplitPane, not shrunk to nothing</h3>
+     *
+     * <p>Dragging the divider to the edge leaves a pane that is still there: it keeps a minimum width, it
+     * takes a divider's worth of space, and it comes back under the mouse when somebody meant to select
+     * text. Taking it out of the items is the only way it is really gone, and putting it back at the
+     * remembered position is why the width survives the round trip — a browser that reopened at a third
+     * of the window every time would be a worse offer than one that did not close.
+     *
+     * <p>The divider is restored on the NEXT pulse rather than immediately, because a SplitPane has not
+     * laid out the item it was just handed and discards a position set against the old arrangement.
+     */
+    private void wireBrowserToggle(SplitPane root, javafx.scene.Node browser) {
+        browserToggle.setMinWidth(javafx.scene.layout.Region.USE_PREF_SIZE);
+        WindowLayout layout = new WindowLayout(Path.of("conf"));
+        browserWidth = layout.browserWidth();
+        showBrowser(root, browser, layout.browserShowing());
+        Platform.runLater(() -> {
+            if (root.getItems().contains(browser))
+                root.setDividerPositions(browserWidth);
+        });
+        browserToggle.setOnAction(event -> {
+            boolean showing = root.getItems().contains(browser);
+            if (showing)
+                browserWidth = root.getDividerPositions()[0];
+            showBrowser(root, browser, !showing);
+            layout.save(!showing, browserWidth);
+        });
+        // The width is only known while the browser is open, and the operator drags it long after the
+        // last toggle -- so the way out is the other moment worth writing it down.
+        stage.addEventHandler(javafx.stage.WindowEvent.WINDOW_HIDING, event -> {
+            boolean showing = root.getItems().contains(browser);
+            layout.save(showing, showing ? root.getDividerPositions()[0] : browserWidth);
+        });
+    }
+
+    /** Shows or folds the browser, keeping the arrow and the tooltip saying what the click would do. */
+    private void showBrowser(SplitPane root, javafx.scene.Node browser, boolean showing) {
+        if (showing && !root.getItems().contains(browser)) {
+            root.getItems().add(0, browser);
+            Platform.runLater(() -> root.setDividerPositions(browserWidth));
+        } else if (!showing) {
+            root.getItems().remove(browser);
+        }
+        browserToggle.setText(showing ? "◀" : "▶");
+        browserToggle.setTooltip(new Tooltip(showing ? "Hide the model browser"
+                                                     : "Show the model browser"));
     }
 
     /**
