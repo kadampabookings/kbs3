@@ -11,6 +11,7 @@ module kbs.cli.application.openjfx {
     requires javafx.graphics;
     requires kbs.cli.application;
     requires modality.base.shared.domainmodel;
+    requires webfx.extras.type;
     requires webfx.kit.javafxgraphics.openjfx;
     requires webfx.kit.platform.visibility.openjfx;
     requires webfx.platform.boot.java;
@@ -18,6 +19,8 @@ module kbs.cli.application.openjfx {
     requires webfx.stack.db.query.cli;
     requires webfx.stack.db.submit.buscall;
     requires webfx.stack.db.submit.remote;
+    requires webfx.stack.orm.datasourcemodel.service;
+    requires webfx.stack.orm.domainmodel;
     requires webfx.stack.orm.dql.query.interceptor;
     requires webfx.stack.orm.dql.submit.interceptor;
 

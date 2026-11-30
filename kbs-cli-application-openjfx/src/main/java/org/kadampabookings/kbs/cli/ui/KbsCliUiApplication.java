@@ -7,6 +7,16 @@ import dev.webfx.stack.db.query.cli.DqlResult;
 import dev.webfx.stack.db.query.cli.DqlRunner;
 import dev.webfx.stack.db.query.cli.ServerEndpoint;
 import dev.webfx.stack.db.query.cli.SessionCache;
+import dev.webfx.extras.type.DerivedType;
+import dev.webfx.extras.type.PrimType;
+import dev.webfx.extras.type.Type;
+import dev.webfx.extras.type.Types;
+import dev.webfx.stack.orm.datasourcemodel.service.DataSourceModelService;
+import dev.webfx.stack.orm.domainmodel.DataSourceModel;
+import dev.webfx.stack.orm.domainmodel.DomainClass;
+import dev.webfx.stack.orm.domainmodel.DomainField;
+import dev.webfx.stack.orm.domainmodel.DomainModel;
+import org.kadampabookings.kbs.cli.config.KbsDataSource;
 import javafx.application.Application;
 import javafx.application.Platform;
 import javafx.beans.property.SimpleStringProperty;
@@ -14,15 +24,21 @@ import javafx.geometry.Insets;
 import javafx.scene.Scene;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
+import javafx.scene.control.ListView;
 import javafx.scene.control.TableColumn;
 import javafx.scene.control.TableView;
 import javafx.scene.control.TextArea;
+import javafx.scene.control.TextField;
+import javafx.scene.control.SplitPane;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
 import javafx.stage.Stage;
 
 import java.nio.file.Path;
+import java.util.Comparator;
+import java.util.List;
 
 /**
  * The same tool with a window: a statement, a result, and — above both — who is asking.
@@ -81,13 +97,155 @@ public final class KbsCliUiApplication extends Application {
 
         VBox top = new VBox(6, caller, statementBox, new HBox(8, run, status));
         top.setPadding(new Insets(10));
-        BorderPane root = new BorderPane(table);
-        root.setTop(top);
+        BorderPane queryPane = new BorderPane(table);
+        queryPane.setTop(top);
         showCaller();
 
+        SplitPane root = new SplitPane(buildModelBrowser(), queryPane);
+        root.setDividerPositions(0.3);
+
         stage.setTitle("KBS read-scope client");
-        stage.setScene(new Scene(root, 900, 600));
+        stage.setScene(new Scene(root, 1200, 700));
         stage.show();
+    }
+
+
+    // ------------------------------------------------------------------ the model browser
+
+    private final ListView<DomainClass> classes = new ListView<>();
+    private final TableView<DomainField> fields = new TableView<>();
+
+    /**
+     * The classes and fields this server understands, read from the domain model already in this process.
+     *
+     * <h3>It costs nothing, and that is the point</h3>
+     *
+     * <p>The snapshot is a resource in this build and is loaded for compiling statements anyway, so the
+     * browser needs no connection, no session and no server. Pointed at nothing at all it still answers
+     * "what is this field called" — which is most of what anybody opens a schema tree for.
+     *
+     * <h3>What it is NOT, said on the screen rather than in a comment</h3>
+     *
+     * <p><b>This is the model, not the database.</b> Tables with no entity — {@code series},
+     * {@code mate_invite_token}, {@code webauthn_credential}, {@code bo_device} — do not appear here at
+     * all, and a column missing from the snapshot does not resolve in DQL whatever the database holds.
+     * A browser that quietly omitted those would be worse than none, because the omission looks exactly
+     * like absence. The authority for the tables themselves is
+     * {@code scripts/kbs-database-structure.sql}, and the label under the list says so.
+     *
+     * <p>One limit worth knowing and not worth fixing here: <b>deprecated fields are listed like any
+     * other.</b> The loader reads a {@code deprecated} flag per field, but {@code DomainField} has no
+     * constructor parameter for it, so the flag dies in the builder and nothing downstream can see it
+     * — 16 fields in this model. Marking them means changing {@code webfx-stack-fork}, which feature
+     * work does not do; it is a note for whoever next has reason to open that module.
+     */
+    private javafx.scene.Node buildModelBrowser() {
+        TextField filter = new TextField();
+        filter.setPromptText("filter classes…");
+        classes.setPlaceholder(new Label("The domain model is not loaded."));
+
+        TableColumn<DomainField, String> name = new TableColumn<>("field");
+        name.setCellValueFactory(f -> new SimpleStringProperty(f.getValue().getName()));
+        TableColumn<DomainField, String> column = new TableColumn<>("column");
+        column.setCellValueFactory(f -> new SimpleStringProperty(
+            f.getValue().getSqlColumnName() == null ? "" : f.getValue().getSqlColumnName()));
+        TableColumn<DomainField, String> type = new TableColumn<>("type");
+        type.setCellValueFactory(f -> new SimpleStringProperty(typeName(f.getValue())));
+        TableColumn<DomainField, String> foreign = new TableColumn<>("→");
+        foreign.setCellValueFactory(f -> new SimpleStringProperty(
+            f.getValue().getForeignClass() == null ? "" : f.getValue().getForeignClass().getName()));
+        name.setPrefWidth(150);
+        column.setPrefWidth(150);
+        type.setPrefWidth(95);
+        foreign.setPrefWidth(110);
+        fields.getColumns().addAll(name, column, type, foreign);
+        fields.setPlaceholder(new Label("Pick a class."));
+
+        classes.getSelectionModel().selectedItemProperty().addListener((o, was, is) -> {
+            fields.getItems().clear();
+            if (is != null)
+                fields.getItems().addAll(is.getFields());
+        });
+        // Double-click writes a statement rather than running one: the operator reads it before it goes to
+        // a server, which is the habit this tool wants — especially the one pointed at production.
+        classes.setOnMouseClicked(event -> {
+            DomainClass selected = classes.getSelectionModel().getSelectedItem();
+            if (event.getClickCount() == 2 && selected != null)
+                statementBox.setText("select id from " + selected.getName() + " limit 20");
+        });
+        fields.setOnMouseClicked(event -> {
+            DomainField selected = fields.getSelectionModel().getSelectedItem();
+            if (event.getClickCount() == 2 && selected != null)
+                statementBox.insertText(statementBox.getCaretPosition(), selected.getName());
+        });
+
+        List<DomainClass> all = loadClasses();
+        filter.textProperty().addListener((o, was, is) -> {
+            String wanted = is == null ? "" : is.trim().toLowerCase();
+            classes.getItems().setAll(all.stream()
+                .filter(c -> wanted.isEmpty() || c.getName().toLowerCase().contains(wanted))
+                .toList());
+        });
+        classes.getItems().setAll(all);
+
+        Label caveat = new Label("The MODEL, not the database: a table with no entity is absent here, and a"
+                                 + " column missing from the snapshot does not resolve in DQL. For the"
+                                 + " tables themselves see scripts/kbs-database-structure.sql.");
+        caveat.setWrapText(true);
+        caveat.setStyle("-fx-text-fill: #555");
+
+        VBox box = new VBox(6, new Label(all.size() + " classes"), filter, classes, fields, caveat);
+        box.setPadding(new Insets(10));
+        VBox.setVgrow(classes, Priority.ALWAYS);
+        VBox.setVgrow(fields, Priority.ALWAYS);
+        return box;
+    }
+
+    /**
+     * The field's type — {@code STRING}, {@code LOCAL_DATE}, {@code Price} — or blank, never an
+     * exception and never a lambda's address.
+     *
+     * <h3>Blank is a real answer here, and it is earned</h3>
+     *
+     * <p>{@code Symbol.getType()} forwards to the field's expression when the model gives no type of its
+     * own, and that forward PARSES the expression on first touch. Some of those expressions no longer
+     * parse: the legacy {@code listing_*} fields reference {@code d} (a document alias that exists only
+     * where they are used), so the parser logs and throws {@code IllegalArgumentException}. Measured on
+     * the live model rather than reasoned about: <b>67 fields of 2,051</b> come back blank this way, and
+     * the rest resolve. Without the catch, those 67 would throw while JavaFX was painting a row.
+     *
+     * <p>One field's type is an anonymous {@link Types} lambda that is neither derived nor primitive;
+     * {@code String.valueOf} on it prints {@code Types$$Lambda/0x...@33c7353a}. A blank cell beats an
+     * address, so an unrecognised shape is blank too.
+     *
+     * <p>A {@link DerivedType} is named rather than reduced to its primitive, because {@code Price} (33
+     * fields) and {@code Html} tell you something that {@code STRING} would not.
+     */
+    private static String typeName(DomainField field) {
+        try {
+            Type type = field.getType();
+            if (type instanceof DerivedType derived)
+                return derived.getName();
+            PrimType prim = type == null ? null : Types.getPrimType(type);
+            return prim == null ? "" : prim.name();
+        } catch (RuntimeException e) {
+            return "";
+        }
+    }
+
+    /** The model's classes by name, or an empty list when it cannot be loaded — never an exception. */
+    private List<DomainClass> loadClasses() {
+        try {
+            DataSourceModel model = DataSourceModelService.getDataSourceModel(KbsDataSource.ID);
+            DomainModel domainModel = model == null ? null : model.getDomainModel();
+            if (domainModel == null)
+                return List.of();
+            return domainModel.getAllClasses().stream()
+                .sorted(Comparator.comparing(DomainClass::getName))
+                .toList();
+        } catch (RuntimeException e) {
+            return List.of();
+        }
     }
 
     /**
