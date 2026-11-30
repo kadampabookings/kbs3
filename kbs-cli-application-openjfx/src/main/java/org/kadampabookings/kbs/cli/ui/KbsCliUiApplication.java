@@ -22,7 +22,9 @@ import javafx.application.Platform;
 import javafx.beans.property.SimpleStringProperty;
 import javafx.geometry.Insets;
 import javafx.scene.Scene;
+import javafx.geometry.Pos;
 import javafx.scene.control.Button;
+import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListView;
 import javafx.scene.control.TableColumn;
@@ -35,6 +37,7 @@ import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
 import javafx.stage.Stage;
+import javafx.util.StringConverter;
 
 import java.nio.file.Path;
 import java.util.Comparator;
@@ -64,11 +67,11 @@ import java.util.List;
  *
  * <h3>What v1 does, and what it does not</h3>
  *
- * <p>Runs a statement as the current slot and shows the table a UI client would draw — the select clause's
+ * <p>Runs a statement as the chosen slot and shows the table a UI client would draw — the select clause's
  * own columns, through {@link DqlEntityTable}, with the raw result set as the fallback for anything that
- * is not entity-shaped. No schema browser yet (the domain model is already in this process, so that costs
- * no connection when it comes), no export (which needs deciding rather than adding), and no writes, ever:
- * sessions here are read-only by construction and schema changes have a path already.
+ * is not entity-shaped. Beside it, the domain model this process already holds. No export yet (which needs
+ * deciding rather than adding), and no writes, ever: sessions here are read-only by construction and schema
+ * changes have a path already.
  *
  * @author Claude Code
  */
@@ -76,8 +79,22 @@ public final class KbsCliUiApplication extends Application {
 
     private static final long TIMEOUT_MILLIS = 30_000;
 
+    /**
+     * Which identity THIS WINDOW asks as. Volatile because {@link #execute} reads it on a query thread.
+     *
+     * <p>Window-local on purpose: choosing here does NOT call {@code makeCurrent}, so the terminal sharing
+     * this cache goes on using whatever slot it was using. Two identities at once is the point — a question
+     * answered as an administrator and as a guest, side by side, is how you find out that a rule binds.
+     * Writing the shared current slot from here would mean a window quietly changing what the next terminal
+     * command does, which is the kind of action-at-a-distance this tool exists to remove, not add.
+     *
+     * <p>Null means "whatever the terminal's current slot is", which is also where the window starts.
+     */
+    private volatile String selectedSlot;
+
     private final TextArea statementBox = new TextArea("select name,country.name from Organization order by name limit 20");
     private final TableView<String[]> table = new TableView<>();
+    private final ComboBox<SessionCache.Slot> slotPicker = new ComboBox<>();
     private final Label caller = new Label();
     private final Label status = new Label();
     private final Button run = new Button("Run");
@@ -95,11 +112,43 @@ public final class KbsCliUiApplication extends Application {
                 runStatement();
         });
 
-        VBox top = new VBox(6, caller, statementBox, new HBox(8, run, status));
+        slotPicker.setConverter(new StringConverter<>() {
+            @Override
+            public String toString(SessionCache.Slot slot) {
+                if (slot == null)
+                    return "";
+                // The terminal's slot is marked rather than hidden: this window does not change it, and an
+                // operator who has both open should be able to see at a glance whether they agree.
+                return slot.name() + " · " + slot.entry().username() + (slot.current() ? "  (terminal's)" : "");
+            }
+            @Override
+            public SessionCache.Slot fromString(String string) {
+                return null; // not editable; a slot is picked, never typed
+            }
+        });
+        // Re-read as the list DROPS DOWN, not once at startup: the terminal beside this window signs in and
+        // out while it is open, and a picker that offers a session which expired twenty minutes ago is worse
+        // than one that is slow to open.
+        slotPicker.setOnShowing(event -> refreshSlots());
+        slotPicker.setOnAction(event -> {
+            SessionCache.Slot chosen = slotPicker.getValue();
+            if (chosen != null)
+                selectedSlot = chosen.name();
+            showCaller();
+        });
+        HBox callerRow = new HBox(8, new Label("as"), slotPicker, caller);
+        callerRow.setAlignment(Pos.CENTER_LEFT);
+
+        VBox top = new VBox(6, callerRow, statementBox, new HBox(8, run, status));
         top.setPadding(new Insets(10));
         BorderPane queryPane = new BorderPane(table);
         queryPane.setTop(top);
-        showCaller();
+        refreshSlots();
+        // Coming back from the terminal is exactly when the answer on screen has gone stale.
+        stage.focusedProperty().addListener((o, was, focused) -> {
+            if (focused)
+                refreshSlots();
+        });
 
         SplitPane root = new SplitPane(buildModelBrowser(), queryPane);
         root.setDividerPositions(0.3);
@@ -249,6 +298,31 @@ public final class KbsCliUiApplication extends Application {
     }
 
     /**
+     * The live slots, the chosen one kept if it is still among them.
+     *
+     * <p>Falls back to the terminal's current slot, then to the first live one, then to nothing at all. A
+     * slot that has expired since the last look simply is not offered: {@link SessionCache#slots} returns
+     * only live ones, and prunes the rest on the way past.
+     */
+    private void refreshSlots() {
+        List<SessionCache.Slot> found;
+        try {
+            found = new SessionCache(Path.of("conf")).slots(System.currentTimeMillis());
+        } catch (Exception e) {
+            found = List.of();
+        }
+        List<SessionCache.Slot> live = found;
+        slotPicker.getItems().setAll(live);
+        String wanted = selectedSlot;
+        SessionCache.Slot keep = live.stream().filter(slot -> slot.name().equals(wanted)).findFirst()
+            .orElseGet(() -> live.stream().filter(SessionCache.Slot::current).findFirst()
+                .orElse(live.isEmpty() ? null : live.get(0)));
+        slotPicker.setValue(keep);
+        selectedSlot = keep == null ? null : keep.name();
+        showCaller();
+    }
+
+    /**
      * Who the next statement will be asked as — read from the cache the terminal shares, on every refresh.
      *
      * <p>Named here for the same reason the prompt names it: an answer that looks right is indistinguishable
@@ -259,13 +333,16 @@ public final class KbsCliUiApplication extends Application {
     private void showCaller() {
         try {
             SessionCache cache = new SessionCache(Path.of("conf"));
-            SessionCache.Entry entry = cache.load(System.currentTimeMillis());
+            String slot = selectedSlot;
+            SessionCache.Entry entry = slot == null
+                ? cache.load(System.currentTimeMillis())
+                : cache.load(System.currentTimeMillis(), slot);
             if (entry == null) {
                 caller.setText("No session — sign in with: scripts/kbs signin");
                 run.setDisable(true);
                 return;
             }
-            caller.setText(cache.currentSlot() + " · " + entry.username() + " · "
+            caller.setText(entry.username() + " · "
                            + (entry.audience() == null ? "unknown arm" : entry.audience().optionValue())
                            + " · " + entry.server());
             run.setDisable(false);
@@ -310,9 +387,14 @@ public final class KbsCliUiApplication extends Application {
      */
     private Result execute(String statement) throws Exception {
         SessionCache cache = new SessionCache(Path.of("conf"));
-        SessionCache.Entry entry = cache.load(System.currentTimeMillis());
+        String slot = selectedSlot;
+        SessionCache.Entry entry = slot == null
+            ? cache.load(System.currentTimeMillis())
+            : cache.load(System.currentTimeMillis(), slot);
         if (entry == null)
-            throw new IllegalStateException("No usable cached session. Sign in with scripts/kbs signin.");
+            throw new IllegalStateException(slot == null
+                ? "No usable cached session. Sign in with scripts/kbs signin."
+                : "Slot '" + slot + "' holds no live session any more — pick another, or sign in again.");
         ServerEndpoint endpoint = ServerEndpoint.parse(entry.server());
         if (endpoint == null)
             throw new IllegalStateException("The cached session records no usable server.");
