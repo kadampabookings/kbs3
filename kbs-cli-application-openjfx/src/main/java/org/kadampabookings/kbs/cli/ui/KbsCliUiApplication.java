@@ -8,6 +8,7 @@ import dev.webfx.stack.db.query.cli.DqlEntityTable;
 import dev.webfx.stack.db.query.cli.DqlResult;
 import dev.webfx.stack.db.query.cli.DqlRunner;
 import dev.webfx.stack.db.query.cli.ResultPrinter;
+import dev.webfx.stack.db.query.cli.Scratchpad;
 import dev.webfx.stack.db.query.cli.ServerEndpoint;
 import dev.webfx.stack.db.query.cli.ServerHistory;
 import dev.webfx.stack.db.query.cli.StatementBlocks;
@@ -16,6 +17,7 @@ import dev.webfx.stack.db.query.cli.DomainModelDescription;
 import dev.webfx.stack.orm.domainmodel.DomainClass;
 import dev.webfx.stack.orm.domainmodel.DomainField;
 import org.kadampabookings.kbs.cli.config.KbsDataSource;
+import javafx.animation.PauseTransition;
 import javafx.application.Application;
 import javafx.application.Platform;
 import javafx.beans.property.SimpleStringProperty;
@@ -42,6 +44,7 @@ import javafx.scene.control.SelectionMode;
 import javafx.scene.input.Clipboard;
 import javafx.scene.input.ClipboardContent;
 import javafx.stage.Stage;
+import javafx.util.Duration;
 import javafx.util.StringConverter;
 
 import java.nio.file.Path;
@@ -135,6 +138,9 @@ public final class KbsCliUiApplication extends Application {
     /** Kept for the sign-in dialog, which needs an owner. */
     private Stage stage;
 
+    /** Waits for typing to stop before writing the pad down. */
+    private final PauseTransition saveSoon = new PauseTransition(Duration.seconds(2));
+
     /**
      * The server this window talks to — the one control everything else reads.
      *
@@ -171,6 +177,15 @@ public final class KbsCliUiApplication extends Application {
     @Override
     public void start(Stage stage) {
         this.stage = stage;
+        // What was left here last time. The default statement is only for a pad that has never been used.
+        String kept = new Scratchpad(Path.of("conf")).load();
+        if (kept != null)
+            statementBox.setText(kept);
+        // Saved a moment after typing stops rather than on every keystroke, and again on the way out so
+        // that closing the window never loses what is in it.
+        statementBox.textProperty().addListener((o, was, is) -> saveSoon.playFromStart());
+        saveSoon.setOnFinished(e -> saveScratchpad());
+        stage.setOnHiding(e -> saveScratchpad());
         // One connection for the window's life, as the REPL does for a session: connecting is most of what
         // a command spends (0.14s to boot, 0.62s to boot-connect-and-refuse a probe). It also brings the
         // tested refusal with it — ClientRuntime holds a session to ONE server, which matters here because
@@ -712,6 +727,21 @@ public final class KbsCliUiApplication extends Application {
     }
 
     private record Result(String[] headers, java.util.List<String[]> rows, String note) {
+    }
+
+    /**
+     * Writes the editor down, or says why it could not.
+     *
+     * <p>Reported rather than thrown: this runs from a timer and from the window closing, where there is
+     * nobody to catch anything, and a pad that failed to save silently is one somebody finds out about by
+     * losing an afternoon's statements.
+     */
+    private void saveScratchpad() {
+        try {
+            new Scratchpad(Path.of("conf")).save(statementBox.getText());
+        } catch (Exception e) {
+            status.setText("✖ The statements could not be saved: " + e.getMessage());
+        }
     }
 
     /** One statement to run, and how to say which one it was. */

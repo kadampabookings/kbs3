@@ -14,6 +14,7 @@ import dev.webfx.stack.db.query.cli.DqlResult;
 import dev.webfx.stack.db.query.cli.DqlRunner;
 import dev.webfx.stack.db.query.cli.ResultPrinter;
 import dev.webfx.stack.db.query.cli.RunLog;
+import dev.webfx.stack.db.query.cli.Scratchpad;
 import dev.webfx.stack.db.query.cli.SignIn;
 import dev.webfx.stack.orm.domainmodel.DomainClass;
 import dev.webfx.stack.db.query.cli.ServerEndpoint;
@@ -1361,16 +1362,20 @@ public final class KbsCli {
         int forgotten = 0;
         if (Files.isDirectory(confDirectory))
             try (var entries = Files.list(confDirectory)) {
-                for (Path file : entries.filter(f -> f.getFileName().toString().startsWith(HISTORY_FILE_NAME))
+                // The window's saved statements go too. They are the same thing by another route -- a
+                // statement written down as typed, which can hold an address, a name or a cart uuid --
+                // and somebody asking to forget what they typed should not have to know that one front
+                // end calls it a history and the other a pad.
+                for (Path file : entries.filter(f -> f.getFileName().toString().startsWith(HISTORY_FILE_NAME)
+                                                     || f.getFileName().toString().startsWith(Scratchpad.FILE_NAME))
                                         .toList())
                     if (Files.deleteIfExists(file)) {
                         System.out.println("  forgotten  " + file);
                         forgotten++;
                     }
             }
-        System.out.println(forgotten == 0 ? "There was no history to forget (" + confDirectory + ")."
-                                          : forgotten + " history file" + (forgotten == 1 ? "" : "s")
-                                            + " gone.");
+        System.out.println(forgotten == 0 ? "There was nothing typed to forget (" + confDirectory + ")."
+                                          : forgotten + " file" + (forgotten == 1 ? "" : "s") + " gone.");
         return EXIT_OK;
     }
 
@@ -2832,7 +2837,9 @@ public final class KbsCli {
                                        audience the server actually granted, and caches the session for 30
                                        minutes (mode 600, in conf/)
               status                   every identity cached, the current one marked - never a token
-              forget-history           deletes the typed history. The repl keeps the last 100 lines in
+              forget-history           deletes everything this tool wrote down that you typed: the repl's
+                                       history AND the window's saved statements. The repl keeps the last
+                                       100 lines in
                                        conf/kbs-cli-history (mode 600, and named in the repository's deny
                                        rules), so the up arrow reaches earlier sessions. A line carrying a
                                        cart uuid or a query parameter is recallable while the repl is open
