@@ -102,6 +102,9 @@ public final class KbsCliUiApplication extends Application {
         caller.setStyle("-fx-font-weight: bold");
         statementBox.setPrefRowCount(4);
         table.setPlaceholder(new Label("Nothing run yet."));
+        // Otherwise the columns keep their own widths and JavaFX fills what is left with a blank region
+        // under a header, which reads as a column the query returned and did not.
+        table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
         run.setOnAction(e -> runStatement());
         // Ctrl/Cmd+Enter, because a developer tool that makes you reach for the mouse to run a query is a
         // developer tool people stop using.
@@ -193,15 +196,21 @@ public final class KbsCliUiApplication extends Application {
 
         // The same four columns the terminal's `describe` prints, spelled by the same code, so the two
         // front ends cannot come to disagree about what a field is called or what type it has.
-        int[] widths = {150, 150, 95, 110};
+        int[] widths = {120, 120, 70, 90};
         for (int c = 0; c < DomainModelDescription.FIELD_HEADERS.length; c++) {
             int index = c;
             TableColumn<DomainField, String> cell = new TableColumn<>(DomainModelDescription.FIELD_HEADERS[c]);
             cell.setCellValueFactory(f -> new SimpleStringProperty(
                 DomainModelDescription.describe(f.getValue())[index]));
             cell.setPrefWidth(widths[c]);
+            cell.setMinWidth(40);
             fields.getColumns().add(cell);
         }
+        // Divided among the four rather than left at their preferred widths: this pane is a third of the
+        // window, the four together want more than that, and a SplitPane CLIPS what does not fit rather
+        // than shrinking it. Unconstrained, 'type' and the foreign class were simply off the edge.
+        fields.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
+        fields.setMinWidth(0);
         fields.setPlaceholder(new Label("Pick a class."));
 
         classes.getSelectionModel().selectedItemProperty().addListener((o, was, is) -> {
@@ -239,6 +248,16 @@ public final class KbsCliUiApplication extends Application {
 
         VBox box = new VBox(6, new Label(all.size() + " classes"), filter, classes, fields, caveat);
         box.setPadding(new Insets(10));
+        // Without this the box is as wide as its widest child wants to be, the divider clips it, and the
+        // caveat — which does wrap — wraps at a width nobody can see and shows one truncated line.
+        box.setMinWidth(0);
+        classes.setMinWidth(0);
+        caveat.setMaxWidth(Double.MAX_VALUE);
+        // And it must KEEP the height its wrapping needs. A VBox short of vertical space shrinks its
+        // children towards their minimums, and a Label's minimum is one line — so the list and the field
+        // table, which both want 400px and between them want more than this pane has, were squeezing the
+        // caveat down to a single truncated line however correctly it wrapped.
+        caveat.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
         VBox.setVgrow(classes, Priority.ALWAYS);
         VBox.setVgrow(fields, Priority.ALWAYS);
         return box;
