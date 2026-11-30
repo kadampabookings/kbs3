@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project executable="true">
+
+    <description>The OpenJFX executable module of the KBS command-line client: the same tool with a window.</description>
+
+    <!-- DELIBERATELY EMPTY BEYOND THIS, which is the shape every WebFX UI executable has: the application
+         and its javafx.application.Application provider live in the shared module next door, and this is
+         only the target wrapper. webfx-demo-colorfulcircles is the smallest example of that shape, and
+         modality-base-backoffice-application does the same for the back office.
+
+         Declaring the provider HERE instead is what broke the first two attempts. It made this module a
+         provider candidate for the other OpenJFX executables in this repository, so a `webfx update` added
+         `requires kbs.cli.application.openjfx` to both of them and rewrote the front office's i18n
+         bundles, silently dropping a block of modality-crm-shared-authn strings from all seven languages.
+         Removing the 'cli' name tag made no difference, which ruled out the explanation that looked
+         obvious — the rule is simpler than the theory: an executable provides nothing.
+
+         The name still matters, as it does for the -jre sibling: 'openjfx' is what makes this a desktop UI
+         executable and brings in the JavaFX kit, its UiScheduler and the launcher that starts the toolkit.
+         The terminal sibling carries a HEADLESS UiScheduler for want of a kit; the two must not meet. -->
+
+    <exported-packages>
+        <source-packages/>
+    </exported-packages>
+
+    <dependencies>
+        <used-by-source-modules/>
+        <!-- The window. Named explicitly because WebFX infers only the module matching this one's own name
+             (kbs-cli-application), which is the terminal's half and deliberately has no UI in it. -->
+        <plugin-module>kbs-cli-ui</plugin-module>
+    </dependencies>
+
+</project>

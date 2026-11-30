@@ -9,6 +9,7 @@ module kbs.cli.application {
     requires webfx.stack.db.query.cli;
 
     // Exported packages
+    exports org.kadampabookings.kbs.cli.config;
     exports org.kadampabookings.kbs.cli.readscope;
 
 }

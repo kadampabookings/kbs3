@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project>
+
+    <description>The window of the KBS command-line client (cross-platform non-executable module): the UI half, kept away from the terminal.</description>
+
+    <!-- WHY THIS MODULE EXISTS AT ALL, since the window could have lived in two other places and both were
+         tried.
+
+         IN THE EXECUTABLE (kbs-cli-application-openjfx): an executable that provides an interface becomes a
+         candidate dependency for the OTHER executables in the repository. A `webfx update` added
+         `requires kbs.cli.application.openjfx` to both the back-office and front-office OpenJFX
+         executables and rewrote the front office's i18n bundles, dropping a block of
+         modality-crm-shared-authn strings from all seven languages. Removing the 'cli' name tag made no
+         difference, which ruled out the tag as the cause and left the executable-ness as it.
+
+         IN kbs-cli-application, the module both front ends share: no pollution, but the terminal then
+         carried `requires javafx.base, javafx.controls, javafx.graphics`. A headless tool that drags in a
+         UI toolkit is wrong on a machine that has no JavaFX, and wrong anyway.
+
+         So: a non-executable module, as modality-base-backoffice-application is for the back office, that
+         only the OpenJFX executable depends on. The terminal depends on kbs-cli-application and not on
+         this, so JavaFX stops where the window does.
+
+         It also keeps kbs-cli-application's own promise intact — that module says it is deliberately
+         platform-independent, that nothing in it touches a file, a console or a clock, and that if the
+         probes were ever wanted by somebody without a terminal, it is what a page would render. This is
+         that page. It belongs beside that module rather than inside it. -->
+
+    <exported-packages>
+        <source-packages/>
+    </exported-packages>
+
+    <dependencies>
+        <used-by-source-modules/>
+    </dependencies>
+
+    <providers>
+        <!-- The entry point WebFxKitLauncherModuleBooter looks for at APPLICATION_LAUNCH_LEVEL. Declared
+             in a shared module rather than in the executable, which is the shape every WebFX UI
+             application has: webfx-demo-colorfulcircles is the smallest example of it. -->
+        <provider interface="javafx.application.Application">org.kadampabookings.kbs.cli.ui.KbsCliUiApplication</provider>
+    </providers>
+
+</project>

@@ -93,7 +93,7 @@ import java.util.function.Supplier;
  */
 public final class KbsCli {
 
-    static final String DATA_SOURCE_ID = "MDS";
+    static final String DATA_SOURCE_ID = org.kadampabookings.kbs.cli.config.KbsDataSource.ID;
     static final int DEFAULT_LIMIT = 100;
     static final int DEFAULT_TIMEOUT_MILLIS = 30_000;
 
