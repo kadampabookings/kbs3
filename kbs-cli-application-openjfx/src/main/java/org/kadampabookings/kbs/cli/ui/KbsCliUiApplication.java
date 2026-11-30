@@ -10,6 +10,7 @@ import dev.webfx.stack.db.query.cli.DqlRunner;
 import dev.webfx.stack.db.query.cli.ResultPrinter;
 import dev.webfx.stack.db.query.cli.ServerEndpoint;
 import dev.webfx.stack.db.query.cli.ServerHistory;
+import dev.webfx.stack.db.query.cli.StatementBlocks;
 import dev.webfx.stack.db.query.cli.SessionCache;
 import dev.webfx.stack.db.query.cli.DomainModelDescription;
 import dev.webfx.stack.orm.domainmodel.DomainClass;
@@ -261,7 +262,14 @@ public final class KbsCliUiApplication extends Application {
         HBox callerRow = new HBox(8, serverLabel, serverBox, asLabel, slotPicker, signOut, caller);
         callerRow.setAlignment(Pos.CENTER_LEFT);
 
-        VBox top = new VBox(6, callerRow, statementBox, new HBox(8, run, copy, status));
+        // The same treatment as the caller row, for the same reason: a long refusal in the status line
+        // had turned Run and Copy into "..." and "C...". The message gives way, the controls do not.
+        for (javafx.scene.control.Labeled fixed : new javafx.scene.control.Labeled[]{run, copy})
+            fixed.setMinWidth(javafx.scene.layout.Region.USE_PREF_SIZE);
+        status.setMinWidth(0);
+        HBox runRow = new HBox(8, run, copy, status);
+        HBox.setHgrow(status, Priority.ALWAYS);
+        VBox top = new VBox(6, callerRow, statementBox, runRow);
         top.setPadding(new Insets(10));
         BorderPane queryPane = new BorderPane(table);
         queryPane.setTop(top);
@@ -668,9 +676,10 @@ public final class KbsCliUiApplication extends Application {
 
     /** Runs off the UI thread, because a bus call blocks and a frozen window tells the operator nothing. */
     private void runStatement() {
-        String statement = statementBox.getText().strip();
-        if (statement.isEmpty())
+        Chosen chosen = chooseStatement();
+        if (chosen == null)
             return;
+        String statement = chosen.statement();
         run.setDisable(true);
         status.setText("Running…");
         new Thread(() -> {
@@ -688,7 +697,7 @@ public final class KbsCliUiApplication extends Application {
                         return;
                     }
                     show(result);
-                    status.setText(result.note);
+                    status.setText(result.note + chosen.which());
                     run.setDisable(false);
                 });
             } catch (Exception e) {
@@ -703,6 +712,39 @@ public final class KbsCliUiApplication extends Application {
     }
 
     private record Result(String[] headers, java.util.List<String[]> rows, String note) {
+    }
+
+    /** One statement to run, and how to say which one it was. */
+    private record Chosen(String statement, String which) {
+    }
+
+    /**
+     * Which statement Run should run: the selection if there is one, otherwise the one the caret is in.
+     *
+     * <h3>Why not all of them</h3>
+     *
+     * <p>The box is a scratchpad — somebody keeps three statements in it and runs whichever they are
+     * working on, which is what every database tool does and what the first person to type a second one
+     * here expected. Running the lot would mean deciding what to show when the answers disagree in shape,
+     * and what to do when the third is refused; neither is a decision a read-scope tool should improvise.
+     *
+     * <p>When there is more than one, the status says WHICH ran. A tool that silently picks among several
+     * things you wrote, and then reports a number, is one you have to re-read the screen to trust.
+     */
+    private Chosen chooseStatement() {
+        String selected = statementBox.getSelectedText();
+        if (selected != null && !selected.isBlank()) {
+            List<StatementBlocks.Block> inSelection = StatementBlocks.all(selected);
+            return new Chosen(inSelection.size() == 1 ? inSelection.get(0).text() : selected.strip(),
+                              " · from the selection");
+        }
+        String text = statementBox.getText();
+        List<StatementBlocks.Block> blocks = StatementBlocks.all(text);
+        StatementBlocks.Block block = StatementBlocks.at(text, statementBox.getCaretPosition());
+        if (block == null)
+            return null;
+        return new Chosen(block.text(), blocks.size() <= 1 ? ""
+            : " · statement " + (blocks.indexOf(block) + 1) + " of " + blocks.size());
     }
 
     /**
