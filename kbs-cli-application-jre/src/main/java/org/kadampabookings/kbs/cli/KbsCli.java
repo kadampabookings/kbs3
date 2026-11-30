@@ -1132,7 +1132,7 @@ public final class KbsCli {
      * <p>Anything unexpected falls back rather than fails. A REPL that refuses to start because it could
      * not open a terminal would be worse than one without an up arrow.
      */
-    private static ReplInput openReplInput(Path confDirectory) {
+    private static ReplInput openReplInput(Path confDirectory, String server) {
         if (!stdinIsTerminal())
             return plainInput();
         Terminal terminal = null;
@@ -1143,7 +1143,7 @@ public final class KbsCli {
                 terminal.close();
                 return plainInput();
             }
-            Path historyFile = confDirectory.resolve(HISTORY_FILE_NAME);
+            Path historyFile = historyFileFor(confDirectory, server);
             LineReader reader = buildReplReader(terminal, KbsCli::cachedSlotNames, historyFile);
             Terminal open = terminal;
             return new ReplInput() {
@@ -1318,10 +1318,24 @@ public final class KbsCli {
     private static int forgetHistory(String[] args) throws Exception {
         CliArgs parsed = specFor("forget-history").parse(args);
         refuseStrayWords(parsed, "forget-history", 0);
-        Path file = confDirectory(parsed).resolve(HISTORY_FILE_NAME);
-        boolean existed = Files.deleteIfExists(file);
-        System.out.println(existed ? "The typed history is gone (" + file + ")."
-                                   : "There was no history to forget (" + file + ").");
+        // EVERY host's file, because "forget the history" means all of it. One per environment is the
+        // right shape for keeping them apart and the wrong shape for clearing them: an operator who wants
+        // the production lines gone should not have to know which files exist, or discover one they
+        // forgot. Each is named, so what went is visible rather than counted.
+        Path confDirectory = confDirectory(parsed);
+        int forgotten = 0;
+        if (Files.isDirectory(confDirectory))
+            try (var entries = Files.list(confDirectory)) {
+                for (Path file : entries.filter(f -> f.getFileName().toString().startsWith(HISTORY_FILE_NAME))
+                                        .toList())
+                    if (Files.deleteIfExists(file)) {
+                        System.out.println("  forgotten  " + file);
+                        forgotten++;
+                    }
+            }
+        System.out.println(forgotten == 0 ? "There was no history to forget (" + confDirectory + ")."
+                                          : forgotten + " history file" + (forgotten == 1 ? "" : "s")
+                                            + " gone.");
         return EXIT_OK;
     }
 
@@ -1345,8 +1359,40 @@ public final class KbsCli {
     /** How many lines are kept, in memory and on disk. */
     static final int HISTORY_LINES = 100;
 
-    /** The history file's name, which is also the literal the deny rules and the credential guard match on. */
+    /**
+     * The history file's name stem, which is also the literal the deny rules and the credential guard
+     * match on. Every per-host file begins with it, so one pattern still covers all of them.
+     */
     static final String HISTORY_FILE_NAME = "kbs-cli-history";
+
+    /**
+     * The history file for a given host — one per environment, never one shared.
+     *
+     * <h3>Why per host</h3>
+     *
+     * <p>The tool runs against staging and production side by side, and the two hold different things. A
+     * statement typed against staging carries anonymised values; the same statement against production
+     * carries somebody's actual address — and a statement is written to the history AS TYPED. The
+     * withholding rule catches {@code --cartUuid} and {@code --param}, not a literal in a WHERE clause,
+     * which was said when it was written and only came to matter once production was in routine use.
+     *
+     * <p>One file would mix the two, so clearing the production lines would cost the staging ones, and a
+     * reader could not tell which was which. Separate files make "delete the production history" something
+     * a person can actually do — which is deliberately where this stops: the operator decides what is
+     * sensitive and clears it. {@code forget-history} removes all of them.
+     *
+     * <p>Falls back to the bare stem when no host is known, which happens only in a repl started without
+     * {@code --server} and with no current session to take one from. Those lines are typed before the
+     * session has a host at all.
+     */
+    static Path historyFileFor(Path confDirectory, String server) {
+        String label = server == null ? null : hostLabel(server);
+        if (label == null || "?".equals(label))
+            return confDirectory.resolve(HISTORY_FILE_NAME);
+        // Hosts are already filename-safe; the sweep is for whatever a future label might carry.
+        return confDirectory.resolve(
+            HISTORY_FILE_NAME + "-" + label.toLowerCase().replaceAll("[^a-z0-9.-]", "-"));
+    }
 
     /**
      * Options whose VALUE is a secret or a person, so the line carrying one is never written down.
@@ -1638,7 +1684,19 @@ public final class KbsCli {
         // OPENED BEFORE THE BANNER IS PRINTED, because the banner describes it. A line promising the up
         // arrow to somebody reading a script's output is the small kind of false claim that teaches people
         // not to read the rest.
-        ReplInput lines = openReplInput(confDirectory(parsed));
+        // WHICH HOST THESE LINES BELONG TO, settled before the first one is read: this repl's --server if
+        // it has one, else the host of the session it will be asking as. A repl cannot change host
+        // mid-session — one connection, and a slot on another host is refused — so this is stable.
+        String historyServer = sessionServer(server);
+        if (historyServer == null)
+            try {
+                SessionCache.Entry current =
+                    new SessionCache(confDirectory(parsed)).load(System.currentTimeMillis());
+                historyServer = current == null ? null : current.server();
+            } catch (Exception e) {
+                historyServer = null;   // No host known; the bare file takes these lines.
+            }
+        ReplInput lines = openReplInput(confDirectory(parsed), historyServer);
 
         System.out.println("kbs — one boot, many commands. Ctrl-D or 'quit' to leave.");
         if (anonymous)
@@ -1664,11 +1722,14 @@ public final class KbsCli {
                            + " select clause's own columns, no prepended ids. 'table raw' goes back."
                            + " Currently: " + tableMode + ".");
         if (lines.edits())
-            System.out.println("  ↑ recalls the last " + HISTORY_LINES + " lines, this session's and the"
-                               + " ones before it, and Tab completes a command, probe or slot name. They"
-                               + " are kept in conf/" + HISTORY_FILE_NAME + " (mode 600); a line carrying"
+            System.out.println("  ↑ recalls the last " + HISTORY_LINES + " lines typed against "
+                               + hostLabel(historyServer) + ", this session's and the ones before it, and"
+                               + " Tab completes a command, probe or slot name. One file PER HOST ("
+                               + historyFileFor(confDirectory(parsed), historyServer)
+                               + ", mode 600), so staging and production lines never mix; a line carrying"
                                + " a cart uuid or a query parameter is recallable now but never written"
-                               + " down. 'forget-history' deletes the lot.");
+                               + " down. A statement is written AS TYPED, so clear it with"
+                               + " 'forget-history' if what you typed is sensitive.");
 
         // ONE CONNECTION FOR THE SESSION. Each command still writes its own try-with-resources and is
         // unaware of this: ClientRuntime hands back the held one and ignores the close. Measured rather

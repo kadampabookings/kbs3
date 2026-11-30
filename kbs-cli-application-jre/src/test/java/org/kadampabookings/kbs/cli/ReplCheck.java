@@ -417,6 +417,37 @@ public final class ReplCheck {
             check("a history could be written to check it: " + e, false);
         }
 
+        section("One history file per host, so staging and production lines never mix");
+        // The tool runs against both environments side by side. A statement typed against staging carries
+        // anonymised values; the same statement against production carries somebody's actual address, and
+        // a statement is written AS TYPED -- the withholding rule catches --cartUuid and --param, not a
+        // literal in a WHERE clause. One file would mean clearing the production lines costs the staging
+        // ones, and a reader could not tell which was which.
+        Path conf = Path.of("conf");
+        check("a staging host gets its own file",
+              KbsCli.historyFileFor(conf, "wss://staging.kadampabookings.org").getFileName().toString()
+                  .endsWith("-staging"));
+        check("a production host gets a different one",
+              !KbsCli.historyFileFor(conf, "wss://kadampabookings.org")
+                  .equals(KbsCli.historyFileFor(conf, "wss://staging.kadampabookings.org")));
+        check("and it is named for the host, since the label is",
+              KbsCli.historyFileFor(conf, "wss://kadampabookings.org").getFileName().toString()
+                  .endsWith("-kadampabookings.org"));
+        check("local is its own too",
+              KbsCli.historyFileFor(conf, "http://localhost:8080").getFileName().toString()
+                  .endsWith("-local"));
+        // Only in a repl with no --server and no current session: those lines predate the host.
+        check("no host known falls back to the bare stem",
+              KbsCli.HISTORY_FILE_NAME.equals(
+                  KbsCli.historyFileFor(conf, null).getFileName().toString()));
+        // Every one of them begins with the stem, which is what keeps ONE deny rule and ONE guard pattern
+        // covering all of them however many hosts somebody uses.
+        for (String server : new String[]{"wss://staging.kadampabookings.org", "wss://kadampabookings.org",
+                                          "http://localhost:8080", null})
+            check("the file for " + server + " is covered by the deny pattern",
+                  KbsCli.historyFileFor(conf, server).getFileName().toString()
+                      .startsWith(KbsCli.HISTORY_FILE_NAME));
+
         section("Which lines are withheld is a rule, not a list of accidents");
         check("a cart uuid line is withheld",
               KbsCli.carriesSomethingPrivate("probe cart-lookup-without-session --cartUuid abc"));
