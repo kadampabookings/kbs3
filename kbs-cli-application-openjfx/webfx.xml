@@ -25,9 +25,17 @@
 
     <dependencies>
         <used-by-source-modules/>
-        <!-- The window. Named explicitly because WebFX infers only the module matching this one's own name
-             (kbs-cli-application), which is the terminal's half and deliberately has no UI in it. -->
-        <plugin-module>kbs-cli-ui</plugin-module>
     </dependencies>
+
+    <providers>
+        <!-- The entry point WebFxKitLauncherModuleBooter looks for at APPLICATION_LAUNCH_LEVEL.
+             Declared HERE, in the executable, which webfx-cli refused to allow until 2026-11-30: an
+             executable that provided an interface was in the provider search scope of every other
+             target-compatible executable, so this line used to add `requires kbs.cli.application.openjfx`
+             to the back-office and front-office executables and rewrite the front office's i18n bundles.
+             JavaSourceRootAnalyzer now excludes executables from that scope, on the grounds that nothing
+             can depend on an executable and so one is never a correct answer there. -->
+        <provider interface="javafx.application.Application">org.kadampabookings.kbs.cli.ui.KbsCliUiApplication</provider>
+    </providers>
 
 </project>
