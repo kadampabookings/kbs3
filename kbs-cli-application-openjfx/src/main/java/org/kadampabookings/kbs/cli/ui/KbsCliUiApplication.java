@@ -7,15 +7,9 @@ import dev.webfx.stack.db.query.cli.DqlResult;
 import dev.webfx.stack.db.query.cli.DqlRunner;
 import dev.webfx.stack.db.query.cli.ServerEndpoint;
 import dev.webfx.stack.db.query.cli.SessionCache;
-import dev.webfx.extras.type.DerivedType;
-import dev.webfx.extras.type.PrimType;
-import dev.webfx.extras.type.Type;
-import dev.webfx.extras.type.Types;
-import dev.webfx.stack.orm.datasourcemodel.service.DataSourceModelService;
-import dev.webfx.stack.orm.domainmodel.DataSourceModel;
+import dev.webfx.stack.db.query.cli.DomainModelDescription;
 import dev.webfx.stack.orm.domainmodel.DomainClass;
 import dev.webfx.stack.orm.domainmodel.DomainField;
-import dev.webfx.stack.orm.domainmodel.DomainModel;
 import org.kadampabookings.kbs.cli.config.KbsDataSource;
 import javafx.application.Application;
 import javafx.application.Platform;
@@ -40,7 +34,6 @@ import javafx.stage.Stage;
 import javafx.util.StringConverter;
 
 import java.nio.file.Path;
-import java.util.Comparator;
 import java.util.List;
 
 /**
@@ -101,6 +94,11 @@ public final class KbsCliUiApplication extends Application {
 
     @Override
     public void start(Stage stage) {
+        // One connection for the window's life, as the REPL does for a session: connecting is most of what
+        // a command spends (0.14s to boot, 0.62s to boot-connect-and-refuse a probe). It also brings the
+        // tested refusal with it — ClientRuntime holds a session to ONE server, which matters here because
+        // the bus is a process-wide singleton and a second host would otherwise be answered by the first.
+        ClientRuntime.startReusingConnections();
         caller.setStyle("-fx-font-weight: bold");
         statementBox.setPrefRowCount(4);
         table.setPlaceholder(new Label("Nothing run yet."));
@@ -193,21 +191,17 @@ public final class KbsCliUiApplication extends Application {
         filter.setPromptText("filter classes…");
         classes.setPlaceholder(new Label("The domain model is not loaded."));
 
-        TableColumn<DomainField, String> name = new TableColumn<>("field");
-        name.setCellValueFactory(f -> new SimpleStringProperty(f.getValue().getName()));
-        TableColumn<DomainField, String> column = new TableColumn<>("column");
-        column.setCellValueFactory(f -> new SimpleStringProperty(
-            f.getValue().getSqlColumnName() == null ? "" : f.getValue().getSqlColumnName()));
-        TableColumn<DomainField, String> type = new TableColumn<>("type");
-        type.setCellValueFactory(f -> new SimpleStringProperty(typeName(f.getValue())));
-        TableColumn<DomainField, String> foreign = new TableColumn<>("→");
-        foreign.setCellValueFactory(f -> new SimpleStringProperty(
-            f.getValue().getForeignClass() == null ? "" : f.getValue().getForeignClass().getName()));
-        name.setPrefWidth(150);
-        column.setPrefWidth(150);
-        type.setPrefWidth(95);
-        foreign.setPrefWidth(110);
-        fields.getColumns().addAll(name, column, type, foreign);
+        // The same four columns the terminal's `describe` prints, spelled by the same code, so the two
+        // front ends cannot come to disagree about what a field is called or what type it has.
+        int[] widths = {150, 150, 95, 110};
+        for (int c = 0; c < DomainModelDescription.FIELD_HEADERS.length; c++) {
+            int index = c;
+            TableColumn<DomainField, String> cell = new TableColumn<>(DomainModelDescription.FIELD_HEADERS[c]);
+            cell.setCellValueFactory(f -> new SimpleStringProperty(
+                DomainModelDescription.describe(f.getValue())[index]));
+            cell.setPrefWidth(widths[c]);
+            fields.getColumns().add(cell);
+        }
         fields.setPlaceholder(new Label("Pick a class."));
 
         classes.getSelectionModel().selectedItemProperty().addListener((o, was, is) -> {
@@ -228,7 +222,7 @@ public final class KbsCliUiApplication extends Application {
                 statementBox.insertText(statementBox.getCaretPosition(), selected.getName());
         });
 
-        List<DomainClass> all = loadClasses();
+        List<DomainClass> all = DomainModelDescription.classes(KbsDataSource.ID);
         filter.textProperty().addListener((o, was, is) -> {
             String wanted = is == null ? "" : is.trim().toLowerCase();
             classes.getItems().setAll(all.stream()
@@ -248,53 +242,6 @@ public final class KbsCliUiApplication extends Application {
         VBox.setVgrow(classes, Priority.ALWAYS);
         VBox.setVgrow(fields, Priority.ALWAYS);
         return box;
-    }
-
-    /**
-     * The field's type — {@code STRING}, {@code LOCAL_DATE}, {@code Price} — or blank, never an
-     * exception and never a lambda's address.
-     *
-     * <h3>Blank is a real answer here, and it is earned</h3>
-     *
-     * <p>{@code Symbol.getType()} forwards to the field's expression when the model gives no type of its
-     * own, and that forward PARSES the expression on first touch. Some of those expressions no longer
-     * parse: the legacy {@code listing_*} fields reference {@code d} (a document alias that exists only
-     * where they are used), so the parser logs and throws {@code IllegalArgumentException}. Measured on
-     * the live model rather than reasoned about: <b>67 fields of 2,051</b> come back blank this way, and
-     * the rest resolve. Without the catch, those 67 would throw while JavaFX was painting a row.
-     *
-     * <p>One field's type is an anonymous {@link Types} lambda that is neither derived nor primitive;
-     * {@code String.valueOf} on it prints {@code Types$$Lambda/0x...@33c7353a}. A blank cell beats an
-     * address, so an unrecognised shape is blank too.
-     *
-     * <p>A {@link DerivedType} is named rather than reduced to its primitive, because {@code Price} (33
-     * fields) and {@code Html} tell you something that {@code STRING} would not.
-     */
-    private static String typeName(DomainField field) {
-        try {
-            Type type = field.getType();
-            if (type instanceof DerivedType derived)
-                return derived.getName();
-            PrimType prim = type == null ? null : Types.getPrimType(type);
-            return prim == null ? "" : prim.name();
-        } catch (RuntimeException e) {
-            return "";
-        }
-    }
-
-    /** The model's classes by name, or an empty list when it cannot be loaded — never an exception. */
-    private List<DomainClass> loadClasses() {
-        try {
-            DataSourceModel model = DataSourceModelService.getDataSourceModel(KbsDataSource.ID);
-            DomainModel domainModel = model == null ? null : model.getDomainModel();
-            if (domainModel == null)
-                return List.of();
-            return domainModel.getAllClasses().stream()
-                .sorted(Comparator.comparing(DomainClass::getName))
-                .toList();
-        } catch (RuntimeException e) {
-            return List.of();
-        }
     }
 
     /**
@@ -339,6 +286,18 @@ public final class KbsCliUiApplication extends Application {
                 : cache.load(System.currentTimeMillis(), slot);
             if (entry == null) {
                 caller.setText("No session — sign in with: scripts/kbs signin");
+                run.setDisable(true);
+                return;
+            }
+            // Refused HERE rather than on the next query. The bus is a process-wide singleton, so once this
+            // window has connected it answers for that host whatever a later statement names — and the step
+            // that was wrong is the switch, not the statement that followed it.
+            ServerEndpoint wanted = ServerEndpoint.parse(entry.server());
+            ServerEndpoint held = ClientRuntime.pinnedEndpoint();
+            if (held != null && wanted != null && !held.equals(wanted)) {
+                caller.setText(entry.username() + " · " + entry.server()
+                               + " — this window is connected to " + held.describe()
+                               + ". One window, one server: open a second window for the other.");
                 run.setDisable(true);
                 return;
             }
@@ -398,6 +357,9 @@ public final class KbsCliUiApplication extends Application {
         ServerEndpoint endpoint = ServerEndpoint.parse(entry.server());
         if (endpoint == null)
             throw new IllegalStateException("The cached session records no usable server.");
+        // Before connecting, because the configuration substitutes BUS_SERVER_* when the bus is created and
+        // the bus is created inside connect(). Unset, it would resolve to localhost:80 and refuse itself.
+        KbsCliUiVariablesResolver.use(endpoint);
         try (ClientRuntime runtime = ClientRuntime.connect(endpoint, org.kadampabookings.kbs.cli.config.KbsDataSource.ID, TIMEOUT_MILLIS)) {
             CallerSession.restore(entry, TIMEOUT_MILLIS);
             DqlResult result = new DqlRunner(org.kadampabookings.kbs.cli.config.KbsDataSource.ID, TIMEOUT_MILLIS)

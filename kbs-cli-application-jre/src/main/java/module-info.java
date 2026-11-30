@@ -18,6 +18,7 @@ module kbs.cli.application.jre {
     requires webfx.stack.db.query.cli;
     requires webfx.stack.db.submit.buscall;
     requires webfx.stack.db.submit.remote;
+    requires webfx.stack.orm.domainmodel;
     requires webfx.stack.orm.dql.query.interceptor;
     requires webfx.stack.orm.dql.submit.interceptor;
 

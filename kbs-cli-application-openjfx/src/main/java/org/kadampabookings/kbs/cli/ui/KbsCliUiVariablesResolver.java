@@ -1,0 +1,65 @@
+package org.kadampabookings.kbs.cli.ui;
+
+import dev.webfx.platform.substitution.var.spi.impl.VariablesResolverBase;
+import dev.webfx.stack.db.query.cli.ServerEndpoint;
+
+import java.util.Optional;
+
+/**
+ * Answers the bus's server variables from the slot this WINDOW has chosen.
+ *
+ * <h3>Why the window has its own rather than the terminal's</h3>
+ *
+ * <p>Without one, nothing resolves {@code BUS_SERVER_HOST} and its two companions, the configuration falls
+ * back to {@code localhost:80}, and the first query refuses itself with "the bus configuration resolved to
+ * ws://localhost:80 but wss://… was asked for". That refusal is correct — it is the guard working — but the
+ * cause was simply that the provider was declared in the terminal's executable and not in this one.
+ *
+ * <p>Sharing the terminal's {@code RunServer} was the obvious fix and is the wrong one twice over. It reads
+ * {@code --server} from the main arguments and otherwise the CURRENT slot's cached session, and a window
+ * has no arguments and deliberately does not follow the current slot — it asks as whichever slot the
+ * picker holds, which may not be that one. And it memoises, correctly, because a one-shot command is about
+ * exactly one server; a window is a different kind of thing. Moving it into the shared module was the other
+ * obvious fix: that module states it touches no file, console or clock, and {@code RunServer} reads both
+ * the arguments and the session cache, so it would not have been true any more.
+ *
+ * <p>So: two resolvers, three variable names each, because the two front ends genuinely answer "which
+ * server is this about" differently. What they share — the variable NAMES — they share through
+ * {@link ServerEndpoint}, so neither can drift onto a name the other does not use.
+ *
+ * <h3>Asked once, in practice</h3>
+ *
+ * <p>The configuration substitutes on read and the bus is created once per process, so this is asked when
+ * the window first connects and effectively never again. That is why {@link KbsCliUiApplication} refuses a
+ * slot on another host at the moment it is picked rather than letting a later query be answered by the
+ * connection already open to somewhere else.
+ *
+ * @author Claude Code
+ */
+public final class KbsCliUiVariablesResolver extends VariablesResolverBase {
+
+    /** Volatile: set on the UI thread, read on the query thread that creates the bus. */
+    private static volatile ServerEndpoint endpoint;
+
+    /** Told by the window immediately before it connects. Null until then, which resolves to nothing. */
+    static void use(ServerEndpoint chosen) {
+        endpoint = chosen;
+    }
+
+    @Override
+    public Optional<String> resolveVariable(String variableName) {
+        if (!ServerEndpoint.HOST_VARIABLE.equals(variableName)
+            && !ServerEndpoint.PORT_VARIABLE.equals(variableName)
+            && !ServerEndpoint.SSL_VARIABLE.equals(variableName))
+            return Optional.empty();
+        ServerEndpoint chosen = endpoint;
+        if (chosen == null)
+            // Nothing has been run yet. Unresolved rather than guessed: the configuration falls back, and
+            // the first connection reports the mismatch against what was actually asked for.
+            return Optional.empty();
+        String value = ServerEndpoint.HOST_VARIABLE.equals(variableName) ? chosen.host()
+            : ServerEndpoint.PORT_VARIABLE.equals(variableName) ? String.valueOf(chosen.port())
+            : String.valueOf(chosen.ssl());
+        return passVariableSearchResult(variableName, value, "the window's chosen slot");
+    }
+}

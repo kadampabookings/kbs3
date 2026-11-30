@@ -5,11 +5,13 @@ import dev.webfx.stack.db.query.cli.CallerSession;
 import dev.webfx.stack.db.query.cli.CliArgs;
 import dev.webfx.stack.db.query.cli.ClientRuntime;
 import dev.webfx.stack.db.query.cli.ConsolePrompt;
+import dev.webfx.stack.db.query.cli.DomainModelDescription;
 import dev.webfx.stack.db.query.cli.DqlEntityTable;
 import dev.webfx.stack.db.query.cli.DqlResult;
 import dev.webfx.stack.db.query.cli.DqlRunner;
 import dev.webfx.stack.db.query.cli.ResultPrinter;
 import dev.webfx.stack.db.query.cli.RunLog;
+import dev.webfx.stack.orm.domainmodel.DomainClass;
 import dev.webfx.stack.db.query.cli.ServerEndpoint;
 import dev.webfx.stack.db.query.cli.SessionCache;
 import one.modality.crm.shared.services.authn.ModalityUserPrincipal;
@@ -144,13 +146,14 @@ public final class KbsCli {
             case "signout" -> signOut(rest);
             case "status" -> status(rest);
             case "as" -> switchTo(rest);
+            case "describe" -> describe(rest);
             case "forget-history" -> forgetHistory(rest);
             case "probe" -> probe(rest);
             case "query" -> query(rest);
             case "repl" -> repl(rest);
             default -> throw new IllegalArgumentException(
                 "Unknown command '" + command + "'. Try: help, probes, rehearsal, signin, device-login, guest,"
-                + " status, as, probe, query, repl, signout, forget-history.");
+                + " status, as, describe, probe, query, repl, signout, forget-history.");
         };
     }
 
@@ -796,6 +799,120 @@ public final class KbsCli {
                            + ".");
         return EXIT_OK;
     }
+
+    /**
+     * What the model holds: the classes a statement may name, and what a class's fields are called.
+     *
+     * <h3>It asks nothing of a server, which is the point</h3>
+     *
+     * <p>The model is a snapshot resource in this build, decoded at boot because statements are compiled
+     * against it anyway. So this answers with no session, no connection and no network — it is the one
+     * command that works before you have signed in to anything, which is exactly when somebody needs to
+     * know what a field is called.
+     *
+     * <h3>Spelled by the same code as the window</h3>
+     *
+     * <p>The four columns are {@link DomainModelDescription}'s, and the window's browser draws those same
+     * four from the same method. Two renderings of one model drift: one learns that a type can throw and
+     * the other does not, and from then on a field reads differently depending on which tool was opened.
+     *
+     * <h3>Model, not database — and an absence here looks like a table that does not exist</h3>
+     *
+     * <p>A table with no entity class does not appear at all, so "it is not in describe" and "it is not in
+     * the database" are indistinguishable from the output. That is why the listing and the no-match
+     * refusal both name {@code scripts/kbs-database-structure.sql}, which is the authority for tables,
+     * rather than leaving it to a help text nobody re-reads.
+     */
+    private static int describe(String[] args) {
+        CliArgs parsed = specFor("describe").parse(args);
+        refuseStrayWords(parsed, "describe", 1);
+        List<DomainClass> all = DomainModelDescription.classes(DATA_SOURCE_ID);
+        if (all.isEmpty())
+            throw new IllegalStateException("The domain model is not loaded, so there is nothing to"
+                + " describe — which is a fault in this build, not something you did: the snapshot is a"
+                + " resource in it and needs no connection.");
+
+        String wanted = parsed.positional(0, null);
+        if (wanted == null) {
+            printClassNames(all);
+            System.out.println();
+            System.out.println(all.size() + " classes. 'describe <name>' for one; 'describe <text>' for"
+                               + " every class whose name contains it.");
+            System.out.println(MODEL_NOT_DATABASE);
+            return EXIT_OK;
+        }
+
+        DomainClass exact = DomainModelDescription.exactly(DATA_SOURCE_ID, wanted);
+        List<DomainClass> matches = exact != null ? List.of(exact)
+                                                  : DomainModelDescription.matching(DATA_SOURCE_ID, wanted);
+        if (matches.isEmpty())
+            throw new IllegalArgumentException("No class is named '" + wanted + "', and none contains it."
+                + " 'describe' with no name lists all " + all.size() + ". " + MODEL_NOT_DATABASE);
+        if (matches.size() > 1) {
+            printClassNames(matches);
+            System.out.println();
+            System.out.println(matches.size() + " classes contain '" + wanted + "'. Name one for its fields.");
+            return EXIT_OK;
+        }
+
+        DomainClass domainClass = matches.get(0);
+        List<String[]> rows = DomainModelDescription.describeFields(domainClass);
+        System.out.println(domainClass.getName()
+            + (domainClass.getSqlTableName() == null ? "" : "  (table " + domainClass.getSqlTableName() + ")")
+            + (exact == null ? "  — the only class containing '" + wanted + "'" : ""));
+        ResultPrinter.printGrid(System.out, DomainModelDescription.FIELD_HEADERS, rows);
+        System.out.println("(" + rows.size() + " field" + (rows.size() == 1 ? "" : "s")
+            + ". 'expr' is a field the model computes rather than stores, which is also why its column is"
+            + " blank. A column the model does not know is absent here, not from the table.)");
+        return EXIT_OK;
+    }
+
+    /**
+     * Class names across the width, because 140 of them one per line is a screenful nobody reads.
+     *
+     * <p>Each column is as wide as the longest name IN THAT COLUMN, not the longest in the list. With one
+     * shared width, {@code AuthorizationOrganizationUserAccess} alone sets 36 characters for all of them
+     * and 140 classes print in two columns down seventy lines; per-column it is four or five, and the
+     * short names stay packed where they fall. Tried at six columns first and narrowed until the widest
+     * line fits, which is also why a search returning three names prints them tidily rather than in a
+     * grid sized for a class it did not return.
+     */
+    private static void printClassNames(List<DomainClass> classes) {
+        List<String> names = classes.stream().map(DomainClass::getName).toList();
+        for (int perLine = 6; perLine >= 1; perLine--) {
+            int[] widths = columnWidths(names, perLine);
+            int total = 0;
+            for (int width : widths)
+                total += width + 2;
+            if (total <= 102 || perLine == 1) {
+                StringBuilder line = new StringBuilder();
+                for (int i = 0; i < names.size(); i++) {
+                    int column = i % perLine;
+                    line.append(column == 0 ? "" : "  ")
+                        .append(String.format("%-" + widths[column] + "s", names.get(i)));
+                    if (column == perLine - 1 || i == names.size() - 1) {
+                        System.out.println("  " + line.toString().stripTrailing());
+                        line.setLength(0);
+                    }
+                }
+                return;
+            }
+        }
+    }
+
+    /** How wide each column has to be when a list is dealt across {@code perLine} of them. */
+    private static int[] columnWidths(List<String> names, int perLine) {
+        int[] widths = new int[perLine];
+        for (int i = 0; i < names.size(); i++)
+            widths[i % perLine] = Math.max(widths[i % perLine], names.get(i).length());
+        return widths;
+    }
+
+    /** Said wherever an absence could be read as the database's rather than the model's. */
+    private static final String MODEL_NOT_DATABASE =
+        "This is the MODEL, not the database: a table with no entity class (series, mate_invite_token,"
+        + " webauthn_credential, bo_device) is absent here entirely. For the tables themselves see"
+        + " scripts/kbs-database-structure.sql.";
 
     private static int probe(String[] args) throws Exception {
         CliArgs.Spec spec = specFor("probe");
@@ -1490,7 +1607,7 @@ public final class KbsCli {
      */
     static final List<String> REPL_COMMANDS =
         List.of("help", "probes", "rehearsal", "signin", "device-login", "guest", "signout", "status",
-                "as", "probe", "query", "forget-history", "table", "quit", "exit");
+                "as", "describe", "probe", "query", "forget-history", "table", "quit", "exit");
 
     /** The options a bare statement would swallow, in the order a reader would try them. */
     private static final List<String> QUERY_OPTIONS =
@@ -2216,6 +2333,9 @@ public final class KbsCli {
         Map.entry("help", Map.of()),
         Map.entry("probes", Map.of()),
         Map.entry("rehearsal", Map.of()),
+        // No options, not even the common ones: it reads a resource in this build, so there is no
+        // server to name, no session to pick and no timeout to wait for.
+        Map.entry("describe", Map.of()),
         Map.entry("signin", common(Map.of("username", Arity.OPTION, "with-code", Arity.FLAG))),
         Map.entry("device-login", common(Map.of("label", Arity.OPTION, "approval-origin", Arity.OPTION))),
         Map.entry("guest", common(Map.of())),
@@ -2722,6 +2842,12 @@ public final class KbsCli {
               help                     this
               probes                   the probe catalogue, with each statement
               rehearsal                the rehearsal matrix and the order of runs
+              describe [<name>]        the classes a statement may name, or one class's fields: name,
+                                       column, type and what a foreign key points at. Reads the model
+                                       snapshot in this build, so it needs NO session and NO server -
+                                       it works before you have signed in to anything. A name that
+                                       matches nothing exactly lists the classes containing it. It is
+                                       the MODEL: a table with no entity class is absent from it
 
               signin   --server <url> --audience <front-office|back-office> [--username <u>] [--with-code]
                                        prompts for a password - or, with --with-code, asks the server to mail

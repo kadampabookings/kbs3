@@ -36,6 +36,12 @@
              JavaSourceRootAnalyzer now excludes executables from that scope, on the grounds that nothing
              can depend on an executable and so one is never a correct answer there. -->
         <provider interface="javafx.application.Application">org.kadampabookings.kbs.cli.ui.KbsCliUiApplication</provider>
+        <!-- Without this, NOTHING resolves BUS_SERVER_HOST and its two companions in this executable: the
+             configuration falls back to localhost:80 and the window's first query refuses itself against
+             the host it was actually asked for. The terminal declares its own, from the main arguments and
+             the current slot; this one answers from the slot the window's picker holds, which is not the
+             same question. See KbsCliUiVariablesResolver for why they are not one class. -->
+        <provider interface="dev.webfx.platform.substitution.var.spi.VariablesResolver">org.kadampabookings.kbs.cli.ui.KbsCliUiVariablesResolver</provider>
     </providers>
 
 </project>
