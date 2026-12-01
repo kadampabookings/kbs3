@@ -119,6 +119,7 @@ final class ParameterDialog {
         stage.initOwner(owner);
         stage.initModality(Modality.WINDOW_MODAL);
         stage.setScene(new Scene(root, 620, Math.min(520, 240 + count * 32)));
+        Theme.applyOnce(stage.getScene());
         // Esc leaves everything alone, which a cancel button alone does not promise on every platform.
         stage.getScene().setOnKeyPressed(e -> {
             if (e.getCode() == KeyCode.ESCAPE)

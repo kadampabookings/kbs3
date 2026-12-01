@@ -212,6 +212,7 @@ final class SignInDialog {
         stage.initOwner(owner);
         stage.initModality(Modality.WINDOW_MODAL);
         stage.setScene(new Scene(root, 620, 460));
+        Theme.applyOnce(stage.getScene());
         stage.setOnHidden(e -> abandoned = true);
     }
 

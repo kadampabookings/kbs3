@@ -780,6 +780,24 @@ public final class KbsCliUiApplication extends Application {
             : "Rows from a read with NO session are not shown until you confirm it, each window.";
     }
 
+    /**
+     * An {@link Alert} that matches the window it interrupts.
+     *
+     * <p>A Dialog builds its own Scene, so nothing the main window's stylesheet does reaches it -- a dark
+     * window asked its questions in a white box.
+     *
+     * <p>Dressed on SHOWING, though not for the reason that first went in here. The comment used to say
+     * a Dialog creates its scene lazily and that showing was the first moment it certainly existed;
+     * probing it says otherwise -- on JavaFX 25 the scene is already there immediately after the
+     * constructor. The hook stays because it costs nothing and does not depend on that being true, but
+     * the stated reason was wrong and a wrong reason outlives the line it explains.
+     */
+    static Alert themedAlert(Alert.AlertType type) {
+        Alert alert = new Alert(type);
+        alert.setOnShowing(event -> Theme.applyOnce(alert.getDialogPane().getScene()));
+        return alert;
+    }
+
     /** The window's name: who it asks as, then what it is. */
     private static String titleFor(String caller) {
         return caller == null || caller.isBlank() ? WINDOW_TITLE : caller + " — " + WINDOW_TITLE;
@@ -1209,7 +1227,7 @@ public final class KbsCliUiApplication extends Application {
     private boolean allowAnonymousRows(int rowCount) {
         if (anonymousRowsAllowed.get())
             return true;
-        Alert alert = new Alert(Alert.AlertType.CONFIRMATION);
+        Alert alert = themedAlert(Alert.AlertType.CONFIRMATION);
         alert.setTitle("Rows readable with no session");
         alert.setHeaderText(rowCount + " row" + (rowCount == 1 ? "" : "s") + " came back to a caller with"
                             + " NO session. Show them?");
@@ -1744,7 +1762,7 @@ public final class KbsCliUiApplication extends Application {
 
     /** Names the host and the count, because "are you sure?" on its own tells nobody anything. */
     private boolean confirmCopyPlan(String host) {
-        Alert alert = new Alert(Alert.AlertType.CONFIRMATION);
+        Alert alert = themedAlert(Alert.AlertType.CONFIRMATION);
         alert.setTitle("Copy a plan from " + ServerEndpoint.hostLabel(host));
         alert.setHeaderText("Copy this query plan from " + ServerEndpoint.hostLabel(host) + "?");
         alert.setContentText("A plan prints the values it was run with, and the read scope of the caller it"
@@ -1755,7 +1773,7 @@ public final class KbsCliUiApplication extends Application {
     }
 
     private boolean confirmCopy(int rowCount, String host) {
-        Alert alert = new Alert(Alert.AlertType.CONFIRMATION);
+        Alert alert = themedAlert(Alert.AlertType.CONFIRMATION);
         alert.setTitle("Copy rows from " + ServerEndpoint.hostLabel(host));
         alert.setHeaderText("Copy " + rowCount + " row" + (rowCount == 1 ? "" : "s") + " from "
                             + ServerEndpoint.hostLabel(host) + "?");

@@ -158,11 +158,28 @@ final class Theme {
         DARK.addListener((o, was, dark) -> dress(scene, dark));
     }
 
+    /**
+     * Dresses a scene that will not outlive the current theme — a dialog's.
+     *
+     * <p>Deliberately WITHOUT a listener. Every dialog in this window is modal, so the theme cannot
+     * change while one is open; a listener would therefore never fire, and would instead keep a dismissed
+     * dialog's scene reachable from a static property for the life of the process. Dialogs are opened
+     * repeatedly, so that is a leak that grows.
+     */
+    static void applyOnce(Scene scene) {
+        if (scene != null)
+            stylesheet(scene, DARK.get());
+    }
+
     private static void dress(Scene scene, boolean dark) {
+        stylesheet(scene, dark);
+        INK.set(Color.web(dark ? "#C8C8C8" : "#333333"));
+    }
+
+    private static void stylesheet(Scene scene, boolean dark) {
         if (dark && !scene.getStylesheets().contains(DARK_URI))
             scene.getStylesheets().add(DARK_URI);
         else if (!dark)
             scene.getStylesheets().remove(DARK_URI);
-        INK.set(Color.web(dark ? "#C8C8C8" : "#333333"));
     }
 }
