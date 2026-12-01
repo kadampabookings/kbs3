@@ -7,6 +7,7 @@ import dev.webfx.stack.db.query.cli.DelimitedText;
 import dev.webfx.stack.db.query.cli.DqlEntityTable;
 import dev.webfx.stack.db.query.cli.DqlResult;
 import dev.webfx.stack.db.query.cli.DqlRunner;
+import dev.webfx.stack.db.query.cli.QueryParameters;
 import dev.webfx.stack.db.query.cli.ResultPrinter;
 import dev.webfx.stack.db.query.cli.Scratchpad;
 import dev.webfx.stack.db.query.cli.ServerEndpoint;
@@ -618,7 +619,7 @@ public final class KbsCliUiApplication extends Application {
      *
      * <p>The host comes from the last caller that had one, because a visitor names no server of their own.
      */
-    private Result executeAnonymously(String statement) throws Exception {
+    private Result executeAnonymously(String statement, Object[] parameters, String[] names) throws Exception {
         ServerEndpoint endpoint = windowServer();
         if (endpoint == null)
             throw new IllegalStateException("An anonymous read still needs a server to ask. Name one in the"
@@ -626,7 +627,7 @@ public final class KbsCliUiApplication extends Application {
                 + " from.");
         try (ClientRuntime runtime = KbsCliUiVariablesResolver.connect(endpoint, TIMEOUT_MILLIS)) {
             CallerSession.forgetInheritedSession();
-            DqlResult result = new DqlRunner(KbsDataSource.ID, TIMEOUT_MILLIS).run(statement, new Object[0]);
+            DqlResult result = new DqlRunner(KbsDataSource.ID, TIMEOUT_MILLIS).run(statement, parameters, names);
             DqlEntityTable.Table entities = DqlEntityTable.from(KbsDataSource.ID, statement, result);
             if (entities != null)
                 return new Result(entities.headers(), java.util.List.of(entities.cells()),
@@ -773,17 +774,57 @@ public final class KbsCliUiApplication extends Application {
         }, "kbs-ui-signout").start();
     }
 
+    /**
+     * What was typed for a statement's parameters last time, for as long as this window is open.
+     *
+     * <p>IN MEMORY, NEVER ON DISK — the statement pad is saved to {@code conf/} and this is deliberately
+     * not part of it. The repl states the same rule for itself: a cart uuid or a query parameter is
+     * recallable while it is open and is never written down. A parameter is whatever the operator pasted,
+     * and this tool asks about real people.
+     *
+     * <p>Keyed by the statement, so editing one starts its values afresh rather than carrying a number
+     * from the query it used to be.
+     */
+    private final java.util.Map<String, String[]> lastParameters = new java.util.HashMap<>();
+
     /** Runs off the UI thread, because a bus call blocks and a frozen window tells the operator nothing. */
     private void runStatement() {
         Chosen chosen = chooseStatement();
         if (chosen == null)
             return;
         String statement = chosen.statement();
+        // Read from the compiler the server itself runs, so what is asked for here is what will be bound
+        // there -- and refused before anything is sent when it cannot be: a gap in the numbering binds
+        // every later value to the wrong placeholder, which is a query that runs and answers about
+        // something else.
+        QueryParameters.Found found = QueryParameters.of(KbsDataSource.ID, statement);
+        if (found.problem() != null) {
+            status.setText("✖ " + found.problem());
+            return;
+        }
+        int needed = found.count();
+        Object[] parameters = new Object[needed];
+        String[] names = found.isNamed() ? found.names().toArray(new String[0]) : null;
+        String bound = "";
+        if (needed > 0) {
+            String[] typed = ParameterDialog.ask(stage, statement, found, lastParameters.get(statement));
+            if (typed == null)
+                return;   // cancelled: nothing ran, nothing changed
+            lastParameters.put(statement, typed);
+            StringBuilder shown = new StringBuilder();
+            for (int i = 0; i < needed; i++) {
+                parameters[i] = QueryParameters.asValue(typed[i]);
+                shown.append(i == 0 ? " · " : ", ").append(found.label(i)).append('=').append(clip(typed[i]));
+            }
+            bound = shown.toString();
+        }
+        String boundNote = bound;
+        String[] boundNames = names;
         run.setDisable(true);
         status.setText("Running…");
         new Thread(() -> {
             try {
-                Result result = execute(statement);
+                Result result = execute(statement, parameters, boundNames);
                 boolean anonymous = anonymousCaller;
                 Platform.runLater(() -> {
                     if (anonymous && !result.rows.isEmpty() && !allowAnonymousRows(result.rows.size())) {
@@ -796,7 +837,10 @@ public final class KbsCliUiApplication extends Application {
                         return;
                     }
                     show(result);
-                    status.setText(result.note + chosen.which());
+                    // The values are echoed because the whole point of this window is that what is on
+                    // screen says what produced it: a plausible number from $1=1963 looks exactly like a
+                    // plausible number from $1=1964. Clipped, so one pasted paragraph cannot take the bar.
+                    status.setText(result.note + chosen.which() + boundNote);
                     run.setDisable(false);
                 });
             } catch (Exception e) {
@@ -811,6 +855,12 @@ public final class KbsCliUiApplication extends Application {
     }
 
     private record Result(String[] headers, java.util.List<String[]> rows, String note) {
+    }
+
+    /** A bound value, short enough for a status bar. */
+    private static String clip(String value) {
+        String oneLine = value.replace('\n', ' ').strip();
+        return oneLine.length() <= 20 ? oneLine : oneLine.substring(0, 19) + "…";
     }
 
     /**
@@ -931,9 +981,9 @@ public final class KbsCliUiApplication extends Application {
      * One statement, through exactly the path the terminal takes: the cached session restored into client
      * state, a connection to that session's own server, and the entity table where the statement allows it.
      */
-    private Result execute(String statement) throws Exception {
+    private Result execute(String statement, Object[] parameters, String[] names) throws Exception {
         if (anonymousCaller)
-            return executeAnonymously(statement);
+            return executeAnonymously(statement, parameters, names);
         SessionCache cache = new SessionCache(Path.of("conf"));
         String slot = selectedSlot;
         SessionCache.Entry entry = slot == null
@@ -949,7 +999,7 @@ public final class KbsCliUiApplication extends Application {
         try (ClientRuntime runtime = KbsCliUiVariablesResolver.connect(endpoint, TIMEOUT_MILLIS)) {
             CallerSession.restore(entry, TIMEOUT_MILLIS);
             DqlResult result = new DqlRunner(org.kadampabookings.kbs.cli.config.KbsDataSource.ID, TIMEOUT_MILLIS)
-                .run(statement, new Object[0]);
+                .run(statement, parameters, names);
             DqlEntityTable.Table entities = DqlEntityTable.of(
                 org.kadampabookings.kbs.cli.config.KbsDataSource.ID, statement, result.queryResult());
             if (entities != null)

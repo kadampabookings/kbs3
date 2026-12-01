@@ -19,6 +19,7 @@ import dev.webfx.stack.db.query.cli.SignIn;
 import dev.webfx.stack.orm.domainmodel.DomainClass;
 import dev.webfx.stack.db.query.cli.ServerEndpoint;
 import dev.webfx.stack.db.query.cli.SessionCache;
+import dev.webfx.stack.db.query.cli.QueryParameters;
 import dev.webfx.stack.db.query.cli.SlotNames;
 import one.modality.crm.shared.services.authn.ModalityUserPrincipal;
 import one.modality.crm.shared.services.authn.AuthenticateWithCartCredentials;
@@ -2639,16 +2640,9 @@ public final class KbsCli {
      * nothing: an id sent as a string fails server-side rather than matching.
      */
     static Object asParameter(String value) {
-        String trimmed = value.strip();
-        try {
-            return Integer.valueOf(trimmed);
-        } catch (NumberFormatException notAnInt) {
-            try {
-                return Long.valueOf(trimmed);
-            } catch (NumberFormatException notALong) {
-                return value;
-            }
-        }
+        // SHARED WITH THE WINDOW, which fills the same placeholders from a dialog. Two copies of this rule
+        // would be two tools that answer the same statement differently.
+        return QueryParameters.asValue(value);
     }
 
     private static SessionCache.Entry requireSession(SessionCache cache) throws Exception {
