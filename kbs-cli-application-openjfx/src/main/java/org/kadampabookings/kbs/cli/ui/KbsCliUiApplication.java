@@ -382,6 +382,12 @@ public final class KbsCliUiApplication extends Application {
 
     // ------------------------------------------------------------------ the model browser
 
+    /**
+     * The bar between the class list and the field table, kept because the layout that remembers where
+     * it was left is wired up elsewhere, after the browser has been built.
+     */
+    private SplitPane browserSplit;
+
     private final ListView<DomainClass> classes = new ListView<>();
     private final TableView<DomainField> fields = new TableView<>();
 
@@ -472,7 +478,15 @@ public final class KbsCliUiApplication extends Application {
         caveat.setWrapText(true);
         caveat.setStyle("-fx-text-fill: #555");
 
-        VBox box = new VBox(6, new Label(all.size() + " classes"), filter, classes, fields, caveat);
+        // The two halves of the browser shared the leftover height equally because both grew. Which of
+        // them you want is a question about what you are doing -- scanning 140 class names, or reading
+        // Document's 67 fields -- so it becomes a bar. Each keeps a couple of rows' worth of floor: the
+        // pane has no handle of its own to recover a half that was dragged away.
+        classes.setMinHeight(60);
+        fields.setMinHeight(60);
+        browserSplit = new SplitPane(classes, fields);
+        browserSplit.setOrientation(javafx.geometry.Orientation.VERTICAL);
+        VBox box = new VBox(6, new Label(all.size() + " classes"), filter, browserSplit, caveat);
         box.setPadding(new Insets(10));
         // Without this the box is as wide as its widest child wants to be, the divider clips it, and the
         // caveat — which does wrap — wraps at a width nobody can see and shows one truncated line.
@@ -484,8 +498,7 @@ public final class KbsCliUiApplication extends Application {
         // table, which both want 400px and between them want more than this pane has, were squeezing the
         // caveat down to a single truncated line however correctly it wrapped.
         caveat.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
-        VBox.setVgrow(classes, Priority.ALWAYS);
-        VBox.setVgrow(fields, Priority.ALWAYS);
+        VBox.setVgrow(browserSplit, Priority.ALWAYS);
         return box;
     }
 
@@ -508,20 +521,25 @@ public final class KbsCliUiApplication extends Application {
         WindowLayout layout = new WindowLayout(Path.of("conf"));
         browserWidth = layout.browserWidth();
         double rememberedEditorHeight = layout.editorHeight();
+        double rememberedClassesHeight = layout.classesHeight();
         showBrowser(root, browser, layout.browserShowing());
         Platform.runLater(() -> {
             if (root.getItems().contains(browser))
                 root.setDividerPositions(browserWidth);
             // Set after the first layout pass, for the reason the browser's is: a SplitPane ignores a
-            // divider position given before it knows its own height.
+            // divider position given before it knows its own height. The browser's own bar is set even
+            // when the browser is folded away -- the node tree is intact inside the removed pane, so the
+            // position is there waiting when it is shown again.
             answerSplit.setDividerPositions(rememberedEditorHeight);
+            browserSplit.setDividerPositions(rememberedClassesHeight);
         });
         browserToggle.setOnAction(event -> {
             boolean showing = root.getItems().contains(browser);
             if (showing)
                 browserWidth = root.getDividerPositions()[0];
             showBrowser(root, browser, !showing);
-            layout.save(!showing, browserWidth, editorHeightOf(answerSplit));
+            layout.save(!showing, browserWidth, dividerOf(answerSplit, WindowLayout.DEFAULT_EDITOR_HEIGHT),
+                        dividerOf(browserSplit, WindowLayout.DEFAULT_CLASSES_HEIGHT));
         });
         // The width is only known while the browser is open, and the operator drags it long after the
         // last toggle -- so the way out is the other moment worth writing it down. The bar between the
@@ -529,14 +547,17 @@ public final class KbsCliUiApplication extends Application {
         stage.addEventHandler(javafx.stage.WindowEvent.WINDOW_HIDING, event -> {
             boolean showing = root.getItems().contains(browser);
             layout.save(showing, showing ? root.getDividerPositions()[0] : browserWidth,
-                        editorHeightOf(answerSplit));
+                        dividerOf(answerSplit, WindowLayout.DEFAULT_EDITOR_HEIGHT),
+                        dividerOf(browserSplit, WindowLayout.DEFAULT_CLASSES_HEIGHT));
         });
     }
 
-    /** Where the bar is, or the default before the pane has ever been laid out. */
-    private static double editorHeightOf(SplitPane answerSplit) {
-        double[] dividers = answerSplit.getDividerPositions();
-        return dividers.length == 0 ? WindowLayout.DEFAULT_EDITOR_HEIGHT : dividers[0];
+    /** Where a bar is, or the given default before that pane has ever been laid out. */
+    private static double dividerOf(SplitPane split, double fallback) {
+        if (split == null)
+            return fallback;
+        double[] dividers = split.getDividerPositions();
+        return dividers.length == 0 ? fallback : dividers[0];
     }
 
     /**
