@@ -6,9 +6,13 @@
 module kbs.cli.application {
 
     // Direct dependencies modules
+    requires webfx.stack.com.bus.call;
     requires webfx.stack.db.query.cli;
+    requires webfx.stack.db.querypush;
+    requires webfx.stack.db.querypush.buscall;
 
     // Exported packages
+    exports org.kadampabookings.kbs.cli.analyze;
     exports org.kadampabookings.kbs.cli.config;
     exports org.kadampabookings.kbs.cli.readscope;
 

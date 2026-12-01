@@ -1,4 +1,4 @@
-package org.kadampabookings.kbs.cli.ui;
+package org.kadampabookings.kbs.cli.analyze;
 
 import dev.webfx.stack.com.bus.call.BusCallService;
 import dev.webfx.stack.db.query.cli.ClientRuntime;
@@ -28,7 +28,7 @@ import dev.webfx.stack.db.querypush.buscall.QueryPushServiceBusAddress;
  *
  * @author Claude Code
  */
-final class DqlAnalyze {
+public final class DqlAnalyze {
 
     private DqlAnalyze() {
     }
@@ -38,7 +38,7 @@ final class DqlAnalyze {
      *
      * @return TRUE when armed; the call fails when the server refuses, which is a refusal to report
      */
-    static Boolean arm(String dql, long timeoutMillis) {
+    public static Boolean arm(String dql, long timeoutMillis) {
         return ClientRuntime.await(
             BusCallService.call(QueryPushServiceBusAddress.ARM_DQL_ANALYZE_METHOD_ADDRESS, dql),
             timeoutMillis, "Arming the analysis");
@@ -50,14 +50,14 @@ final class DqlAnalyze {
      * <p>Status is {@code ready} with a plan, {@code pending} while the capture is in flight, {@code armed}
      * while the run is still awaited, and {@code none} when nothing matches.
      */
-    static SqlAnalyzeResultInfo read(String dql, long timeoutMillis) {
+    public static SqlAnalyzeResultInfo read(String dql, long timeoutMillis) {
         return ClientRuntime.await(
             BusCallService.call(QueryPushServiceBusAddress.GET_DQL_ANALYZE_RESULT_METHOD_ADDRESS, dql),
             timeoutMillis, "Collecting the analysis");
     }
 
     /** Whether a result is worth waiting longer for, as opposed to being the answer. */
-    static boolean stillComing(SqlAnalyzeResultInfo result) {
+    public static boolean stillComing(SqlAnalyzeResultInfo result) {
         if (result == null)
             return false;
         String status = result.getStatus();

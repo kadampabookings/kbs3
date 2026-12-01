@@ -1,6 +1,5 @@
 package org.kadampabookings.kbs.cli.ui;
 
-import dev.webfx.stack.db.query.cli.Audience;
 import dev.webfx.stack.db.query.cli.CallerSession;
 import dev.webfx.stack.db.query.cli.ClientRuntime;
 import dev.webfx.stack.db.query.cli.DelimitedText;
@@ -20,6 +19,7 @@ import dev.webfx.stack.db.query.cli.SessionCache;
 import dev.webfx.stack.db.query.cli.DomainModelDescription;
 import dev.webfx.stack.orm.domainmodel.DomainClass;
 import dev.webfx.stack.orm.domainmodel.DomainField;
+import org.kadampabookings.kbs.cli.analyze.DqlAnalyze;
 import org.kadampabookings.kbs.cli.config.KbsDataSource;
 import javafx.animation.PauseTransition;
 import javafx.application.Application;
