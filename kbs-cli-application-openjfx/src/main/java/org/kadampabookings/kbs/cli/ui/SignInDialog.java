@@ -7,6 +7,7 @@ import dev.webfx.stack.db.query.cli.DeviceLoginApproval;
 import dev.webfx.stack.db.query.cli.DeviceLoginTicket;
 import dev.webfx.stack.db.query.cli.ServerEndpoint;
 import dev.webfx.stack.db.query.cli.SessionCache;
+import dev.webfx.stack.db.query.cli.SlotNames;
 import dev.webfx.stack.db.query.cli.SignIn;
 import javafx.application.Platform;
 import javafx.geometry.Insets;
@@ -70,6 +71,12 @@ final class SignInDialog {
 
     private static final long TIMEOUT_MILLIS = 30_000;
 
+    /**
+     * What a guest session is recorded as — the same word the terminal uses, and NEVER the email the cart
+     * link belongs to. {@link SlotNames#GUEST} is the drawer it goes in; this is the name on it.
+     */
+    private static final String GUEST_LABEL = "guest";
+
     private final Stage stage = new Stage();
 
     /**
@@ -80,8 +87,64 @@ final class SignInDialog {
      * now; this just signs in where it says.
      */
     private final ServerEndpoint server;
-    private final ComboBox<Audience> audience = new ComboBox<>();
-    private final TextField slot = new TextField("default");
+    /**
+     * One line of the "Sign in as" picker: an arm, and what a session opened on it should be called.
+     *
+     * <p><b>Not quite an audience picker</b>, which is why it is not labelled one. Three entries name an
+     * arm; {@code super} adds a claim about the account and {@code guest} names a caller the arm does not
+     * describe. A guest still HAS an arm — the cart page's front-office one, which is carried and sent —
+     * but calling the control "Audience" with {@code guest} in it would be a category error.
+     *
+     * <p>One thing the window gives up for that: a BACK-OFFICE guest, which {@code guestLogin} keeps on
+     * purpose because the server does not enforce the arm for guests. {@code kbs guest --audience
+     * back-office} still reaches it.
+     *
+     * <p><b>Labelled with the CLI's own option value</b> — {@code back-office}, not {@code BACK_OFFICE}.
+     * The picker used to render {@link Audience} itself, so it showed the Java constant's name, which is
+     * nowhere in the documentation and is not what anybody types after {@code --audience}. Taken from
+     * {@link Audience#optionValue()} rather than written out, so the two cannot drift.
+     *
+     * <p><b>And with the slot it will fill</b> — {@code front-office (fo)}, {@code back-office (bo)},
+     * {@code back-office (super)} — which turns the picker into the one place the convention is visible
+     * before it is used. The parenthetical is {@link SlotNames#suggested} rather than three written-out
+     * strings, so no entry can advertise a drawer the code would not actually name.
+     *
+     * <p>The third entry is a shortcut for typing {@code super} in the slot field, and nothing more: see
+     * {@link SlotNames} on why that stays the operator's claim.
+     *
+     * <p>It goes stale in one harmless way: type your own slot name and the parenthetical still shows the
+     * suggestion. Left alone deliberately — a label that rewrites itself from another field is worse than
+     * one that stands still, and the field it would be contradicting is immediately below it.
+     */
+    private record AudienceChoice(Audience audience, SlotNames.Purpose purpose, String label) {
+
+        static AudienceChoice of(Audience audience, SlotNames.Purpose purpose) {
+            // A guest is named for what it IS, not for the arm it happens to hold: the entry reads exactly
+            // what the session will be recorded as. The arm is still carried, and still sent.
+            String what = purpose == SlotNames.Purpose.GUEST_SESSION ? GUEST_LABEL : audience.optionValue();
+            return new AudienceChoice(audience, purpose,
+                                      what + " (" + SlotNames.suggested(audience, purpose) + ")");
+        }
+
+        @Override
+        public String toString() {
+            return label;   // what the ComboBox renders, in the absence of a cell factory
+        }
+    }
+
+    private final ComboBox<AudienceChoice> audience = new ComboBox<>();
+    private final TextField slot = new TextField();
+
+    /**
+     * Whether the operator has typed in the slot field.
+     *
+     * <p>Two things turn on it, and both mirror what {@code --as} does in the terminal. The tool stops
+     * filling the field once somebody has made it theirs, so switching arm or tab cannot overwrite a name
+     * they chose; and a name they chose may replace whatever is in that slot, while one the tool filled in
+     * may not — "an unqualified signin cannot overwrite an identity you did not name" is the same guarantee
+     * on both front ends.
+     */
+    private boolean slotTyped;
     private final Label message = new Label();
     private final Consumer<String> onSignedIn;
 
@@ -103,20 +166,47 @@ final class SignInDialog {
         this.onSignedIn = onSignedIn;
         this.openInBrowser = openInBrowser;
         this.server = server;
-        audience.getItems().addAll(Audience.FRONT_OFFICE, Audience.BACK_OFFICE);
-        audience.setValue(Audience.BACK_OFFICE);
+        // MOST USED FIRST, and therefore the default: this tool exists to be driven by somebody holding a
+        // super-administrator session. No front-office super user — an administrator works in the back
+        // office, and an entry nobody would pick is an entry somebody picks by accident.
+        //
+        // A 'super' default cannot cost anything, which is why it can be the default at all: the name is a
+        // hint, the server decides on every call, and a 'super' slot holding an ordinary account gets the
+        // ordinary refusal rather than any authority it did not have.
+        audience.getItems().addAll(
+            AudienceChoice.of(Audience.BACK_OFFICE, SlotNames.Purpose.SUPER_ADMINISTRATOR),
+            AudienceChoice.of(Audience.BACK_OFFICE, SlotNames.Purpose.ORDINARY),
+            AudienceChoice.of(Audience.FRONT_OFFICE, SlotNames.Purpose.ORDINARY),
+            AudienceChoice.of(Audience.FRONT_OFFICE, SlotNames.Purpose.GUEST_SESSION));
+        audience.setValue(audience.getItems().get(0));
         message.setWrapText(true);
         message.setMaxWidth(560);
 
-        TabPane methods = new TabPane(browserTab(), passwordTab(), guestTab());
+        // The two CREDENTIAL methods. A cart link is not one of them — it is a whole caller, which is why
+        // it left this bar for the picker above: "guest" answers "signing in as what", and the tabs answer
+        // "with what", which are different questions that shared one control for as long as there were
+        // three tabs.
+        TabPane methods = new TabPane(browserTab(), passwordTab());
         methods.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
+        VBox guest = guestBox();
+        VBox methodArea = new VBox();
+
+        // The slot follows the picker — 'super', 'bo', 'fo', 'g' — until somebody types, and then it is
+        // theirs. Registered before the first fill so that fill clears the flag its own setText raises.
+        slot.textProperty().addListener((o, was, now) -> slotTyped = true);
+        Runnable followPicker = () -> {
+            fillSlot(SlotNames.suggested(arm(), purpose()));
+            methodArea.getChildren().setAll(purpose() == SlotNames.Purpose.GUEST_SESSION ? guest : methods);
+        };
+        audience.valueProperty().addListener((o, was, now) -> followPicker.run());
+        followPicker.run();
 
         VBox common = new VBox(6,
             new Label("Signing in to " + server.describe()),
-            labelled("Arm", audience),
+            labelled("Sign in as", audience),
             labelled("Cache as slot", slot));
 
-        VBox root = new VBox(10, common, methods, message);
+        VBox root = new VBox(10, common, methodArea, message);
         root.setPadding(new Insets(12));
         stage.setTitle("Sign in");
         stage.initOwner(owner);
@@ -171,12 +261,13 @@ final class SignInDialog {
                             + " session you want.");
         });
         start.setOnAction(e -> {
-            Audience arm = audience.getValue();
+            Audience arm = arm();
             String slotName = slot.getText().trim();
             ServerEndpoint endpoint = endpoint();
             if (endpoint == null)
                 return;
-            String problem = SessionCache.slotNameProblem(slotName);
+            String label = deviceLabel(slotName);
+            String problem = slotProblem(slotName, label, arm, endpoint);
             if (problem != null) {
                 message.setText("✖ " + problem);
                 return;
@@ -206,11 +297,11 @@ final class SignInDialog {
                     });
                     long waitMillis = (ticket.expiresInSeconds() + 10) * 1000L;
                     CallerSession session = CallerSession.awaitPushedSession(
-                        slotName, arm, waitMillis);
+                        label, arm, waitMillis);
                     if (session == null)
                         throw new IllegalStateException("Nothing was approved. The request has expired —"
                                                         + " ask for a new code.");
-                    SessionCache.Entry entry = SignIn.accept(session, slotName, arm, endpoint, TIMEOUT_MILLIS);
+                    SessionCache.Entry entry = SignIn.accept(session, label, arm, endpoint, TIMEOUT_MILLIS);
                     store(slotName, entry);
                 } catch (Exception failure) {
                     fail(failure);
@@ -242,7 +333,7 @@ final class SignInDialog {
                 message.setText("✖ A username is needed before a code can be sent to it.");
                 return;
             }
-            Audience arm = audience.getValue();
+            Audience arm = arm();
             sendCode.setDisable(true);
             run(() -> {
                 try (ClientRuntime runtime = KbsCliUiVariablesResolver.connect(endpoint, TIMEOUT_MILLIS)) {
@@ -269,12 +360,12 @@ final class SignInDialog {
                 return;
             String name = username.getText().trim();
             String slotName = slot.getText().trim();
-            String problem = SessionCache.slotNameProblem(slotName);
+            Audience arm = arm();
+            String problem = slotProblem(slotName, name, arm, endpoint);
             if (name.isEmpty() || secret.getText().isEmpty() || problem != null) {
                 message.setText("✖ " + (problem != null ? problem : "A username and a secret are needed."));
                 return;
             }
-            Audience arm = audience.getValue();
             boolean code = usingCode[0];
             // Copied into a char[] so that THIS copy can be cleared. The String the field holds cannot be,
             // which is the honest cost of a password box and is why the browser tab is first.
@@ -305,7 +396,7 @@ final class SignInDialog {
         return new Tab("Password", box);
     }
 
-    private Tab guestTab() {
+    private VBox guestBox() {
         PasswordField cart = new PasswordField();
         Button signIn = new Button("Redeem the cart link");
         signIn.setOnAction(e -> {
@@ -313,12 +404,12 @@ final class SignInDialog {
             if (endpoint == null)
                 return;
             String slotName = slot.getText().trim();
-            String problem = SessionCache.slotNameProblem(slotName);
+            Audience arm = arm();
+            String problem = slotProblem(slotName, GUEST_LABEL, arm, endpoint);
             if (cart.getText().isBlank() || problem != null) {
                 message.setText("✖ " + (problem != null ? problem : "A cart uuid is needed."));
                 return;
             }
-            Audience arm = audience.getValue();
             char[] uuid = cart.getText().toCharArray();
             cart.clear();
             signIn.setDisable(true);
@@ -327,13 +418,13 @@ final class SignInDialog {
                     String before = CallerSession.currentToken();
                     CallerSession.callWithAudience(new AuthenticateWithCartCredentials(new String(uuid)),
                                                    arm, TIMEOUT_MILLIS, "Redeeming a cart link");
-                    CallerSession session = CallerSession.awaitPushedSession("guest", arm, TIMEOUT_MILLIS,
+                    CallerSession session = CallerSession.awaitPushedSession(GUEST_LABEL, arm, TIMEOUT_MILLIS,
                                                                              before);
                     if (session == null)
                         throw new IllegalStateException("The cart link was accepted but no session arrived."
                             + " The gateway pushes it to this run's address, so this is a delivery failure"
                             + " rather than a refusal.");
-                    store(slotName, SignIn.accept(session, "guest", arm, endpoint, TIMEOUT_MILLIS));
+                    store(slotName, SignIn.accept(session, GUEST_LABEL, arm, endpoint, TIMEOUT_MILLIS));
                 } catch (Exception failure) {
                     fail(failure);
                 } finally {
@@ -352,7 +443,7 @@ final class SignInDialog {
                       + " link when the cart has none. Staging, not production. The address it belongs to is"
                       + " never shown or logged."));
         box.setPadding(new Insets(10));
-        return new Tab("Guest (cart link)", box);
+        return box;
     }
 
     /** One place that touches the clipboard, so both buttons behave the same way. */
@@ -362,6 +453,75 @@ final class SignInDialog {
         ClipboardContent content = new ClipboardContent();
         content.putString(text);
         Clipboard.getSystemClipboard().setContent(content);
+    }
+
+    // ------------------------------------------------------------------ the slot
+
+    /** The arm the picker is on. One place, so the three handlers cannot disagree about it. */
+    private Audience arm() {
+        return audience.getValue().audience();
+    }
+
+    /**
+     * What the picker says this sign-in is for.
+     *
+     * <p>One control answers it now. While the guest was a tab, this had to reconcile two controls that
+     * could disagree — a cart link redeemed under "back-office (super)" is a guest, not an administrator —
+     * and a rule like that is only ever as reliable as the next person who reads it.
+     */
+    private SlotNames.Purpose purpose() {
+        return audience.getValue().purpose();
+    }
+
+    /** Puts the suggested name in the field, unless the operator has made the field theirs. */
+    private void fillSlot(String suggestion) {
+        if (slotTyped)
+            return;
+        slot.setText(suggestion);
+        slotTyped = false;   // the text listener fired on that setText; this undoes it
+    }
+
+    /**
+     * Why this sign-in cannot go in that slot, or null when it can.
+     *
+     * <p>Both halves of the same question: whether the name is usable at all, and whether taking it would
+     * end somebody else's session. The second applies only to a name the tool filled in — see
+     * {@link #slotTyped}.
+     *
+     * @param username what the slot will record afterwards, which is what the occupancy check compares
+     */
+    private String slotProblem(String slotName, String username, Audience arm, ServerEndpoint endpoint) {
+        String problem = SessionCache.slotNameProblem(slotName);
+        if (problem != null)
+            return problem;
+        if (slotTyped)
+            return null;
+        try {
+            SessionCache.Entry held =
+                new SessionCache(Path.of("conf")).load(System.currentTimeMillis(), slotName);
+            String taken = SlotNames.occupantProblem(slotName, held, username, arm, endpoint.describe());
+            return taken == null ? null : taken + ". Type another name above, or sign that session out first.";
+        } catch (Exception e) {
+            // FAIL CLOSED, which is what the terminal does by letting the IOException out of slotToWrite.
+            // The one case SessionCache throws on rather than returning null is an OVER-PERMISSIVE file —
+            // it refuses to read a world-readable token cache instead of quietly using it — and that is
+            // exactly the moment an unchecked write could end somebody else's session. Said out loud, so
+            // the operator fixes the file rather than wondering why the button does nothing.
+            return "The session cache could not be read, so this cannot tell whether '" + slotName
+                   + "' is free: " + (e.getMessage() == null ? e.toString() : e.getMessage());
+        }
+    }
+
+    /**
+     * What a device login records as the caller.
+     *
+     * <p>The slot name serves when the operator chose it — having gone to the trouble of calling this
+     * identity {@code org-1}, nobody wants it recorded as "(approved in a browser)". A name the TOOL filled
+     * in has earned nothing of the sort: a caller label reading {@code bo} would say only what the arm
+     * beside it already says, and the picker would read {@code bo · bo}.
+     */
+    private String deviceLabel(String slotName) {
+        return slotTyped ? slotName : "(approved in a browser)";
     }
 
     // ------------------------------------------------------------------ the shared ending

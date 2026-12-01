@@ -19,6 +19,7 @@ import dev.webfx.stack.db.query.cli.SignIn;
 import dev.webfx.stack.orm.domainmodel.DomainClass;
 import dev.webfx.stack.db.query.cli.ServerEndpoint;
 import dev.webfx.stack.db.query.cli.SessionCache;
+import dev.webfx.stack.db.query.cli.SlotNames;
 import one.modality.crm.shared.services.authn.ModalityUserPrincipal;
 import one.modality.crm.shared.services.authn.AuthenticateWithCartCredentials;
 import one.modality.crm.shared.services.authn.RequestDeviceLoginCredentials;
@@ -180,6 +181,9 @@ public final class KbsCli {
             throw new IllegalArgumentException("No username was given.");
 
         SessionCache cache = new SessionCache(confDirectory);
+        // Before the connection and before the password prompt: a sign-in that cannot be cached where it is
+        // going should cost the operator a sentence, not a password and a round trip.
+        String slot = slotToWrite(parsed, cache, username, audience, SlotNames.Purpose.ORDINARY, endpoint);
         // A verification code is read exactly as a password is - from a terminal, into a char[] this method
         // clears, never from the command line. It mints a session, so it IS a credential; that it is six
         // digits and dies in minutes makes it short-lived, not harmless.
@@ -201,11 +205,11 @@ public final class KbsCli {
                 (withCode ? "Verification code for " : "Password for ") + username + ": ");
             // The arm is confirmed and a wrong one signed out without being cached, in SignIn.accept,
             // which is the same ending the window uses. See it for why that must not be written twice.
-            cache.store(slotFor(parsed), SignIn.withPassword(username, secret, withCode, audience,
-                                                             endpoint, timeout(parsed)));
+            cache.store(slot, SignIn.withPassword(username, secret, withCode, audience,
+                                                  endpoint, timeout(parsed)));
             System.out.println("Signed in as " + username + ", confirmed " + audience.optionValue()
                                + " (read back from the server's own token signature).");
-            System.out.println("Cached as '" + slotFor(parsed) + "' for "
+            System.out.println("Cached as '" + slot + "' for "
                                + SessionCache.TTL_MILLIS / 60000 + " minutes in "
                                + cache.file() + " — a live session token; mode 600.");
             return EXIT_OK;
@@ -306,6 +310,8 @@ public final class KbsCli {
         String askedArm = parsed.value("audience", Audience.FRONT_OFFICE.optionValue());
         Audience audience = audienceOf(askedArm);
         SessionCache cache = new SessionCache(confDirectory);
+        // Settled before the cart link is even typed, for the reason signIn gives.
+        String slot = slotToWrite(parsed, cache, GUEST_CALLER, audience, SlotNames.Purpose.GUEST_SESSION, endpoint);
         // READ AS A PASSWORD IS, never from the command line — the rule this file already states for a
         // verification code, and for the same reason: this string MINTS A SESSION, so it is a credential
         // whatever else it is. As an option it went into the shell's history for good and stood in `ps`
@@ -346,8 +352,7 @@ public final class KbsCli {
             // The guest session's arm comes from the backoffice flag the CLIENT carried, and this
             // executable carries neither. SignIn.accept ends a session whose arm is not the one asked for
             // rather than caching it — see it for why that ending is written once.
-            cache.store(slotFor(parsed),
-                        SignIn.accept(session, GUEST_CALLER, audience, endpoint, timeout(parsed)));
+            cache.store(slot, SignIn.accept(session, GUEST_CALLER, audience, endpoint, timeout(parsed)));
             System.out.println();
             System.out.println("Signed in as a guest, confirmed " + audience.optionValue()
                                + " (read back from the server's own token signature)."
@@ -358,7 +363,7 @@ public final class KbsCli {
                                       : ""));
             System.out.println("The address this identity belongs to is NOT printed and NOT logged; the"
                                + " caller is recorded as \"" + GUEST_CALLER + "\", as the server records it.");
-            System.out.println("Cached as '" + slotFor(parsed) + "' in " + cache.file()
+            System.out.println("Cached as '" + slot + "' in " + cache.file()
                                + " — a live session token; mode 600.");
             return EXIT_OK;
         } finally {
@@ -384,10 +389,17 @@ public final class KbsCli {
         // word, because it means the same thing on every command; the label is particular to this one. When
         // a slot IS named and no label is, the slot name serves: having gone to the trouble of calling this
         // identity 'org-1', nobody wants it recorded as "(approved in a browser)".
-        String slot = slotOf(parsed);
-        String label = parsed.value("label", slot != null ? slot : "(approved in a browser)");
+        //
+        // A DERIVED slot name does not serve as the label, and the sentence above says why: it is the
+        // operator's trouble that earns it. Nobody called this identity 'bo' on purpose, and 'bo' as a
+        // caller label says nothing the confirmed arm beside it does not.
+        String namedSlot = slotOf(parsed);
+        String label = parsed.value("label", namedSlot != null ? namedSlot : "(approved in a browser)");
 
         SessionCache cache = new SessionCache(confDirectory);
+        // Settled before anybody is asked to approve anything, for the reason signIn gives. The label is
+        // what the slot will record, so it is what the occupancy check compares.
+        String slot = slotToWrite(parsed, cache, label, audience, SlotNames.Purpose.ORDINARY, endpoint);
 
         try (ClientRuntime runtime = ClientRuntime.connect(endpoint, DATA_SOURCE_ID, timeout(parsed))) {
             Object reply = CallerSession.callWithAudience(
@@ -436,12 +448,12 @@ public final class KbsCli {
             // The arm comes from the APPROVING session, so a wrong one here is the honest outcome when a
             // factored account approves from the recovery-only session its mailbox buys. SignIn.accept
             // ends it server-side rather than caching it.
-            cache.store(slotFor(parsed), SignIn.accept(session, label, audience, endpoint, timeout(parsed)));
+            cache.store(slot, SignIn.accept(session, label, audience, endpoint, timeout(parsed)));
             System.out.println();
             System.out.println("Approved, confirmed " + audience.optionValue()
                                + " (read back from the server's own token signature).");
             System.out.println("READ-ONLY and capped at thirty minutes by the server, whatever this cache says.");
-            System.out.println("Cached as '" + slotFor(parsed) + "' in " + cache.file()
+            System.out.println("Cached as '" + slot + "' in " + cache.file()
                                + " — a live session token; mode 600.");
             return EXIT_OK;
         }
@@ -1122,6 +1134,11 @@ public final class KbsCli {
      * a prompt that goes on naming it would be the same mistake in a smaller place. A cache that cannot be
      * read at all still gets a prompt: refusing to print one would end the session over a file the operator
      * may be about to fix.
+     *
+     * <p><b>The slot AND who is in it</b>, since the naming convention made the slot mean something:
+     * {@code bo:alice@staging>}. The slot alone said which drawer and not which person, which was tolerable
+     * while every drawer was called {@code default} and is not now that a drawer claims an arm — a {@code bo}
+     * holding the wrong colleague is precisely the confusion this prompt exists to prevent.
      */
     private static String replPrompt(SessionCache cache, boolean anonymous, String sessionServer) {
         if (anonymous)
@@ -1132,10 +1149,37 @@ public final class KbsCli {
                 return "nobody@" + hostLabel(sessionServer) + "> ";
             // The SLOT's own server, not the session's: they agree inside a repl, and when they somehow do
             // not, the one that matters is where this identity's token will be presented.
-            return cache.currentSlot() + "@" + hostLabel(entry.server()) + "> ";
+            return promptCaller(cache.currentSlot(), entry.username())
+                   + "@" + hostLabel(entry.server()) + "> ";
         } catch (Exception e) {
             return "?@" + hostLabel(sessionServer) + "> ";
         }
+    }
+
+    /** How much of a caller a prompt carries before clipping it. Fits "(approved in a browser)" whole. */
+    private static final int PROMPT_CALLER_MAX = 24;
+
+    /**
+     * The {@code slot:who} half of a prompt.
+     *
+     * <h3>The local part, not the whole username</h3>
+     *
+     * <p>Usernames here are email addresses, so the whole one gives {@code bo:alice@kadampa.net@staging>} —
+     * two {@code @} in a prompt, and the one that matters least is the one in the middle. The local part
+     * reads as intended and loses nothing that distinguishes one prompt line from another: a slot holds one
+     * session, so the slot in front of it has already done the disambiguating.
+     *
+     * <p>Clipped rather than allowed to run: a device login's label is free text an operator can make as long
+     * as they like, and a prompt is not the place to find that out.
+     */
+    static String promptCaller(String slot, String username) {
+        String who = username == null || username.isBlank() ? "?" : username;
+        int at = who.indexOf('@');
+        if (at > 0)
+            who = who.substring(0, at);
+        if (who.length() > PROMPT_CALLER_MAX)
+            who = who.substring(0, PROMPT_CALLER_MAX - 1) + "…";
+        return slot + ":" + who;
     }
 
     /** One line at a time: from a terminal that can edit and remember, or from a plain stream. */
@@ -2408,9 +2452,35 @@ public final class KbsCli {
      * and the tool is for holding several at once. {@code default} is also what a single-identity user
      * silently uses for ever without learning that slots exist.
      */
-    private static String slotFor(CliArgs parsed) {
-        String slot = slotOf(parsed);
-        return slot == null ? SessionCache.DEFAULT_SLOT : slot;
+    /**
+     * Which slot a sign-in writes: the one named, or the one the arm implies — refused when that would
+     * replace somebody.
+     *
+     * <h3>Why the refusal applies to the DERIVED name only</h3>
+     *
+     * <p>The guarantee in the help is that an unqualified signin cannot overwrite an identity you did not
+     * name. {@code --as bo} NAMES it, so an operator who types that has consented and gets what they asked
+     * for. Without it the tool picks the drawer itself, which is the case the guarantee is about: a derived
+     * {@code bo} reaching into a named drawer and quietly ending alice's session is exactly what writing
+     * only {@code default} used to make impossible. So the derived name is taken when the slot is free or
+     * holds the same identity, and otherwise this refuses before any network call and says who is in there.
+     *
+     * <p>{@code username} is the label that will be CACHED, which for a device login is the operator's
+     * {@code --label} and not whoever ends up approving: the comparison has to be against what the slot
+     * will say afterwards, or a slot would refuse itself on the next run.
+     */
+    private static String slotToWrite(CliArgs parsed, SessionCache cache, String username, Audience arm,
+                                      SlotNames.Purpose purpose, ServerEndpoint endpoint) throws IOException {
+        String named = slotOf(parsed);
+        if (named != null)
+            return named;
+        String slot = SlotNames.suggested(arm, purpose);
+        String problem = SlotNames.occupantProblem(slot, cache.load(System.currentTimeMillis(), slot),
+                                                   username, arm, endpoint.describe());
+        if (problem != null)
+            throw new IllegalStateException(
+                problem + ". '--as <name>' caches this session beside it; '--as " + slot + "' replaces it.");
+        return slot;
     }
 
     /**
@@ -2853,8 +2923,13 @@ public final class KbsCli {
                                        rather than promoting whichever slot is left
 
               --as <slot>              on signin, device-login and guest: which slot to cache the session
-                                       in ('default' when not said, never 'whichever is current', so an
-                                       unqualified signin cannot overwrite an identity you did not name).
+                                       in. Not said, the ARM names it — 'fo', 'bo', or 'g' for a guest —
+                                       never 'whichever is current', and a slot already holding somebody
+                                       else REFUSES rather than replaces, so an unqualified signin still
+                                       cannot overwrite an identity you did not name. Naming one is
+                                       consent: '--as bo' replaces what is in 'bo'. By convention 'super'
+                                       holds a super administrator — a hint for the operator and for the
+                                       tool, and a claim the server never takes on trust.
                                        On probe and query: which identity to ask as, for one command,
                                        without changing the current one. On repl: which to start in.
                                        (status lists them all, so it takes none.) Slot names are
