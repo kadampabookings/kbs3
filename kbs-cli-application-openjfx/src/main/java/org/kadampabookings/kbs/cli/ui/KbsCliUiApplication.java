@@ -23,6 +23,8 @@ import org.kadampabookings.kbs.cli.config.KbsDataSource;
 import javafx.animation.PauseTransition;
 import javafx.application.Application;
 import javafx.application.Platform;
+import javafx.beans.property.BooleanProperty;
+import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.property.SimpleStringProperty;
 import javafx.geometry.Insets;
 import javafx.scene.Scene;
@@ -33,6 +35,7 @@ import javafx.scene.control.ButtonType;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.CheckBox;
 import javafx.scene.control.Label;
+import javafx.scene.control.Spinner;
 import javafx.scene.control.ToggleButton;
 import javafx.scene.control.ListCell;
 import javafx.scene.control.ListView;
@@ -90,7 +93,16 @@ import java.util.List;
  */
 public final class KbsCliUiApplication extends Application {
 
-    private static final long TIMEOUT_MILLIS = 30_000;
+    /**
+     * How long a statement may take, in milliseconds.
+     *
+     * <p>A mutable static rather than the constant it was, because it is now the operator's to set and is
+     * read from background threads as well as the FX one. Static because every caller already used it
+     * that way, and there is exactly one window per process — the bus is a process-wide singleton, which
+     * is the same reason this tool pins itself to one server.
+     */
+    private static volatile long timeoutMillis =
+        WindowLayout.DEFAULT_TIMEOUT_SECONDS * 1000L;
 
     /**
      * Which identity THIS WINDOW asks as. Volatile because {@link #execute} reads it on a query thread.
@@ -181,7 +193,7 @@ public final class KbsCliUiApplication extends Application {
 
     /** The chrome whose colours are decided in Java and so must be re-applied when the theme flips. */
     private HBox resultBar, toolBar;
-    private Label caveat, settingsNote;
+    private Label caveat, settingsNote, anonymousRowsState;
 
     /** Where the divider was when the browser was last folded away, so it comes back the same width. */
     private double browserWidth = WindowLayout.DEFAULT_WIDTH;
@@ -213,7 +225,7 @@ public final class KbsCliUiApplication extends Application {
      * read to, and what a signed-out caller can reach is BY DEFINITION exposed — so those rows are the
      * likeliest of any in this tool to hold somebody's details, and the count is usually the finding.
      */
-    private boolean anonymousRowsAllowed;
+    private final BooleanProperty anonymousRowsAllowed = new SimpleBooleanProperty();
     /** The app's own name, which the title carries after whoever is signed in. */
     private static final String WINDOW_TITLE = "KBS read-scope client";
 
@@ -522,6 +534,10 @@ public final class KbsCliUiApplication extends Application {
         Scene scene = new Scene(shell, 1200, 700);
         // The theme is read before the window is shown, so a dark window opens dark rather than flashing
         // white and then settling -- and apply() keeps listening, which is what makes the checkbox live.
+        // The remembered preferences, applied before the window is shown so none of them is visibly
+        // corrected a moment later.
+        statementBox.setFontSize(layout.editorFontSize());
+        timeoutMillis = layout.statementTimeoutSeconds() * 1000L;
         Theme.DARK.set(layout.darkMode());
         Theme.apply(scene);
         // The chrome's colours were computed while the controls were being built, which is BEFORE the
@@ -746,6 +762,24 @@ public final class KbsCliUiApplication extends Application {
         };
     }
 
+    /**
+     * What the Settings view says about the anonymous-rows speed bump.
+     *
+     * <p>Separate from the control so it can be read without a toolkit. The state it describes can only
+     * be reached in a running window by confirming a real anonymous read, which this tool is not allowed
+     * to do against a live server — so the words, which are the part that can be wrong in a way that
+     * matters, are checked here instead of being taken on trust.
+     *
+     * <p>Both sentences name the condition rather than the setting: "a read with NO session" is what the
+     * operator is deciding about, and "each window" is the part that makes it a speed bump rather than a
+     * preference.
+     */
+    static String anonymousRowsDescription(boolean allowed) {
+        return allowed
+            ? "Rows from a read with NO session are being shown in this window."
+            : "Rows from a read with NO session are not shown until you confirm it, each window.";
+    }
+
     /** The window's name: who it asks as, then what it is. */
     private static String titleFor(String caller) {
         return caller == null || caller.isBlank() ? WINDOW_TITLE : caller + " — " + WINDOW_TITLE;
@@ -807,12 +841,77 @@ public final class KbsCliUiApplication extends Application {
         // window came back dark with the box unticked, each disagreeing about a fact they both show.
         // A binding has no such moment -- the box is a VIEW of the property, in both directions.
         dark.selectedProperty().bindBidirectional(Theme.DARK);
+
+        Spinner<Integer> font = new Spinner<>(WindowLayout.MIN_EDITOR_FONT_SIZE,
+            WindowLayout.MAX_EDITOR_FONT_SIZE, layout.editorFontSize());
+        font.setPrefWidth(80);
+        font.valueProperty().addListener((o, was, points) -> {
+            statementBox.setFontSize(points);
+            layout.saveEditorFontSize(points);
+        });
+
+        Spinner<Integer> timeout = new Spinner<>(WindowLayout.MIN_TIMEOUT_SECONDS,
+            WindowLayout.MAX_TIMEOUT_SECONDS, layout.statementTimeoutSeconds());
+        timeout.setPrefWidth(80);
+        timeout.valueProperty().addListener((o, was, seconds) -> {
+            timeoutMillis = seconds * 1000L;
+            layout.saveStatementTimeoutSeconds(seconds);
+        });
+
         settingsNote = new Label("Applies at once, and is remembered for the next time this window opens.");
         settingsNote.setWrapText(true);
-        settingsNote.setStyle("-fx-text-fill: " + Theme.muted() + ";");
         settingsNote.setMinHeight(Region.USE_PREF_SIZE);
-        VBox box = new VBox(10, dark, settingsNote);
+
+        VBox box = new VBox(10, dark, labelled("Editor font size", font),
+            labelled("Statement timeout (s)", timeout), settingsNote,
+            new javafx.scene.control.Separator(), buildAnonymousRowsSetting());
         box.setPadding(new Insets(10));
+        box.setMinWidth(0);
+        return box;
+    }
+
+    /** One setting on a row: what it is, then the control that sets it. */
+    private HBox labelled(String what, javafx.scene.Node control) {
+        Label name = new Label(what);
+        name.setMinWidth(Region.USE_PREF_SIZE);
+        Region gap = new Region();
+        HBox.setHgrow(gap, Priority.ALWAYS);
+        HBox row = new HBox(8, name, gap, control);
+        row.setAlignment(Pos.CENTER_LEFT);
+        return row;
+    }
+
+    /**
+     * The anonymous-rows speed bump: what it is doing, and a way to put it BACK.
+     *
+     * <h3>Why there is no way to turn it on here</h3>
+     *
+     * <p>Showing rows from a read with no session is confirmed in a dialog that names the row count --
+     * "40 rows came back to a caller with NO session. Show them?" -- because the count is usually the
+     * whole finding, and a question asked about forty actual rows is a different question from a
+     * checkbox ticked weeks earlier. A settings control that could ARM it would move the decision away
+     * from the moment and make it survive restarts, which is exactly what the terminal's
+     * {@code --confirm-personal-data} refuses to do: it lasts one session and says so in a warning.
+     *
+     * <p>So this is deliberately one-way. Revoking is always safe -- it only puts the question back --
+     * and it is the half nobody could do before: once answered, the window stayed answered with nothing
+     * on screen to say so, which is the worse half of the arrangement.
+     */
+    private javafx.scene.Node buildAnonymousRowsSetting() {
+        Label state = new Label();
+        state.setWrapText(true);
+        state.setMinHeight(Region.USE_PREF_SIZE);
+        Button revoke = new Button("Ask me again");
+        revoke.setOnAction(event -> anonymousRowsAllowed.set(false));
+        Runnable show = () -> {
+            boolean allowed = anonymousRowsAllowed.get();
+            state.setText(anonymousRowsDescription(allowed));
+            revoke.setDisable(!allowed);
+        };
+        show.run();
+        anonymousRowsAllowed.addListener((o, was, is) -> show.run());
+        anonymousRowsState = state;
+        VBox box = new VBox(6, new Label("Anonymous rows"), state, revoke);
         box.setMinWidth(0);
         return box;
     }
@@ -824,8 +923,9 @@ public final class KbsCliUiApplication extends Application {
         styleTools();
         if (caveat != null)
             caveat.setStyle("-fx-text-fill: " + Theme.muted() + ";");
-        if (settingsNote != null)
-            settingsNote.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+        for (Label quiet : new Label[]{settingsNote, anonymousRowsState})
+            if (quiet != null)
+                quiet.setStyle("-fx-text-fill: " + Theme.muted() + ";");
         // A refusal already on screen keeps the colour it was written in, so it is re-stated here --
         // otherwise the one red thing in the window stays light-theme red on a dark bar.
         String text = status.getText();
@@ -1079,9 +1179,9 @@ public final class KbsCliUiApplication extends Application {
             throw new IllegalStateException("An anonymous read still needs a server to ask. Name one in the"
                 + " header: a signed-out visitor carries no session, so there is nothing else to read it"
                 + " from.");
-        try (ClientRuntime runtime = KbsCliUiVariablesResolver.connect(endpoint, TIMEOUT_MILLIS)) {
+        try (ClientRuntime runtime = KbsCliUiVariablesResolver.connect(endpoint, timeoutMillis)) {
             CallerSession.forgetInheritedSession();
-            DqlResult result = new DqlRunner(KbsDataSource.ID, TIMEOUT_MILLIS).run(statement, parameters, names);
+            DqlResult result = new DqlRunner(KbsDataSource.ID, timeoutMillis).run(statement, parameters, names);
             DqlEntityTable.Table entities = DqlEntityTable.from(KbsDataSource.ID, statement, result);
             if (entities != null)
                 return new Result(entities.headers(), java.util.List.of(entities.cells()),
@@ -1107,7 +1207,7 @@ public final class KbsCliUiApplication extends Application {
      * dialog on each would be answered without being read by the third.
      */
     private boolean allowAnonymousRows(int rowCount) {
-        if (anonymousRowsAllowed)
+        if (anonymousRowsAllowed.get())
             return true;
         Alert alert = new Alert(Alert.AlertType.CONFIRMATION);
         alert.setTitle("Rows readable with no session");
@@ -1118,7 +1218,7 @@ public final class KbsCliUiApplication extends Application {
             + " Showing them is not refused — but the count already answers the question. This choice is"
             + " remembered until the window is closed.");
         boolean yes = alert.showAndWait().filter(ButtonType.OK::equals).isPresent();
-        anonymousRowsAllowed = yes;
+        anonymousRowsAllowed.set(yes);
         return yes;
     }
 
@@ -1202,8 +1302,8 @@ public final class KbsCliUiApplication extends Application {
                 SessionCache.Entry entry = cache.load(System.currentTimeMillis(), slot);
                 if (entry != null) {
                     ServerEndpoint endpoint = ServerEndpoint.parse(entry.server());
-                                try (ClientRuntime runtime = KbsCliUiVariablesResolver.connect(endpoint, TIMEOUT_MILLIS)) {
-                        CallerSession.restore(entry, TIMEOUT_MILLIS).signOut(TIMEOUT_MILLIS);
+                                try (ClientRuntime runtime = KbsCliUiVariablesResolver.connect(endpoint, timeoutMillis)) {
+                        CallerSession.restore(entry, timeoutMillis).signOut(timeoutMillis);
                     }
                 }
                 cache.clear(slot);
@@ -1339,22 +1439,22 @@ public final class KbsCliUiApplication extends Application {
         SessionCache.Entry adminEntry = admin, underEntry = under;
         ServerEndpoint server = endpoint;
         new Thread(() -> {
-            try (ClientRuntime runtime = KbsCliUiVariablesResolver.connect(server, TIMEOUT_MILLIS)) {
+            try (ClientRuntime runtime = KbsCliUiVariablesResolver.connect(server, timeoutMillis)) {
                 // 1 — as the administrator
-                CallerSession.restore(adminEntry, TIMEOUT_MILLIS);
-                DqlAnalyze.arm(statement, TIMEOUT_MILLIS);
+                CallerSession.restore(adminEntry, timeoutMillis);
+                DqlAnalyze.arm(statement, timeoutMillis);
                 // 2 — as the caller under test: an ordinary read, refusals included
                 String ran = null;
                 boolean refused = false;
                 if (anonymous)
                     CallerSession.forgetInheritedSession();
                 else
-                    CallerSession.restore(underEntry, TIMEOUT_MILLIS);
+                    CallerSession.restore(underEntry, timeoutMillis);
                 DqlResult read = null;
                 // Only the CALL is guarded: a failure reading the result afterwards is this window's bug,
                 // not the server turning the caller away, and reporting it as a refusal would say so.
                 try {
-                    read = new DqlRunner(KbsDataSource.ID, TIMEOUT_MILLIS)
+                    read = new DqlRunner(KbsDataSource.ID, timeoutMillis)
                         .run(statement, parameters, names);
                 } catch (Exception refusal) {
                     // A refusal is an answer, and a useful one: the statement never became SQL, so there
@@ -1365,7 +1465,7 @@ public final class KbsCliUiApplication extends Application {
                 if (!refused)
                     ran = read.rowCount() + " rows read as " + callerName;
                 // 3 — as the administrator again
-                CallerSession.restore(adminEntry, TIMEOUT_MILLIS);
+                CallerSession.restore(adminEntry, timeoutMillis);
                 DqlAnalyze.Capture captured = refused ? null : awaitCapture(statement);
                 String note = ran;
                 boolean wasRefused = refused;
@@ -1385,7 +1485,7 @@ public final class KbsCliUiApplication extends Application {
     /** Collects the capture, giving the EXPLAIN time to finish — it is fired off, not awaited, server-side. */
     private DqlAnalyze.Capture awaitCapture(String statement) {
         long giveUpAt = System.currentTimeMillis() + ANALYZE_WAIT_MILLIS;
-        DqlAnalyze.Capture result = DqlAnalyze.read(statement, TIMEOUT_MILLIS);
+        DqlAnalyze.Capture result = DqlAnalyze.read(statement, timeoutMillis);
         while (DqlAnalyze.stillComing(result) && System.currentTimeMillis() < giveUpAt) {
             try {
                 Thread.sleep(400);
@@ -1393,7 +1493,7 @@ public final class KbsCliUiApplication extends Application {
                 Thread.currentThread().interrupt();
                 break;
             }
-            result = DqlAnalyze.read(statement, TIMEOUT_MILLIS);
+            result = DqlAnalyze.read(statement, timeoutMillis);
         }
         return result;
     }
@@ -1699,9 +1799,9 @@ public final class KbsCliUiApplication extends Application {
         ServerEndpoint endpoint = ServerEndpoint.parse(entry.server());
         if (endpoint == null)
             throw new IllegalStateException("The cached session records no usable server.");
-        try (ClientRuntime runtime = KbsCliUiVariablesResolver.connect(endpoint, TIMEOUT_MILLIS)) {
-            CallerSession.restore(entry, TIMEOUT_MILLIS);
-            DqlResult result = new DqlRunner(org.kadampabookings.kbs.cli.config.KbsDataSource.ID, TIMEOUT_MILLIS)
+        try (ClientRuntime runtime = KbsCliUiVariablesResolver.connect(endpoint, timeoutMillis)) {
+            CallerSession.restore(entry, timeoutMillis);
+            DqlResult result = new DqlRunner(org.kadampabookings.kbs.cli.config.KbsDataSource.ID, timeoutMillis)
                 .run(statement, parameters, names);
             DqlEntityTable.Table entities = DqlEntityTable.of(
                 org.kadampabookings.kbs.cli.config.KbsDataSource.ID, statement, result.queryResult());

@@ -1,6 +1,7 @@
 package org.kadampabookings.kbs.cli.ui;
 
 import dev.webfx.stack.db.query.cli.TextOffsets;
+import dev.webfx.stack.db.query.cli.WindowLayout;
 import javafx.scene.text.Font;
 import jfx.incubator.scene.control.richtext.CodeArea;
 import jfx.incubator.scene.control.richtext.SelectionSegment;
@@ -38,7 +39,7 @@ final class DqlEditor extends CodeArea {
         // Line numbers off: the pad holds a handful of short statements, and a gutter on four lines reads
         // as a listing rather than as the box you type in.
         setLineNumbersEnabled(false);
-        setFont(Font.font("Monospaced", 13));
+        setFont(Font.font("Monospaced", WindowLayout.DEFAULT_EDITOR_FONT_SIZE));
         if (initialText != null)
             setText(initialText);
     }
@@ -79,6 +80,11 @@ final class DqlEditor extends CodeArea {
         setText(getText());
         if (caret != null)
             select(caret);
+    }
+
+    /** The point size the statement is drawn at. Monospaced throughout: this is code, not prose. */
+    void setFontSize(int points) {
+        setFont(Font.font("Monospaced", points));
     }
 
     /** Calls {@code whenChanged} after every edit — the replacement for {@code textProperty()}. */
