@@ -9,7 +9,7 @@ import jfx.incubator.scene.control.richtext.model.RichParagraph;
 import jfx.incubator.scene.control.richtext.model.StyleAttributeMap;
 
 /**
- * The three colours, painted onto one paragraph at a time — the JavaFX half of {@link DqlColouring}.
+ * The colours, painted onto one paragraph at a time — the JavaFX half of {@link DqlColouring}.
  *
  * <h3>Why the split</h3>
  *
@@ -39,6 +39,10 @@ final class DqlSyntaxDecorator implements SyntaxDecorator {
         .setTextColor(Color.web("#008060")).build();
     private static final StyleAttributeMap FIELD = StyleAttributeMap.builder()
         .setTextColor(Color.web("#9C5100")).build();
+    // Violet for a parameter, 7.1:1 on white — the one thing in a statement that is not part of the
+    // statement, so it is the one colour that belongs to no family above it.
+    private static final StyleAttributeMap PARAMETER = StyleAttributeMap.builder()
+        .setTextColor(Color.web("#6D28D9")).setBold(true).build();
 
     private final Object dataSourceId;
     private DqlColouring.Vocabulary vocabulary = DqlColouring.Vocabulary.EMPTY;
@@ -93,6 +97,7 @@ final class DqlSyntaxDecorator implements SyntaxDecorator {
             case KEYWORD -> KEYWORD;
             case CLASS -> CLASS;
             case FIELD -> FIELD;
+            case PARAMETER -> PARAMETER;
         };
     }
 
