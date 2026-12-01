@@ -47,6 +47,20 @@ final class Icons {
         "M6.453 15h11.094",
         "M8.5 2h7"};
 
+    /**
+     * lucide-react v0.474.0 "copy".
+     *
+     * <p>Two shapes there, and the first is a {@code <rect>} rather than a path:
+     * {@code x=8 y=8 w=14 h=14 rx=2 ry=2}. {@link SVGPath} draws path data only, so the rectangle is
+     * written out here -- top edge from the corner radius to the far one, a quarter-arc at each corner.
+     * The same hand-conversion {@link #PLAY} needed for its polygon, and the reason both constants say
+     * what the original was: the data is lucide's, the spelling is not, so a later diff against lucide
+     * will not match character for character and should not be expected to.
+     */
+    private static final String[] COPY = {
+        "M10 8 h10 a2 2 0 0 1 2 2 v10 a2 2 0 0 1 -2 2 h-10 a2 2 0 0 1 -2 -2 v-10 a2 2 0 0 1 2 -2 z",
+        "M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"};
+
     /** What button text is drawn in, so an icon beside it does not read as a different kind of thing. */
     static final Color INK = Color.web("#333333");
 
@@ -61,6 +75,11 @@ final class Icons {
     /** Analyze: the conical flask, the same shape as the back office's Analyze. */
     static Node flask(double size) {
         return icon(size, false, FLASK_CONICAL);
+    }
+
+    /** Copy: two sheets, outlined like the rest of the set. */
+    static Node copy(double size) {
+        return icon(size, false, COPY);
     }
 
     /**

@@ -378,6 +378,8 @@ public final class KbsCliUiApplication extends Application {
         // Copy and the status line, under whatever the answer currently is. They belong to the result,
         // and the status is the window's one line for saying what happened -- a row count, a refusal, a
         // sign-in -- which is what a status bar is and where people look for it.
+        copy.setGraphic(Icons.copy(16));
+        copy.setGraphicTextGap(6);
         HBox resultBar = new HBox(8, copy, status);
         resultBar.setAlignment(Pos.CENTER_LEFT);
         resultBar.setPadding(new Insets(6, 10, 6, 10));
