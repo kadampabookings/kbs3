@@ -191,6 +191,23 @@ public final class KbsCliUiApplication extends Application {
      */
     private final javafx.scene.control.TextArea planView = new javafx.scene.control.TextArea();
 
+    /**
+     * The SQL, in an area of its own — <b>wrapped</b>, unlike the plan below it.
+     *
+     * <p>They are different kinds of text and want opposite treatment. A plan's indentation IS its tree:
+     * {@code -> Nested Loop}, {@code -> Seq Scan}, {@code SubPlan 1} nest by column, so wrapping re-flows
+     * the structure into nonsense. The SQL is one long line and is the headline of the whole feature —
+     * "what does this statement become" — so leaving it behind a horizontal scrollbar hides the answer.
+     * One area could serve either, not both.
+     */
+    private final javafx.scene.control.TextArea sqlView = new javafx.scene.control.TextArea();
+
+    /** Who the capture was for, above both: the first thing to read, and never scrolled away. */
+    private final Label captureHeader = new Label();
+
+    /** The whole capture as one block, for Copy — the split is how it is shown, not how it is kept. */
+    private String capturedText = "";
+
     /** The result on screen, kept so that Copy sends exactly what is being looked at. */
     private Result shown;
 
@@ -316,11 +333,25 @@ public final class KbsCliUiApplication extends Application {
         top.setPadding(new Insets(10));
         planView.setEditable(false);
         planView.setStyle("-fx-font-family: monospace");
+        sqlView.setEditable(false);
+        sqlView.setWrapText(true);
+        sqlView.setStyle("-fx-font-family: monospace");
+        captureHeader.setWrapText(true);
+        captureHeader.setPadding(new Insets(6, 8, 0, 8));
+        // A SplitPane rather than fixed heights: how much SQL there is varies by two orders of magnitude
+        // between a one-table read and a scoped one with subselects, and only the reader knows which half
+        // they are studying.
+        javafx.scene.control.SplitPane capturePane =
+            new javafx.scene.control.SplitPane(sqlView, planView);
+        capturePane.setOrientation(javafx.geometry.Orientation.VERTICAL);
+        capturePane.setDividerPositions(0.28);
+        BorderPane planPane = new BorderPane(capturePane);
+        planPane.setTop(captureHeader);
         BorderPane queryPane = new BorderPane(table);
         analyze.setOnAction(e -> analyzeStatement());
         // The plan swaps in for the table and back again, so the pane always holds exactly one answer.
         showRows = () -> queryPane.setCenter(table);
-        showPlan = () -> queryPane.setCenter(planView);
+        showPlan = () -> queryPane.setCenter(planPane);
         queryPane.setTop(top);
         refreshSlots();
         // Coming back from the terminal is exactly when the answer on screen has gone stale.
@@ -896,10 +927,9 @@ public final class KbsCliUiApplication extends Application {
         status.setText("Analyzing as " + callerName + "…");
         // CLEAR THE PREVIOUS ANSWER FIRST. An analysis takes seconds, and for those seconds the pane would
         // otherwise show the plan of whoever was analysed last — under a status line naming somebody else.
-        planView.setText("Analyzing as " + callerName + "…\n\nArming as '" + SlotNames.SUPER
-                         + "', running as " + callerName + ", then collecting the plan.");
-        showPlan.run();
-        planShown = true;
+        showInPlanPane("Analyzing as " + callerName + "…",
+                       "Arming as '" + SlotNames.SUPER + "', running as " + callerName
+                       + ", then collecting the plan.", null);
         copy.setDisable(true);
         SessionCache.Entry adminEntry = admin, underEntry = under;
         ServerEndpoint server = endpoint;
@@ -972,44 +1002,49 @@ public final class KbsCliUiApplication extends Application {
      */
     private void showCapture(SqlAnalyzeResultInfo captured, String ran, String callerName, boolean refused) {
         if (refused) {
-            planView.setText("Refused as " + callerName + "\n\n" + ran
-                + "\n\nThe statement never became SQL, so there is no plan to show. For a scoped read that"
-                + " is an answer in itself: this caller is turned away before the question reaches the"
-                + " database.");
-            showPlan.run();
-            planShown = true;
+            showInPlanPane("Refused as " + callerName, ran,
+                "The statement never became SQL, so there is no plan to show. For a scoped read that is an"
+                + " answer in itself: this caller is turned away before the question reaches the database.");
             copy.setDisable(false);
             status.setText("✖ refused as " + callerName);
             return;
         }
         if (captured == null || !"ready".equals(captured.getStatus())) {
             String why = captured == null ? "nothing came back" : captured.getStatus();
-            planView.setText("No plan was captured for " + callerName + " (" + why + ")\n\n" + ran
-                + "\n\nThe read happened, so the server produced SQL for it — but the capture did not"
-                + " arrive. An arm is claimed by one occurrence on this connection and expires after a"
-                + " minute; running the statement again is the way to ask for another.");
-            showPlan.run();
-            planShown = true;
+            showInPlanPane("No plan was captured for " + callerName + " (" + why + ")", ran,
+                "The read happened, so the server produced SQL for it — but the capture did not arrive. An"
+                + " arm is claimed by one occurrence on this connection and expires after a minute; running"
+                + " the statement again is the way to ask for another.");
             copy.setDisable(false);
             status.setText("✖ " + ran + " — no plan captured (" + why + ")");
             return;
         }
-        StringBuilder text = new StringBuilder();
-        // The identity FIRST, because a plan read as somebody else's is the failure this design exists to
-        // prevent, and the server's own answer is more trustworthy here than the picker.
-        text.append("Captured for: ").append(captured.getCaller() == null ? callerName : captured.getCaller())
-            .append('\n');
-        if (captured.getParameters() != null)
-            text.append("Parameters:   ").append(captured.getParameters()).append('\n');
-        text.append('\n').append("-- SQL the server produced, read scope included\n")
-            .append(captured.getStatement()).append("\n\n")
-            .append("-- EXPLAIN (ANALYZE, BUFFERS)\n")
-            .append(captured.getPlan());
-        planView.setText(text.toString());
-        showPlan.run();
-        planShown = true;
+        // The identity FIRST, and never scrolled away, because a plan read as somebody else's is the
+        // failure this design exists to prevent — and the server's own answer is more trustworthy here
+        // than the picker, which is why getCaller() wins when it has one.
+        String header = "Captured for: "
+            + (captured.getCaller() == null ? callerName : captured.getCaller())
+            + (captured.getParameters() == null ? "" : "   ·   Parameters: " + captured.getParameters());
+        showInPlanPane(header,
+            "-- SQL the server produced, read scope included\n" + captured.getStatement(),
+            "-- EXPLAIN (ANALYZE, BUFFERS)\n" + captured.getPlan());
         copy.setDisable(false);
         status.setText(ran + " · plan captured");
+    }
+
+    /**
+     * Fills the three parts of the capture pane, and keeps the whole thing as one block for Copy.
+     *
+     * <p>Every path through an analysis comes here — a plan, a refusal, a capture that never arrived — so
+     * none of them can leave the previous caller's answer behind.
+     */
+    private void showInPlanPane(String header, String sql, String plan) {
+        captureHeader.setText(header);
+        sqlView.setText(sql == null ? "" : sql);
+        planView.setText(plan == null ? "" : plan);
+        capturedText = header + (sql == null ? "" : "\n\n" + sql) + (plan == null ? "" : "\n\n" + plan);
+        showPlan.run();
+        planShown = true;
     }
 
     /** Both buttons, so an analysis and a run cannot interleave on one connection. */
@@ -1178,7 +1213,7 @@ public final class KbsCliUiApplication extends Application {
             if (!ServerEndpoint.isRecognisedEnvironment(host) && !confirmCopyPlan(host))
                 return;
             javafx.scene.input.ClipboardContent content = new javafx.scene.input.ClipboardContent();
-            content.putString(planView.getText());
+            content.putString(capturedText);   // the whole capture, not whichever half has focus
             javafx.scene.input.Clipboard.getSystemClipboard().setContent(content);
             status.setText("Plan copied.");
             return;
