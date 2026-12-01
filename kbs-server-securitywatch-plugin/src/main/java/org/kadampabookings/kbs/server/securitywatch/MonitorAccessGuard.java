@@ -3,6 +3,7 @@ package org.kadampabookings.kbs.server.securitywatch;
 import dev.webfx.platform.async.Future;
 import dev.webfx.platform.console.Console;
 import dev.webfx.stack.db.querypush.MonitorAccess;
+import dev.webfx.stack.session.state.RestrictedPrincipalRegistry;
 
 import java.util.function.Supplier;
 
@@ -57,6 +58,17 @@ final class MonitorAccessGuard implements MonitorAccess.Guard {
      */
     @Override
     public <T> Future<T> when(String operation, Supplier<Future<T>> work) {
+        // READ-ONLY SESSIONS FIRST, and synchronously, because this is the last moment it can be asked.
+        // A support member borrowing another user's view, or any other restricted principal, must not
+        // cancel a query, arm an EXPLAIN ANALYZE or reset the counters: those are state changes that
+        // never pass the SQL submit layer where read-only is otherwise enforced. The provider used to
+        // ask this itself; it cannot any more, because the check below is asynchronous and the caller's
+        // thread-local state does not survive it. So it is asked here, on the caller's thread, before
+        // anything else.
+        if (RestrictedPrincipalRegistry.isCurrentUserRestricted()) {
+            Console.log(SecurityWatchLog.PREFIX + "monitor:" + operation + " refused — read-only session");
+            return Future.failedFuture(MonitorAccess.REFUSAL);
+        }
         return SecurityWatchAccess.whenPlatformSuperAdminWithFactor("monitor:" + operation,
                                                                     caller -> work.get());
     }
