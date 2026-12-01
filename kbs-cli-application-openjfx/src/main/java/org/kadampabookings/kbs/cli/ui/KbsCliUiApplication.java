@@ -330,6 +330,12 @@ public final class KbsCliUiApplication extends Application {
         HBox.setHgrow(status, Priority.ALWAYS);
         VBox top = new VBox(6, callerRow, statementBox, runRow);
         top.setPadding(new Insets(10));
+        // The editor takes whatever the bar gives the top half; the caller row and the buttons keep their
+        // own height, so dragging down grows the place you type rather than the space around it.
+        VBox.setVgrow(statementBox, Priority.ALWAYS);
+        // Two lines' worth. The bar can be dragged to the top, and an editor shrunk to nothing would have
+        // no handle of its own to come back from -- unlike the browser, which has its own button.
+        statementBox.setMinHeight(40);
         planView.setEditable(false);
         planView.setStyle("-fx-font-family: monospace");
         sqlView.setEditable(false);
@@ -346,12 +352,16 @@ public final class KbsCliUiApplication extends Application {
         capturePane.setDividerPositions(0.28);
         BorderPane planPane = new BorderPane(capturePane);
         planPane.setTop(captureHeader);
-        BorderPane queryPane = new BorderPane(table);
+        // A bar rather than a BorderPane's fixed top region: how long the statement is and how many rows
+        // came back both vary enormously, and only the reader knows which of the two they are studying.
+        // VERTICAL orientation is JavaFX's name for items stacked vertically -- the bar itself is
+        // horizontal, which is what was asked for.
+        SplitPane answerSplit = new SplitPane(top, table);
+        answerSplit.setOrientation(javafx.geometry.Orientation.VERTICAL);
         analyze.setOnAction(e -> analyzeStatement());
         // The plan swaps in for the table and back again, so the pane always holds exactly one answer.
-        showRows = () -> queryPane.setCenter(table);
-        showPlan = () -> queryPane.setCenter(planPane);
-        queryPane.setTop(top);
+        showRows = () -> showAnswer(answerSplit, table);
+        showPlan = () -> showAnswer(answerSplit, planPane);
         refreshSlots();
         // Coming back from the terminal is exactly when the answer on screen has gone stale.
         stage.focusedProperty().addListener((o, was, focused) -> {
@@ -360,9 +370,9 @@ public final class KbsCliUiApplication extends Application {
         });
 
         javafx.scene.Node browser = buildModelBrowser();
-        SplitPane root = new SplitPane(browser, queryPane);
+        SplitPane root = new SplitPane(browser, answerSplit);
         root.setDividerPositions(0.3);
-        wireBrowserToggle(root, browser);
+        wireRememberedLayout(root, browser, answerSplit);
 
         stage.setTitle("KBS read-scope client");
         stage.setScene(new Scene(root, 1200, 700));
@@ -493,28 +503,69 @@ public final class KbsCliUiApplication extends Application {
      * <p>The divider is restored on the NEXT pulse rather than immediately, because a SplitPane has not
      * laid out the item it was just handed and discards a position set against the old arrangement.
      */
-    private void wireBrowserToggle(SplitPane root, javafx.scene.Node browser) {
+    private void wireRememberedLayout(SplitPane root, javafx.scene.Node browser, SplitPane answerSplit) {
         browserToggle.setMinWidth(javafx.scene.layout.Region.USE_PREF_SIZE);
         WindowLayout layout = new WindowLayout(Path.of("conf"));
         browserWidth = layout.browserWidth();
+        double rememberedEditorHeight = layout.editorHeight();
         showBrowser(root, browser, layout.browserShowing());
         Platform.runLater(() -> {
             if (root.getItems().contains(browser))
                 root.setDividerPositions(browserWidth);
+            // Set after the first layout pass, for the reason the browser's is: a SplitPane ignores a
+            // divider position given before it knows its own height.
+            answerSplit.setDividerPositions(rememberedEditorHeight);
         });
         browserToggle.setOnAction(event -> {
             boolean showing = root.getItems().contains(browser);
             if (showing)
                 browserWidth = root.getDividerPositions()[0];
             showBrowser(root, browser, !showing);
-            layout.save(!showing, browserWidth);
+            layout.save(!showing, browserWidth, editorHeightOf(answerSplit));
         });
         // The width is only known while the browser is open, and the operator drags it long after the
-        // last toggle -- so the way out is the other moment worth writing it down.
+        // last toggle -- so the way out is the other moment worth writing it down. The bar between the
+        // editor and the answer is dragged on the same kind of whim and is saved at the same two moments.
         stage.addEventHandler(javafx.stage.WindowEvent.WINDOW_HIDING, event -> {
             boolean showing = root.getItems().contains(browser);
-            layout.save(showing, showing ? root.getDividerPositions()[0] : browserWidth);
+            layout.save(showing, showing ? root.getDividerPositions()[0] : browserWidth,
+                        editorHeightOf(answerSplit));
         });
+    }
+
+    /** Where the bar is, or the default before the pane has ever been laid out. */
+    private static double editorHeightOf(SplitPane answerSplit) {
+        double[] dividers = answerSplit.getDividerPositions();
+        return dividers.length == 0 ? WindowLayout.DEFAULT_EDITOR_HEIGHT : dividers[0];
+    }
+
+    /**
+     * Puts one answer -- the rows, or a captured plan -- in the bottom half, leaving the bar where the
+     * operator put it.
+     *
+     * <h3>What actually moves the bar, measured rather than assumed</h3>
+     *
+     * <p>Replacing an item does NOT by itself disturb the divider: swapping a pane of similar size keeps
+     * it exactly. What moves it is an incoming item whose MINIMUM height is taller than the half it is
+     * going into — the pane is pushed up to make room, and it does not come back when the smaller item
+     * returns. In a 700px window with the bar at 0.55, swapping in a pane of minimum height 500 moved it
+     * to 0.279 and left it there; restoring the saved position afterwards put it back to 0.55.
+     *
+     * <p>So the restore is not superstition and is not free to drop: the captured plan is a SplitPane of
+     * its own under a wrapping header, and how tall that insists on being depends on the SQL in it. The
+     * position is set twice because the first set happens before the new item has been laid out, which is
+     * the same reason the remembered positions are applied in a runLater above.
+     */
+    private static void showAnswer(SplitPane answerSplit, javafx.scene.Node answer) {
+        if (answerSplit.getItems().size() > 1 && answerSplit.getItems().get(1) == answer)
+            return;
+        double[] dividers = answerSplit.getDividerPositions();
+        if (answerSplit.getItems().size() > 1)
+            answerSplit.getItems().set(1, answer);
+        else
+            answerSplit.getItems().add(answer);
+        answerSplit.setDividerPositions(dividers);
+        Platform.runLater(() -> answerSplit.setDividerPositions(dividers));
     }
 
     /** Shows or folds the browser, keeping the arrow and the tooltip saying what the click would do. */
