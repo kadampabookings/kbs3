@@ -33,6 +33,7 @@ import javafx.scene.control.ButtonType;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
 import javafx.scene.control.ToggleButton;
+import javafx.scene.control.ListCell;
 import javafx.scene.control.ListView;
 import javafx.scene.control.TableColumn;
 import javafx.scene.control.TableView;
@@ -307,6 +308,11 @@ public final class KbsCliUiApplication extends Application {
                 return null; // not editable; a caller is picked, never typed
             }
         });
+        // Both the dropped-down list AND the collapsed control, which are two different cells: a ComboBox
+        // renders what it is showing with a button cell of its own, so a cell factory alone would put
+        // icons in the list and leave the thing you actually look at text-only.
+        slotPicker.setCellFactory(list -> callerCell());
+        slotPicker.setButtonCell(callerCell());
         // Re-read as the list DROPS DOWN, not once at startup: the terminal beside this window signs in and
         // out while it is open, and a picker that offers a session which expired twenty minutes ago is worse
         // than one that is slow to open.
@@ -656,6 +662,36 @@ public final class KbsCliUiApplication extends Application {
                         dividerOf(answerSplit, WindowLayout.DEFAULT_EDITOR_HEIGHT),
                         dividerOf(browserSplit, WindowLayout.DEFAULT_CLASSES_HEIGHT));
         });
+    }
+
+    /**
+     * One row of the "as" picker: what kind of caller it is, then what the converter calls it.
+     *
+     * <p>The TEXT still comes from the converter rather than being spelled again here, so the picker has
+     * one description of a caller and not two that can drift. Only the icon is this method's own.
+     *
+     * <p>A new icon per cell, never a shared one: a JavaFX node has a single parent, so handing the same
+     * graphic to two cells silently moves it from the first to the second — the row you are not looking
+     * at loses its icon.
+     */
+    private ListCell<Caller> callerCell() {
+        return new ListCell<>() {
+            @Override
+            protected void updateItem(Caller caller, boolean empty) {
+                super.updateItem(caller, empty);
+                if (empty || caller == null) {
+                    setText(null);
+                    setGraphic(null);
+                    return;
+                }
+                setText(slotPicker.getConverter().toString(caller));
+                setGraphic(switch (caller.kind()) {
+                    case SLOT -> Icons.user(14);
+                    case ANONYMOUS -> Icons.anonymous(14);
+                    case SIGN_IN -> Icons.signIn(14);
+                });
+            }
+        };
     }
 
     /** The window's name: who it asks as, then what it is. */

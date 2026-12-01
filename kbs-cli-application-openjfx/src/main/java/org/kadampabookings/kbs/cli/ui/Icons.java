@@ -106,6 +106,35 @@ final class Icons {
         "M16 17 L21 12 L16 7",
         "M21 12 H9"};
 
+    /**
+     * lucide-react v0.474.0 "user" — a slot with a live session, in the "as" picker.
+     *
+     * <p>Its {@code <circle cx=12 cy=7 r=4>} becomes the two half-arcs a path needs to draw a circle.
+     */
+    private static final String[] USER = {
+        "M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2",
+        "M16 7 a4 4 0 1 1 -8 0 a4 4 0 1 1 8 0"};
+
+    /**
+     * lucide-react v0.474.0 "venetian-mask" — the anonymous caller.
+     *
+     * <p>Not "user", because the row is explicitly NOT a user: it reads "anonymous (no session)" and the
+     * status line calls what it does "read with NO session". That distinction is most of what this tool
+     * is for, so the picker should not spell it with the same glyph as a signed-in slot. And not
+     * "user-x" either, which reads as "remove this user" — anonymous here is a deliberate, ordinary
+     * choice (what can a signed-out visitor see?), not a disabled or deleted anything.
+     */
+    private static final String[] VENETIAN_MASK = {
+        "M18 11c-1.5 0-2.5.5-3 2",
+        "M4 6a2 2 0 0 0-2 2v4a5 5 0 0 0 5 5 8 8 0 0 1 5 2 8 8 0 0 1 5-2 5 5 0 0 0 5-5V8a2 2 0 0 0-2-2h-3a8 8 0 0 0-5 2 8 8 0 0 0-5-2z",
+        "M6 11c1.5 0 2.5.5 3 2"};
+
+    /** lucide-react v0.474.0 "log-in" — the row that opens the sign-in dialog rather than choosing a caller. */
+    private static final String[] LOG_IN = {
+        "M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4",
+        "M10 17 L15 12 L10 7",
+        "M15 12 H3"};
+
     /** What button text is drawn in, so an icon beside it does not read as a different kind of thing. */
     static final Color INK = Color.web("#333333");
 
@@ -135,6 +164,21 @@ final class Icons {
     /** Sign out of the chosen slot. */
     static Node signOut(double size) {
         return icon(size, false, LOG_OUT);
+    }
+
+    /** A slot holding a live session. */
+    static Node user(double size) {
+        return icon(size, false, USER);
+    }
+
+    /** The visitor with no session at all. */
+    static Node anonymous(double size) {
+        return icon(size, false, VENETIAN_MASK);
+    }
+
+    /** The picker row that opens the sign-in dialog. */
+    static Node signIn(double size) {
+        return icon(size, false, LOG_IN);
     }
 
     /** The Domain tool, in the vertical bar on the left. */
