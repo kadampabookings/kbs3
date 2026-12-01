@@ -176,6 +176,21 @@ public final class KbsCliUiApplication extends Application {
      */
     private boolean anonymousRowsAllowed;
     private final Label caller = new Label();
+    /**
+     * What every message that reports a problem starts with. The status line has spelled its failures
+     * this way since it existed; naming it here is what lets {@link #isProblem} colour them without a
+     * second flag to keep in step with the text.
+     */
+    private static final String PROBLEM_MARK = "\u2716";
+
+    /**
+     * The back office's own error text colour ({@code --color-error-700}, the {@code text-error-700} that
+     * /monitor renders its failures in), so a refusal looks the same in both tools. Measured at 5.9:1
+     * against the bar's background, comfortably past WCAG AA for body text -- which the lighter
+     * {@code error-600} would also pass, but this is the one the back office uses for text.
+     */
+    private static final String PROBLEM_COLOUR = "#b91c1c";
+
     private final Label status = new Label();
     private final Button run = new Button("Run");
     private final Button copy = new Button("Copy");
@@ -369,15 +384,21 @@ public final class KbsCliUiApplication extends Application {
         HBox.setHgrow(status, Priority.ALWAYS);
         // A hairline so it reads as a bar under the rows rather than a stray button floating below them.
         resultBar.setStyle("-fx-border-color: #d0d0d0; -fx-border-width: 1 0 0 0;");
-        // The line still ellipsises, and a refusal is the longest thing it ever holds -- the Analyze one
-        // runs to two sentences -- so the whole message is a hover away. Driven off the text itself
-        // rather than set at the twenty-odd places that write the status, because a message added later
-        // would otherwise arrive without one and nobody would notice which.
+        // Everything the status line does with its own text happens here, driven off the text property
+        // rather than set at the twenty-odd places that write it -- a message added later would otherwise
+        // arrive without a tooltip, or black, and nobody would notice which.
         status.textProperty().addListener((o, was, is) -> {
             if (is == null || is.isBlank()) {
                 status.setTooltip(null);
+                status.setStyle("");
                 return;
             }
+            // A problem is red; everything else keeps the theme's colour. setStyle("") rather than a
+            // colour for the normal case, so the ordinary text follows the control theme instead of
+            // being pinned to whatever #333 happens to match today.
+            status.setStyle(isProblem(is) ? "-fx-text-fill: " + PROBLEM_COLOUR + ";" : "");
+            // The line still ellipsises -- the Analyze refusal runs to two sentences -- so the whole
+            // message is a hover away.
             Tooltip full = new Tooltip(is);
             full.setWrapText(true);
             full.setMaxWidth(520);          // else a long refusal is one unreadable line across the screen
@@ -593,6 +614,11 @@ public final class KbsCliUiApplication extends Application {
                         dividerOf(answerSplit, WindowLayout.DEFAULT_EDITOR_HEIGHT),
                         dividerOf(browserSplit, WindowLayout.DEFAULT_CLASSES_HEIGHT));
         });
+    }
+
+    /** Whether a status message reports a problem, by the mark every one of them already carries. */
+    private static boolean isProblem(String message) {
+        return message != null && message.startsWith(PROBLEM_MARK);
     }
 
     /** Where a bar is, or the given default before that pane has ever been laid out. */
