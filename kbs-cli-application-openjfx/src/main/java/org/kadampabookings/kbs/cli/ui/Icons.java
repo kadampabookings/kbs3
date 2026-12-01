@@ -61,6 +61,31 @@ final class Icons {
         "M10 8 h10 a2 2 0 0 1 2 2 v10 a2 2 0 0 1 -2 2 h-10 a2 2 0 0 1 -2 -2 v-10 a2 2 0 0 1 2 -2 z",
         "M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"};
 
+    /**
+     * lucide-react v0.474.0 "component" — the Domain tool's icon in the vertical bar.
+     *
+     * <p>Four diamonds, not lucide's "database". The panel itself says in its own caveat that it shows
+     * THE MODEL AND NOT THE DATABASE — a table with no entity is absent from it — so a drum would
+     * advertise the exact thing the panel spends a paragraph denying. "boxes" was the other candidate and
+     * is twelve paths, which is a thicket at the 18px a tool bar gives it.
+     */
+    private static final String[] COMPONENT = {
+        "M15.536 11.293a1 1 0 0 0 0 1.414l2.376 2.377a1 1 0 0 0 1.414 0l2.377-2.377a1 1 0 0 0 0-1.414l-2.377-2.377a1 1 0 0 0-1.414 0z",
+        "M2.297 11.293a1 1 0 0 0 0 1.414l2.377 2.377a1 1 0 0 0 1.414 0l2.377-2.377a1 1 0 0 0 0-1.414L6.088 8.916a1 1 0 0 0-1.414 0z",
+        "M8.916 17.912a1 1 0 0 0 0 1.415l2.377 2.376a1 1 0 0 0 1.414 0l2.377-2.376a1 1 0 0 0 0-1.415l-2.377-2.376a1 1 0 0 0-1.414 0z",
+        "M8.916 4.674a1 1 0 0 0 0 1.414l2.377 2.376a1 1 0 0 0 1.414 0l2.377-2.376a1 1 0 0 0 0-1.414l-2.377-2.377a1 1 0 0 0-1.414 0z"};
+
+    /**
+     * lucide-react v0.474.0 "panel-left-close" — the panel's own "put me away" button.
+     *
+     * <p>Its {@code <rect x=3 y=3 w=18 h=18 rx=2>} is written out as a path for the reason {@link #COPY}
+     * explains.
+     */
+    private static final String[] PANEL_LEFT_CLOSE = {
+        "M5 3 h14 a2 2 0 0 1 2 2 v14 a2 2 0 0 1 -2 2 h-14 a2 2 0 0 1 -2 -2 v-14 a2 2 0 0 1 2 -2 z",
+        "M9 3v18",
+        "m16 15-3-3 3-3"};
+
     /** What button text is drawn in, so an icon beside it does not read as a different kind of thing. */
     static final Color INK = Color.web("#333333");
 
@@ -80,6 +105,16 @@ final class Icons {
     /** Copy: two sheets, outlined like the rest of the set. */
     static Node copy(double size) {
         return icon(size, false, COPY);
+    }
+
+    /** The Domain tool, in the vertical bar on the left. */
+    static Node domain(double size) {
+        return icon(size, false, COMPONENT);
+    }
+
+    /** Put the left panel away — the arrow points into the panel's own edge, as it does in an IDE. */
+    static Node hidePanel(double size) {
+        return icon(size, false, PANEL_LEFT_CLOSE);
     }
 
     /**

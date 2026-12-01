@@ -32,6 +32,7 @@ import javafx.scene.control.Alert;
 import javafx.scene.control.ButtonType;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
+import javafx.scene.control.ToggleButton;
 import javafx.scene.control.ListView;
 import javafx.scene.control.TableColumn;
 import javafx.scene.control.TableView;
@@ -39,6 +40,7 @@ import javafx.scene.control.TextField;
 import javafx.scene.control.Tooltip;
 import javafx.scene.control.SplitPane;
 import javafx.scene.layout.BorderPane;
+import javafx.scene.layout.Region;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
@@ -142,7 +144,17 @@ public final class KbsCliUiApplication extends Application {
     private Stage stage;
 
     /** Folds the model browser away. Its arrow says which way it would move the edge. */
-    private final Button browserToggle = new Button("◀");
+    /**
+     * The Domain tool in the vertical bar on the left — one button today, a column of them tomorrow.
+     *
+     * <p>A {@link ToggleButton} because that is the question it answers: which view is in the panel, not
+     * "do a thing". With one tool it reads as a switch, and when there are several it will read as a
+     * choice without the handling changing shape.
+     */
+    private final ToggleButton domainTool = new ToggleButton();
+
+    /** The panel's own way out, in its top bar. The tool button is how it comes back. */
+    private final Button hideBrowser = new Button();
 
     /** Where the divider was when the browser was last folded away, so it comes back the same width. */
     private double browserWidth = WindowLayout.DEFAULT_WIDTH;
@@ -328,7 +340,7 @@ public final class KbsCliUiApplication extends Application {
             fixed.setMinWidth(javafx.scene.layout.Region.USE_PREF_SIZE);
         caller.setMinWidth(0);
         HBox.setHgrow(caller, Priority.ALWAYS);
-        HBox callerRow = new HBox(8, browserToggle, serverLabel, serverBox, asLabel, slotPicker,
+        HBox callerRow = new HBox(8, serverLabel, serverBox, asLabel, slotPicker,
                                   signOut, caller);
         callerRow.setAlignment(Pos.CENTER_LEFT);
         callerRow.setAlignment(Pos.CENTER_LEFT);
@@ -439,9 +451,13 @@ public final class KbsCliUiApplication extends Application {
         SplitPane root = new SplitPane(browser, answerSplit);
         root.setDividerPositions(0.3);
         wireRememberedLayout(root, browser, answerSplit);
+        // The bar sits OUTSIDE the SplitPane, so it stays put when the panel goes away -- which is the
+        // whole point of it: something has to remain on screen to bring the panel back.
+        BorderPane shell = new BorderPane(root);
+        shell.setLeft(buildToolBar());
 
         stage.setTitle("KBS read-scope client");
-        stage.setScene(new Scene(root, 1200, 700));
+        stage.setScene(new Scene(shell, 1200, 700));
         stage.show();
     }
 
@@ -552,7 +568,18 @@ public final class KbsCliUiApplication extends Application {
         fields.setMinHeight(60);
         browserSplit = new SplitPane(classes, fields);
         browserSplit.setOrientation(javafx.geometry.Orientation.VERTICAL);
-        VBox box = new VBox(6, new Label(all.size() + " classes"), filter, browserSplit, caveat);
+        // The panel's top bar: what it is on the left, how to put it away on the right -- the arrangement
+        // an IDE's tool window has, so the button is where the hand already goes looking for it.
+        Label title = new Label(all.size() + " classes");
+        Region titleSpacer = new Region();
+        HBox.setHgrow(titleSpacer, Priority.ALWAYS);
+        hideBrowser.setGraphic(Icons.hidePanel(16));
+        hideBrowser.setTooltip(new Tooltip("Hide the panel (the Domain button on the left brings it back)"));
+        // Flat: a full button here would read as an action on the model rather than on the furniture.
+        hideBrowser.setStyle("-fx-background-color: transparent; -fx-padding: 2 4 2 4;");
+        HBox panelBar = new HBox(6, title, titleSpacer, hideBrowser);
+        panelBar.setAlignment(Pos.CENTER_LEFT);
+        VBox box = new VBox(6, panelBar, filter, browserSplit, caveat);
         box.setPadding(new Insets(10));
         // Without this the box is as wide as its widest child wants to be, the divider clips it, and the
         // caveat — which does wrap — wraps at a width nobody can see and shows one truncated line.
@@ -583,7 +610,6 @@ public final class KbsCliUiApplication extends Application {
      * laid out the item it was just handed and discards a position set against the old arrangement.
      */
     private void wireRememberedLayout(SplitPane root, javafx.scene.Node browser, SplitPane answerSplit) {
-        browserToggle.setMinWidth(javafx.scene.layout.Region.USE_PREF_SIZE);
         WindowLayout layout = new WindowLayout(Path.of("conf"));
         browserWidth = layout.browserWidth();
         double rememberedEditorHeight = layout.editorHeight();
@@ -599,14 +625,12 @@ public final class KbsCliUiApplication extends Application {
             answerSplit.setDividerPositions(rememberedEditorHeight);
             browserSplit.setDividerPositions(rememberedClassesHeight);
         });
-        browserToggle.setOnAction(event -> {
-            boolean showing = root.getItems().contains(browser);
-            if (showing)
-                browserWidth = root.getDividerPositions()[0];
-            showBrowser(root, browser, !showing);
-            layout.save(!showing, browserWidth, dividerOf(answerSplit, WindowLayout.DEFAULT_EDITOR_HEIGHT),
-                        dividerOf(browserSplit, WindowLayout.DEFAULT_CLASSES_HEIGHT));
-        });
+        // Two ways in and one way out, both ending in the same call: the tool button switches the panel,
+        // and the panel's own button only ever closes it.
+        domainTool.setOnAction(event ->
+            setBrowserShowing(root, browser, answerSplit, layout, !root.getItems().contains(browser)));
+        hideBrowser.setOnAction(event ->
+            setBrowserShowing(root, browser, answerSplit, layout, false));
         // The width is only known while the browser is open, and the operator drags it long after the
         // last toggle -- so the way out is the other moment worth writing it down. The bar between the
         // editor and the answer is dragged on the same kind of whim and is saved at the same two moments.
@@ -632,7 +656,25 @@ public final class KbsCliUiApplication extends Application {
     }
 
 
-    /** Shows or folds the browser, keeping the arrow and the tooltip saying what the click would do. */
+    /**
+     * Opens or closes the panel and writes the arrangement down, or does nothing if it is already that way.
+     *
+     * <p>The width is read BEFORE the panel goes, because a pane that is no longer in the SplitPane has no
+     * divider to ask -- which is the whole reason {@code browserWidth} is a field rather than something
+     * looked up when needed.
+     */
+    private void setBrowserShowing(SplitPane root, javafx.scene.Node browser, SplitPane answerSplit,
+                                   WindowLayout layout, boolean showing) {
+        if (root.getItems().contains(browser) == showing)
+            return;
+        if (!showing)
+            browserWidth = root.getDividerPositions()[0];
+        showBrowser(root, browser, showing);
+        layout.save(showing, browserWidth, dividerOf(answerSplit, WindowLayout.DEFAULT_EDITOR_HEIGHT),
+                    dividerOf(browserSplit, WindowLayout.DEFAULT_CLASSES_HEIGHT));
+    }
+
+    /** Shows or folds the browser, keeping the tool button's own state in step with what is on screen. */
     private void showBrowser(SplitPane root, javafx.scene.Node browser, boolean showing) {
         if (showing && !root.getItems().contains(browser)) {
             root.getItems().add(0, browser);
@@ -640,9 +682,35 @@ public final class KbsCliUiApplication extends Application {
         } else if (!showing) {
             root.getItems().remove(browser);
         }
-        browserToggle.setText(showing ? "◀" : "▶");
-        browserToggle.setTooltip(new Tooltip(showing ? "Hide the model browser"
-                                                     : "Show the model browser"));
+        // setSelected does not fire onAction -- only a click does -- so this cannot loop back into the
+        // handler that called it.
+        domainTool.setSelected(showing);
+        domainTool.setTooltip(new Tooltip(showing ? "Hide the Domain panel" : "Show the Domain panel"));
+    }
+
+    /**
+     * The vertical bar: which view the left panel holds.
+     *
+     * <p>One tool tonight, and the shape is the point -- a column of buttons outside the SplitPane, so
+     * something stays on screen to bring a closed panel back. The next tool is another button in this
+     * VBox and another branch wherever the panel's content is chosen.
+     */
+    private javafx.scene.Node buildToolBar() {
+        // Only what the button IS. Whether it is pressed, and what its tooltip offers to do, describe the
+        // PANEL's state and belong to showBrowser -- which runs before this method and would otherwise be
+        // overwritten here: the tooltip said "Show the Domain panel" at startup while the panel was
+        // showing, because a default set afterwards wins however correct the thing it replaced was.
+        domainTool.setGraphic(Icons.domain(18));
+        domainTool.setPrefSize(32, 32);
+        domainTool.setMinSize(32, 32);
+        domainTool.setMaxSize(32, 32);
+        VBox bar = new VBox(4, domainTool);
+        bar.setPadding(new Insets(6, 4, 6, 4));
+        bar.setAlignment(Pos.TOP_CENTER);
+        // Its own shade and a hairline, so it reads as a frame around the window rather than as the first
+        // column of whatever is beside it.
+        bar.setStyle("-fx-background-color: #ebebeb; -fx-border-color: #d0d0d0; -fx-border-width: 0 1 0 0;");
+        return bar;
     }
 
     /**
