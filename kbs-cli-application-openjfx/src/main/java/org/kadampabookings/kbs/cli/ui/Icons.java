@@ -86,6 +86,26 @@ final class Icons {
         "M9 3v18",
         "m16 15-3-3 3-3"};
 
+    /**
+     * lucide-react v0.474.0 "server" — beside the field naming which server everything talks to.
+     *
+     * <p>Two {@code <rect>}s written out as paths, as {@link #COPY} explains. Its two indicator lights are
+     * {@code <line>}s of length 0.01 in lucide, which draw as dots only because the stroke has round
+     * caps — kept as the same hair-length segments here rather than "tidied" into something with extent,
+     * since a zero-length round-capped stroke IS the circle lucide intends.
+     */
+    private static final String[] SERVER = {
+        "M4 2 h16 a2 2 0 0 1 2 2 v4 a2 2 0 0 1 -2 2 h-16 a2 2 0 0 1 -2 -2 v-4 a2 2 0 0 1 2 -2 z",
+        "M4 14 h16 a2 2 0 0 1 2 2 v4 a2 2 0 0 1 -2 2 h-16 a2 2 0 0 1 -2 -2 v-4 a2 2 0 0 1 2 -2 z",
+        "M6 6 h0.01",
+        "M6 18 h0.01"};
+
+    /** lucide-react v0.474.0 "log-out" — its {@code <polyline>} is open, so the arrow head is not closed. */
+    private static final String[] LOG_OUT = {
+        "M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4",
+        "M16 17 L21 12 L16 7",
+        "M21 12 H9"};
+
     /** What button text is drawn in, so an icon beside it does not read as a different kind of thing. */
     static final Color INK = Color.web("#333333");
 
@@ -105,6 +125,16 @@ final class Icons {
     /** Copy: two sheets, outlined like the rest of the set. */
     static Node copy(double size) {
         return icon(size, false, COPY);
+    }
+
+    /** Which server the window talks to. */
+    static Node server(double size) {
+        return icon(size, false, SERVER);
+    }
+
+    /** Sign out of the chosen slot. */
+    static Node signOut(double size) {
+        return icon(size, false, LOG_OUT);
     }
 
     /** The Domain tool, in the vertical bar on the left. */

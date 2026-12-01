@@ -187,7 +187,18 @@ public final class KbsCliUiApplication extends Application {
      * likeliest of any in this tool to hold somebody's details, and the count is usually the finding.
      */
     private boolean anonymousRowsAllowed;
-    private final Label caller = new Label();
+    /** The app's own name, which the title carries after whoever is signed in. */
+    private static final String WINDOW_TITLE = "KBS read-scope client";
+
+    /**
+     * Who the window is asking as, and against which server.
+     *
+     * <p>A property and not a Label, because this no longer goes in the header. It was the widest thing
+     * in the caller row and the first to be ellipsised, so the one piece of text saying WHO a statement
+     * would run as was routinely cut off mid-host. The title bar is as wide as the window and already
+     * exists to say what a window is looking at.
+     */
+    private final SimpleStringProperty callerText = new SimpleStringProperty();
     /**
      * What every message that reports a problem starts with. The status line has spelled its failures
      * this way since it existed; naming it here is what lets {@link #isProblem} colour them without a
@@ -257,7 +268,6 @@ public final class KbsCliUiApplication extends Application {
         // tested refusal with it — ClientRuntime holds a session to ONE server, which matters here because
         // the bus is a process-wide singleton and a second host would otherwise be answered by the first.
         ClientRuntime.startReusingConnections();
-        caller.setStyle("-fx-font-weight: bold");
         statementBox.setPrefHeight(96);   // about four lines of the 13pt monospaced font set in DqlEditor
         table.setPlaceholder(new Label("Nothing run yet."));
         // Otherwise the columns keep their own widths and JavaFX fills what is left with a blank region
@@ -331,18 +341,21 @@ public final class KbsCliUiApplication extends Application {
         serverBox.valueProperty().addListener((o, was, is) -> showCaller());
         serverBox.getEditor().textProperty().addListener((o, was, is) -> showCaller());
 
-        Label serverLabel = new Label("server");
+        Label serverLabel = new Label("server", Icons.server(15));
+        serverLabel.setGraphicTextGap(6);
         Label asLabel = new Label("as");
+        signOut.setGraphic(Icons.signOut(15));
+        signOut.setGraphicTextGap(6);
         // NOT SHRINKABLE. An HBox short of width shrinks its children towards their minimums, and the
         // minimum of a Label or a Button is an ellipsis — so "server", "as" and "Sign out" had all become
-        // "...". Only the caller line, which is the longest and the most expendable, gives way now.
+        // "...". The caller line used to be the one that gave way; now that it lives in the title, the
+        // slack goes to a spacer instead, which has nothing to lose by having it.
         for (javafx.scene.control.Labeled fixed : new javafx.scene.control.Labeled[]{serverLabel, asLabel, signOut})
             fixed.setMinWidth(javafx.scene.layout.Region.USE_PREF_SIZE);
-        caller.setMinWidth(0);
-        HBox.setHgrow(caller, Priority.ALWAYS);
+        Region callerSlack = new Region();
+        HBox.setHgrow(callerSlack, Priority.ALWAYS);
         HBox callerRow = new HBox(8, serverLabel, serverBox, asLabel, slotPicker,
-                                  signOut, caller);
-        callerRow.setAlignment(Pos.CENTER_LEFT);
+                                  signOut, callerSlack);
         callerRow.setAlignment(Pos.CENTER_LEFT);
 
         // The same treatment as the caller row, for the same reason: a long refusal in the status line
@@ -456,7 +469,10 @@ public final class KbsCliUiApplication extends Application {
         BorderPane shell = new BorderPane(root);
         shell.setLeft(buildToolBar());
 
-        stage.setTitle("KBS read-scope client");
+        // Whoever is signed in comes FIRST, the way a document's name precedes its application — it is
+        // what tells two of these windows apart on a crowded desktop, and what the header kept cutting off.
+        callerText.addListener((o, was, is) -> stage.setTitle(titleFor(is)));
+        stage.setTitle(titleFor(callerText.get()));
         stage.setScene(new Scene(shell, 1200, 700));
         stage.show();
     }
@@ -642,6 +658,11 @@ public final class KbsCliUiApplication extends Application {
         });
     }
 
+    /** The window's name: who it asks as, then what it is. */
+    private static String titleFor(String caller) {
+        return caller == null || caller.isBlank() ? WINDOW_TITLE : caller + " — " + WINDOW_TITLE;
+    }
+
     /** Whether a status message reports a problem, by the mark every one of them already carries. */
     private static boolean isProblem(String message) {
         return message != null && message.startsWith(PROBLEM_MARK);
@@ -788,7 +809,7 @@ public final class KbsCliUiApplication extends Application {
             if (pinned != null && named != null && !pinned.equals(named))
                 serverBox.setValue(pinned.describe());
             if (anonymousCaller) {
-                caller.setText(named == null
+                callerText.set(named == null
                     ? "anonymous — name a server above and this reads as a signed-out visitor."
                     : "anonymous — a signed-out visitor · " + named.describe());
                 run.setDisable(named == null);
@@ -800,7 +821,7 @@ public final class KbsCliUiApplication extends Application {
                 ? cache.load(System.currentTimeMillis())
                 : cache.load(System.currentTimeMillis(), slot);
             if (entry == null) {
-                caller.setText("No session — sign in with: scripts/kbs signin");
+                callerText.set("No session — sign in with: scripts/kbs signin");
                 run.setDisable(true);
                 return;
             }
@@ -810,7 +831,7 @@ public final class KbsCliUiApplication extends Application {
             ServerEndpoint wanted = ServerEndpoint.parse(entry.server());
             ServerEndpoint held = ClientRuntime.pinnedEndpoint();
             if (held != null && wanted != null && !held.equals(wanted)) {
-                caller.setText(entry.username() + " · " + entry.server()
+                callerText.set(entry.username() + " · " + entry.server()
                                + " — this window is connected to " + held.describe()
                                + ". One window, one server: open a second window for the other.");
                 run.setDisable(true);
@@ -821,17 +842,17 @@ public final class KbsCliUiApplication extends Application {
             // that was changed, and this is the moment to say so.
             ServerEndpoint slotServer = ServerEndpoint.parse(entry.server());
             if (named != null && slotServer != null && !named.equals(slotServer)) {
-                caller.setText(entry.username() + " · " + entry.server()
+                callerText.set(entry.username() + " · " + entry.server()
                                + " — that session belongs to this server, not the one named above.");
                 run.setDisable(true);
                 return;
             }
-            caller.setText(entry.username() + " · "
+            callerText.set(entry.username() + " · "
                            + (entry.audience() == null ? "unknown arm" : entry.audience().optionValue())
                            + " · " + entry.server());
             run.setDisable(false);
         } catch (Exception e) {
-            caller.setText("The session cache could not be read: " + e.getMessage());
+            callerText.set("The session cache could not be read: " + e.getMessage());
             run.setDisable(true);
         }
     }
