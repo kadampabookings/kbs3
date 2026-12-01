@@ -323,11 +323,13 @@ public final class KbsCliUiApplication extends Application {
         for (javafx.scene.control.Labeled fixed : new javafx.scene.control.Labeled[]{run, copy, analyze})
             fixed.setMinWidth(javafx.scene.layout.Region.USE_PREF_SIZE);
         status.setMinWidth(0);
-        HBox runRow = new HBox(8, run, copy, analyze, status);
+        // Run and Analyze act on the STATEMENT, so they stay under it. Copy and the status line are about
+        // what came BACK -- "20 rows", a refusal, which of three statements ran -- and used to sit up here
+        // only because there was nowhere else to put them, reading as a caption on the editor.
+        HBox runRow = new HBox(8, run, analyze);
         // An HBox aligns TOP_LEFT by default, which left the result note floating above the buttons
         // rather than reading as their answer.
         runRow.setAlignment(Pos.CENTER_LEFT);
-        HBox.setHgrow(status, Priority.ALWAYS);
         VBox top = new VBox(6, callerRow, statementBox, runRow);
         top.setPadding(new Insets(10));
         // The editor takes whatever the bar gives the top half; the caller row and the buttons keep their
@@ -352,16 +354,51 @@ public final class KbsCliUiApplication extends Application {
         capturePane.setDividerPositions(0.28);
         BorderPane planPane = new BorderPane(capturePane);
         planPane.setTop(captureHeader);
+        // Copy and the status line, under whatever the answer currently is. They belong to the result,
+        // and the status is the window's one line for saying what happened -- a row count, a refusal, a
+        // sign-in -- which is what a status bar is and where people look for it.
+        HBox resultBar = new HBox(8, copy, status);
+        resultBar.setAlignment(Pos.CENTER_LEFT);
+        resultBar.setPadding(new Insets(6, 10, 6, 10));
+        HBox.setHgrow(status, Priority.ALWAYS);
+        // A hairline so it reads as a bar under the rows rather than a stray button floating below them.
+        resultBar.setStyle("-fx-border-color: #d0d0d0; -fx-border-width: 1 0 0 0;");
+        // The line still ellipsises, and a refusal is the longest thing it ever holds -- the Analyze one
+        // runs to two sentences -- so the whole message is a hover away. Driven off the text itself
+        // rather than set at the twenty-odd places that write the status, because a message added later
+        // would otherwise arrive without one and nobody would notice which.
+        status.textProperty().addListener((o, was, is) -> {
+            if (is == null || is.isBlank()) {
+                status.setTooltip(null);
+                return;
+            }
+            Tooltip full = new Tooltip(is);
+            full.setWrapText(true);
+            full.setMaxWidth(520);          // else a long refusal is one unreadable line across the screen
+            status.setTooltip(full);
+        });
+        // The bar sits OUTSIDE what gets swapped: the rows and a captured plan take turns in the centre
+        // while the status line stays put, so it keeps saying what happened while you read the plan.
+        BorderPane answerPane = new BorderPane(table);
+        answerPane.setBottom(resultBar);
         // A bar rather than a BorderPane's fixed top region: how long the statement is and how many rows
         // came back both vary enormously, and only the reader knows which of the two they are studying.
         // VERTICAL orientation is JavaFX's name for items stacked vertically -- the bar itself is
         // horizontal, which is what was asked for.
-        SplitPane answerSplit = new SplitPane(top, table);
+        SplitPane answerSplit = new SplitPane(top, answerPane);
         answerSplit.setOrientation(javafx.geometry.Orientation.VERTICAL);
         analyze.setOnAction(e -> analyzeStatement());
-        // The plan swaps in for the table and back again, so the pane always holds exactly one answer.
-        showRows = () -> showAnswer(answerSplit, table);
-        showPlan = () -> showAnswer(answerSplit, planPane);
+        // The plan takes the table's place in the CENTRE, so the pane always holds exactly one answer and
+        // the status bar below it never moves.
+        //
+        // Swapping the centre rather than the SplitPane's item is also what keeps the bar where it was
+        // dragged, and the difference is not obvious, so both halves were measured. Replacing a SplitPane
+        // ITEM makes the pane recompute from the new item's constraints: with the bar at 0.55 in a 700px
+        // window, an incoming pane of minimum height 500 moved it to 0.279 and left it there. Changing
+        // what sits INSIDE an item that stays put does not: the same pane, the same bar, still 0.550.
+        // That is why there is no divider-restoring dance here any more -- there is nothing to restore.
+        showRows = () -> answerPane.setCenter(table);
+        showPlan = () -> answerPane.setCenter(planPane);
         refreshSlots();
         // Coming back from the terminal is exactly when the answer on screen has gone stale.
         stage.focusedProperty().addListener((o, was, focused) -> {
@@ -560,34 +597,6 @@ public final class KbsCliUiApplication extends Application {
         return dividers.length == 0 ? fallback : dividers[0];
     }
 
-    /**
-     * Puts one answer -- the rows, or a captured plan -- in the bottom half, leaving the bar where the
-     * operator put it.
-     *
-     * <h3>What actually moves the bar, measured rather than assumed</h3>
-     *
-     * <p>Replacing an item does NOT by itself disturb the divider: swapping a pane of similar size keeps
-     * it exactly. What moves it is an incoming item whose MINIMUM height is taller than the half it is
-     * going into — the pane is pushed up to make room, and it does not come back when the smaller item
-     * returns. In a 700px window with the bar at 0.55, swapping in a pane of minimum height 500 moved it
-     * to 0.279 and left it there; restoring the saved position afterwards put it back to 0.55.
-     *
-     * <p>So the restore is not superstition and is not free to drop: the captured plan is a SplitPane of
-     * its own under a wrapping header, and how tall that insists on being depends on the SQL in it. The
-     * position is set twice because the first set happens before the new item has been laid out, which is
-     * the same reason the remembered positions are applied in a runLater above.
-     */
-    private static void showAnswer(SplitPane answerSplit, javafx.scene.Node answer) {
-        if (answerSplit.getItems().size() > 1 && answerSplit.getItems().get(1) == answer)
-            return;
-        double[] dividers = answerSplit.getDividerPositions();
-        if (answerSplit.getItems().size() > 1)
-            answerSplit.getItems().set(1, answer);
-        else
-            answerSplit.getItems().add(answer);
-        answerSplit.setDividerPositions(dividers);
-        Platform.runLater(() -> answerSplit.setDividerPositions(dividers));
-    }
 
     /** Shows or folds the browser, keeping the arrow and the tooltip saying what the click would do. */
     private void showBrowser(SplitPane root, javafx.scene.Node browser, boolean showing) {
