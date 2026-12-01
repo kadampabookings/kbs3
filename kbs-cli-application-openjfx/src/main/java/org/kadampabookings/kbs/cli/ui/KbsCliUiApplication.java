@@ -31,6 +31,7 @@ import javafx.scene.control.Button;
 import javafx.scene.control.Alert;
 import javafx.scene.control.ButtonType;
 import javafx.scene.control.ComboBox;
+import javafx.scene.control.CheckBox;
 import javafx.scene.control.Label;
 import javafx.scene.control.ToggleButton;
 import javafx.scene.control.ListCell;
@@ -154,8 +155,33 @@ public final class KbsCliUiApplication extends Application {
      */
     private final ToggleButton domainTool = new ToggleButton();
 
+    /** The Settings tool, beside Domain. */
+    private final ToggleButton settingsTool = new ToggleButton();
+
     /** The panel's own way out, in its top bar. The tool button is how it comes back. */
     private final Button hideBrowser = new Button();
+
+    /** What the panel is showing, by the tool's name — {@code "domain"} or {@code "settings"}. */
+    private String openPanel = WindowLayout.DEFAULT_PANEL;
+
+    /** What the Domain panel calls itself once the model is loaded and the classes counted. */
+    private String domainTitle = "Domain";
+
+    /** The panel's header, which names whichever tool is open. */
+    private final Label panelTitle = new Label();
+
+    /** The one pane the tools swap content inside, so the SplitPane's item never changes. */
+    private final BorderPane panelHolder = new BorderPane();
+
+    /** The two views, built once each and swapped in and out of the holder. */
+    private javafx.scene.Node domainPanel, settingsPanel;
+
+    /** Read once, written at several different moments — see {@link WindowLayout#saveDarkMode}. */
+    private final WindowLayout layout = new WindowLayout(Path.of("conf"));
+
+    /** The chrome whose colours are decided in Java and so must be re-applied when the theme flips. */
+    private HBox resultBar, toolBar;
+    private Label caveat, settingsNote;
 
     /** Where the divider was when the browser was last folded away, so it comes back the same width. */
     private double browserWidth = WindowLayout.DEFAULT_WIDTH;
@@ -411,12 +437,12 @@ public final class KbsCliUiApplication extends Application {
         // sign-in -- which is what a status bar is and where people look for it.
         copy.setGraphic(Icons.copy(16));
         copy.setGraphicTextGap(6);
-        HBox resultBar = new HBox(8, copy, status);
+        resultBar = new HBox(8, copy, status);
         resultBar.setAlignment(Pos.CENTER_LEFT);
         resultBar.setPadding(new Insets(6, 10, 6, 10));
         HBox.setHgrow(status, Priority.ALWAYS);
         // A hairline so it reads as a bar under the rows rather than a stray button floating below them.
-        resultBar.setStyle("-fx-border-color: #d0d0d0; -fx-border-width: 1 0 0 0;");
+        restyleResultBar();
         // Everything the status line does with its own text happens here, driven off the text property
         // rather than set at the twenty-odd places that write it -- a message added later would otherwise
         // arrive without a tooltip, or black, and nobody would notice which.
@@ -429,7 +455,7 @@ public final class KbsCliUiApplication extends Application {
             // A problem is red; everything else keeps the theme's colour. setStyle("") rather than a
             // colour for the normal case, so the ordinary text follows the control theme instead of
             // being pinned to whatever #333 happens to match today.
-            status.setStyle(isProblem(is) ? "-fx-text-fill: " + PROBLEM_COLOUR + ";" : "");
+            status.setStyle(isProblem(is) ? "-fx-text-fill: " + Theme.problem() + ";" : "");
             // The line still ellipsises -- the Analyze refusal runs to two sentences -- so the whole
             // message is a hover away.
             Tooltip full = new Tooltip(is);
@@ -466,10 +492,24 @@ public final class KbsCliUiApplication extends Application {
                 refreshSlots();
         });
 
-        javafx.scene.Node browser = buildModelBrowser();
-        SplitPane root = new SplitPane(browser, answerSplit);
+        // Both views are built once; the holder swaps which one is in it, so the SplitPane's item never
+        // changes and the bar between panel and work never moves because a tool was chosen.
+        domainPanel = buildModelBrowser();
+        settingsPanel = buildSettingsPanel();
+        hideBrowser.setGraphic(Icons.hidePanel(16));
+        hideBrowser.setTooltip(new Tooltip("Hide the panel (the tool buttons on the left bring it back)"));
+        // Flat: a full button here would read as an action on the content rather than on the furniture.
+        hideBrowser.setStyle("-fx-background-color: transparent; -fx-padding: 2 4 2 4;");
+        Region titleSpacer = new Region();
+        HBox.setHgrow(titleSpacer, Priority.ALWAYS);
+        HBox panelBar = new HBox(6, panelTitle, titleSpacer, hideBrowser);
+        panelBar.setAlignment(Pos.CENTER_LEFT);
+        panelBar.setPadding(new Insets(10, 10, 0, 10));
+        panelHolder.setTop(panelBar);
+        panelHolder.setCenter(domainPanel);
+        SplitPane root = new SplitPane(panelHolder, answerSplit);
         root.setDividerPositions(0.3);
-        wireRememberedLayout(root, browser, answerSplit);
+        wireRememberedLayout(root, panelHolder, answerSplit);
         // The bar sits OUTSIDE the SplitPane, so it stays put when the panel goes away -- which is the
         // whole point of it: something has to remain on screen to bring the panel back.
         BorderPane shell = new BorderPane(root);
@@ -479,7 +519,24 @@ public final class KbsCliUiApplication extends Application {
         // what tells two of these windows apart on a crowded desktop, and what the header kept cutting off.
         callerText.addListener((o, was, is) -> stage.setTitle(titleFor(is)));
         stage.setTitle(titleFor(callerText.get()));
-        stage.setScene(new Scene(shell, 1200, 700));
+        Scene scene = new Scene(shell, 1200, 700);
+        // The theme is read before the window is shown, so a dark window opens dark rather than flashing
+        // white and then settling -- and apply() keeps listening, which is what makes the checkbox live.
+        Theme.DARK.set(layout.darkMode());
+        Theme.apply(scene);
+        // The chrome's colours were computed while the controls were being built, which is BEFORE the
+        // remembered theme was known -- so a dark window would otherwise open with a light tool bar,
+        // a light hairline and a grey caveat, and only correct itself the first time somebody flipped.
+        restyleChrome();
+        // Added AFTER the initial set, so opening a remembered theme does not re-save it or rebuild the
+        // editor's text before anybody has typed in it. Persistence lives here rather than on the
+        // checkbox: whoever changes the property is who the theme changed for, and there is one of those.
+        Theme.DARK.addListener((o, was, dark) -> {
+            layout.saveDarkMode(dark);
+            restyleChrome();
+            statementBox.refreshColours();
+        });
+        stage.setScene(scene);
         stage.show();
     }
 
@@ -576,11 +633,11 @@ public final class KbsCliUiApplication extends Application {
         });
         classes.getItems().setAll(all);
 
-        Label caveat = new Label("The MODEL, not the database: a table with no entity is absent here, and a"
+        caveat = new Label("The MODEL, not the database: a table with no entity is absent here, and a"
                                  + " column missing from the snapshot does not resolve in DQL. For the"
                                  + " tables themselves see scripts/kbs-database-structure.sql.");
         caveat.setWrapText(true);
-        caveat.setStyle("-fx-text-fill: #555");
+        caveat.setStyle("-fx-text-fill: " + Theme.muted() + ";");
 
         // The two halves of the browser shared the leftover height equally because both grew. Which of
         // them you want is a question about what you are doing -- scanning 140 class names, or reading
@@ -590,18 +647,11 @@ public final class KbsCliUiApplication extends Application {
         fields.setMinHeight(60);
         browserSplit = new SplitPane(classes, fields);
         browserSplit.setOrientation(javafx.geometry.Orientation.VERTICAL);
-        // The panel's top bar: what it is on the left, how to put it away on the right -- the arrangement
-        // an IDE's tool window has, so the button is where the hand already goes looking for it.
-        Label title = new Label(all.size() + " classes");
-        Region titleSpacer = new Region();
-        HBox.setHgrow(titleSpacer, Priority.ALWAYS);
-        hideBrowser.setGraphic(Icons.hidePanel(16));
-        hideBrowser.setTooltip(new Tooltip("Hide the panel (the Domain button on the left brings it back)"));
-        // Flat: a full button here would read as an action on the model rather than on the furniture.
-        hideBrowser.setStyle("-fx-background-color: transparent; -fx-padding: 2 4 2 4;");
-        HBox panelBar = new HBox(6, title, titleSpacer, hideBrowser);
-        panelBar.setAlignment(Pos.CENTER_LEFT);
-        VBox box = new VBox(6, panelBar, filter, browserSplit, caveat);
+        // The header belongs to the PANEL and not to this view: one bar, naming whichever tool is open,
+        // with one way out. Two views each carrying their own header would be two headers to keep in step
+        // — and a hide button cannot be in two places anyway, a JavaFX node having one parent.
+        domainTitle = all.size() + " classes";
+        VBox box = new VBox(6, filter, browserSplit, caveat);
         box.setPadding(new Insets(10));
         // Without this the box is as wide as its widest child wants to be, the divider clips it, and the
         // caveat — which does wrap — wraps at a width nobody can see and shows one truncated line.
@@ -632,8 +682,10 @@ public final class KbsCliUiApplication extends Application {
      * laid out the item it was just handed and discards a position set against the old arrangement.
      */
     private void wireRememberedLayout(SplitPane root, javafx.scene.Node browser, SplitPane answerSplit) {
-        WindowLayout layout = new WindowLayout(Path.of("conf"));
         browserWidth = layout.browserWidth();
+        // Which view the panel opens on, before it is shown, so it never appears holding the wrong one.
+        openPanel = layout.panel();
+        panelHolder.setCenter("settings".equals(openPanel) ? settingsPanel : domainPanel);
         double rememberedEditorHeight = layout.editorHeight();
         double rememberedClassesHeight = layout.classesHeight();
         showBrowser(root, browser, layout.browserShowing());
@@ -649,8 +701,8 @@ public final class KbsCliUiApplication extends Application {
         });
         // Two ways in and one way out, both ending in the same call: the tool button switches the panel,
         // and the panel's own button only ever closes it.
-        domainTool.setOnAction(event ->
-            setBrowserShowing(root, browser, answerSplit, layout, !root.getItems().contains(browser)));
+        domainTool.setOnAction(event -> chooseTool(root, answerSplit, "domain"));
+        settingsTool.setOnAction(event -> chooseTool(root, answerSplit, "settings"));
         hideBrowser.setOnAction(event ->
             setBrowserShowing(root, browser, answerSplit, layout, false));
         // The width is only known while the browser is open, and the operator drags it long after the
@@ -739,35 +791,149 @@ public final class KbsCliUiApplication extends Application {
         } else if (!showing) {
             root.getItems().remove(browser);
         }
-        // setSelected does not fire onAction -- only a click does -- so this cannot loop back into the
-        // handler that called it.
-        domainTool.setSelected(showing);
-        domainTool.setTooltip(new Tooltip(showing ? "Hide the Domain panel" : "Show the Domain panel"));
+        syncTools(showing);
+    }
+
+    /**
+     * The Settings view: what the window itself does, as opposed to what the database holds.
+     *
+     * <p>One setting tonight. The shape is a labelled column so the second and third arrive as more rows
+     * rather than as a redesign.
+     */
+    private javafx.scene.Node buildSettingsPanel() {
+        CheckBox dark = new CheckBox("Dark mode");
+        // BOUND, not read once. This view is built before the remembered theme has been read, so
+        // setSelected(Theme.DARK.get()) copied the default false and nothing ever corrected it: the
+        // window came back dark with the box unticked, each disagreeing about a fact they both show.
+        // A binding has no such moment -- the box is a VIEW of the property, in both directions.
+        dark.selectedProperty().bindBidirectional(Theme.DARK);
+        settingsNote = new Label("Applies at once, and is remembered for the next time this window opens.");
+        settingsNote.setWrapText(true);
+        settingsNote.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+        settingsNote.setMinHeight(Region.USE_PREF_SIZE);
+        VBox box = new VBox(10, dark, settingsNote);
+        box.setPadding(new Insets(10));
+        box.setMinWidth(0);
+        return box;
+    }
+
+    /** Re-applies every colour this window decides in Java rather than in CSS. */
+    private void restyleChrome() {
+        restyleResultBar();
+        restyleToolBar();
+        styleTools();
+        if (caveat != null)
+            caveat.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+        if (settingsNote != null)
+            settingsNote.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+        // A refusal already on screen keeps the colour it was written in, so it is re-stated here --
+        // otherwise the one red thing in the window stays light-theme red on a dark bar.
+        String text = status.getText();
+        status.setStyle(text != null && isProblem(text) ? "-fx-text-fill: " + Theme.problem() + ";" : "");
+    }
+
+    /** A hairline so the bar reads as a bar under the rows rather than a stray button floating below them. */
+    private void restyleResultBar() {
+        resultBar.setStyle("-fx-border-color: " + Theme.hairline() + "; -fx-border-width: 1 0 0 0;");
+    }
+
+    /**
+     * The tool bar's own shade and a hairline, so it reads as a frame around the window rather than as
+     * the first column of whatever is beside it.
+     */
+    private void restyleToolBar() {
+        if (toolBar != null)
+            toolBar.setStyle("-fx-background-color: " + Theme.toolBarBackground()
+                             + "; -fx-border-color: " + Theme.hairline() + "; -fx-border-width: 0 1 0 0;");
+    }
+
+    /**
+     * What a tool button does: open its view, or put the panel away if that view is already open.
+     *
+     * <p>Clicking the tool whose view you are looking at closes the panel, which is what an IDE does and
+     * what the single-tool version did when there was nothing to switch to. Clicking the OTHER tool
+     * switches to it and opens the panel if it was closed -- never closes it, because the click plainly
+     * asked for that view.
+     */
+    private void chooseTool(SplitPane root, SplitPane answerSplit, String tool) {
+        boolean showing = root.getItems().contains(panelHolder);
+        if (showing && openPanel.equals(tool)) {
+            setBrowserShowing(root, panelHolder, answerSplit, layout, false);
+            return;
+        }
+        openPanel = tool;
+        layout.savePanel(tool);
+        panelHolder.setCenter("settings".equals(tool) ? settingsPanel : domainPanel);
+        if (showing)
+            syncTools(true);
+        else
+            setBrowserShowing(root, panelHolder, answerSplit, layout, true);
+    }
+
+    /**
+     * Puts the two buttons and the panel's title in step with what is actually on screen.
+     *
+     * <p>setSelected does not fire onAction -- only a click does -- so this cannot loop back into the
+     * handler that called it.
+     */
+    private void syncTools(boolean showing) {
+        boolean settings = "settings".equals(openPanel);
+        domainTool.setSelected(showing && !settings);
+        settingsTool.setSelected(showing && settings);
+        domainTool.setTooltip(new Tooltip(showing && !settings ? "Hide the Domain panel" : "Show the Domain panel"));
+        settingsTool.setTooltip(new Tooltip(showing && settings ? "Hide Settings" : "Show Settings"));
+        styleTools();
+        panelTitle.setText(settings ? "Settings" : domainTitle);
+    }
+
+    /**
+     * Paints each tool to say whether its view is the one on screen.
+     *
+     * <p>Reads each button's own {@code isSelected} rather than being told, so it can be called both from
+     * {@link #syncTools} -- where the state has just changed -- and from {@link #restyleChrome}, where the
+     * theme has, without either needing to know what the other knows.
+     */
+    private void styleTools() {
+        for (ToggleButton tool : new ToggleButton[]{domainTool, settingsTool}) {
+            String fill = tool.isSelected()
+                ? "-fx-background-color: " + Theme.toolSelected() + "; -fx-background-radius: 5;"
+                : "-fx-background-color: transparent;";
+            // Stating the background removes Modena's focus ring, which is itself a background layer, so
+            // focus is drawn here or not at all -- and a tool bar you cannot see your way around with the
+            // keyboard is worse than one that looks slightly busier.
+            String focus = tool.isFocused()
+                ? " -fx-border-color: " + Theme.focusRing() + "; -fx-border-width: 2; -fx-border-radius: 4;"
+                : "";
+            tool.setStyle(fill + focus);
+        }
     }
 
     /**
      * The vertical bar: which view the left panel holds.
      *
-     * <p>One tool tonight, and the shape is the point -- a column of buttons outside the SplitPane, so
-     * something stays on screen to bring a closed panel back. The next tool is another button in this
-     * VBox and another branch wherever the panel's content is chosen.
+     * <p>A column of buttons outside the SplitPane, so something stays on screen to bring a closed panel
+     * back. A third tool is another button here, another view built in start(), and another branch in
+     * {@link #chooseTool} -- the shape does not change again.
      */
     private javafx.scene.Node buildToolBar() {
-        // Only what the button IS. Whether it is pressed, and what its tooltip offers to do, describe the
-        // PANEL's state and belong to showBrowser -- which runs before this method and would otherwise be
-        // overwritten here: the tooltip said "Show the Domain panel" at startup while the panel was
+        // Only what the buttons ARE. Which one is pressed, and what each tooltip offers to do, describe
+        // the PANEL's state and belong to syncTools() -- which runs before this method and would otherwise
+        // be overwritten here: the tooltip said "Show the Domain panel" at startup while the panel was
         // showing, because a default set afterwards wins however correct the thing it replaced was.
         domainTool.setGraphic(Icons.domain(18));
-        domainTool.setPrefSize(32, 32);
-        domainTool.setMinSize(32, 32);
-        domainTool.setMaxSize(32, 32);
-        VBox bar = new VBox(4, domainTool);
-        bar.setPadding(new Insets(6, 4, 6, 4));
-        bar.setAlignment(Pos.TOP_CENTER);
-        // Its own shade and a hairline, so it reads as a frame around the window rather than as the first
-        // column of whatever is beside it.
-        bar.setStyle("-fx-background-color: #ebebeb; -fx-border-color: #d0d0d0; -fx-border-width: 0 1 0 0;");
-        return bar;
+        settingsTool.setGraphic(Icons.settings(18));
+        for (ToggleButton tool : new ToggleButton[]{domainTool, settingsTool}) {
+            tool.setPrefSize(32, 32);
+            tool.setMinSize(32, 32);
+            tool.setMaxSize(32, 32);
+            // Focus is painted by styleTools(), so it has to be told when focus moves.
+            tool.focusedProperty().addListener((o, was, focused) -> styleTools());
+        }
+        toolBar = new HBox(new VBox(4, domainTool, settingsTool));
+        ((VBox) toolBar.getChildren().get(0)).setAlignment(Pos.TOP_CENTER);
+        toolBar.setPadding(new Insets(6, 4, 6, 4));
+        restyleToolBar();
+        return toolBar;
     }
 
     /**

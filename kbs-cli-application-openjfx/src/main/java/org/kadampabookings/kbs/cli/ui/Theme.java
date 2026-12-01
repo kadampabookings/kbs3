@@ -1,0 +1,168 @@
+package org.kadampabookings.kbs.cli.ui;
+
+import javafx.beans.property.BooleanProperty;
+import javafx.beans.property.ObjectProperty;
+import javafx.beans.property.SimpleBooleanProperty;
+import javafx.beans.property.SimpleObjectProperty;
+import javafx.scene.Scene;
+import javafx.scene.paint.Color;
+
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
+
+/**
+ * Light or dark, and every colour that has to change with it.
+ *
+ * <h3>Why one class and not a stylesheet alone</h3>
+ *
+ * <p>Most of the window is ordinary JavaFX, and Modena derives nearly all of its colours from four
+ * variables — so {@link #DARK_CSS} turns the lists, tables, fields, buttons and even the incubator
+ * {@code CodeArea} dark in about a dozen lines, which was checked before any of this was written rather
+ * than hoped for. What CSS cannot reach is the colour decided in Java: the stroke of an {@link Icons}
+ * path, the four syntax colours a {@code SyntaxDecorator} hands to a text segment, the red of a refusal.
+ * Those live here, beside the theme they belong to, so that adding a colour anywhere means adding its
+ * other half here rather than discovering it later on a dark background.
+ *
+ * <h3>The stylesheet is a data: URI</h3>
+ *
+ * <p>Not a resource file. A resource would need a package opened in a WebFX-managed {@code module-info},
+ * survive {@code webfx update}, and be found at runtime from a classpath launch — three ways to be
+ * missing — for a dozen lines of text. A {@code data:} URI is accepted by {@code Scene.getStylesheets()}
+ * exactly like a file one, which was verified rather than assumed, and keeps the CSS next to the Java
+ * colours it has to agree with.
+ *
+ * @author Claude Code
+ */
+final class Theme {
+
+    /** Whether the window is dark. Everything else here reads from it; the window listens to it. */
+    static final BooleanProperty DARK = new SimpleBooleanProperty(false);
+
+    /**
+     * What an {@link Icons} path is drawn in — a PROPERTY, because icons are built once and must change
+     * with the theme. Each path binds its stroke to this, so a flip repaints every icon already on screen
+     * without anything having to find them again.
+     */
+    static final ObjectProperty<Color> INK = new SimpleObjectProperty<>(Color.web("#333333"));
+
+    /** The four syntax colours, as a set, so a palette cannot be half-changed. */
+    record Syntax(Color keyword, Color entity, Color field, Color parameter) {
+    }
+
+    // On white: measured at 4.9:1 and better, as they were when they went in.
+    private static final Syntax LIGHT = new Syntax(
+        Color.web("#0033B3"), Color.web("#008060"), Color.web("#9C5100"), Color.web("#6D28D9"));
+
+    // On the dark editor's #2b2b2b: the same four ROLES, re-picked for the background rather than
+    // lightened mechanically — #0033B3 on #2b2b2b is 1.3:1, which is not a colour, it is a smudge.
+    private static final Syntax NIGHT = new Syntax(
+        Color.web("#569CD6"), Color.web("#4EC9B0"), Color.web("#DCB67A"), Color.web("#C586C0"));
+
+    private Theme() {
+    }
+
+    /**
+     * What UNCOLOURED statement text is drawn in — commas, dots, operators, numbers, an identifier the
+     * model does not know.
+     *
+     * <p>It has to be stated. A {@code RichParagraph} segment given no style does not inherit the
+     * control's text colour, so on a dark editor every comma, bracket and number went black on near-black
+     * and the statement appeared to be missing its punctuation. The coloured words were fine, which is
+     * what made it look like a font problem rather than a missing default.
+     */
+    static Color plain() {
+        return DARK.get() ? Color.web("#BBBBBB") : Color.web("#1F1F1F");
+    }
+
+    static Syntax syntax() {
+        return DARK.get() ? NIGHT : LIGHT;
+    }
+
+    /** The colour a refusal is written in, which has to clear its background in both themes. */
+    static String problem() {
+        return DARK.get() ? "#F87171" : "#b91c1c";
+    }
+
+    /** The hairline above the result bar and down the side of the tool bar. */
+    static String hairline() {
+        return DARK.get() ? "#282828" : "#d0d0d0";
+    }
+
+    /** The tool bar's own shade, a step away from the window behind it in either direction. */
+    static String toolBarBackground() {
+        return DARK.get() ? "#313335" : "#ebebeb";
+    }
+
+    /**
+     * The background of the tool whose view is open.
+     *
+     * <p>Stated rather than left to Modena, which derives a pressed ToggleButton from {@code -fx-base}
+     * and so lands within a few percent of the tool bar's own shade — the selected tool was selected and
+     * looked exactly like the one that was not, in both themes. A tool bar whose whole job is to say
+     * which view you are looking at cannot afford that.
+     */
+    static String toolSelected() {
+        return DARK.get() ? "#4A6B8A" : "#C3D9F0";
+    }
+
+    /**
+     * The ring around whichever tool has keyboard focus.
+     *
+     * <p>Needed because the flat style states {@code -fx-background-color} outright, and Modena draws its
+     * focus ring AS a background layer — so a tool bar that merely went flat lost all trace of focus, and
+     * tabbing through it became invisible. Separate from {@link #toolSelected}: a tool can be focused
+     * without being chosen, and the two must not be confusable.
+     */
+    static String focusRing() {
+        return DARK.get() ? "#6FA8DC" : "#3D7EB5";
+    }
+
+    /** Secondary text — the browser's caveat, and anything else deliberately quieter. */
+    static String muted() {
+        return DARK.get() ? "#9aa0a6" : "#555555";
+    }
+
+    /**
+     * Modena's four derivation points, plus the selection colours it does not derive.
+     *
+     * <p>Setting {@code -fx-base} alone recolours almost every control, because Modena computes its
+     * borders, hovers and pressed states from it. {@code -fx-control-inner-background} is what makes the
+     * insides of lists, tables, text fields AND the incubator CodeArea dark; without it the chrome goes
+     * dark and every field stays a white hole.
+     */
+    private static final String DARK_CSS = String.join(" ",
+        ".root {",
+        "  -fx-base: #3c3f41;",
+        "  -fx-background: #3c3f41;",
+        "  -fx-control-inner-background: #2b2b2b;",
+        "  -fx-control-inner-background-alt: #313335;",
+        "  -fx-text-background-color: #bbbbbb;",
+        "  -fx-accent: #2675bf;",
+        "  -fx-focus-color: #3d7eb5;",
+        "  -fx-faint-focus-color: #3d7eb522;",
+        "  -fx-selection-bar: #2675bf;",
+        "  -fx-selection-bar-non-focused: #4a4d4f;",
+        "}");
+
+    private static final String DARK_URI = "data:text/css;base64,"
+        + Base64.getEncoder().encodeToString(DARK_CSS.getBytes(StandardCharsets.UTF_8));
+
+    /**
+     * Puts the scene in the current theme, and keeps it there.
+     *
+     * <p>Called once per scene. The listener is what makes the toggle live: adding or removing one
+     * stylesheet re-resolves every derived colour in the window, with no restart and nothing rebuilt.
+     */
+    static void apply(Scene scene) {
+        dress(scene, DARK.get());
+        DARK.addListener((o, was, dark) -> dress(scene, dark));
+    }
+
+    private static void dress(Scene scene, boolean dark) {
+        if (dark && !scene.getStylesheets().contains(DARK_URI))
+            scene.getStylesheets().add(DARK_URI);
+        else if (!dark)
+            scene.getStylesheets().remove(DARK_URI);
+        INK.set(Color.web(dark ? "#C8C8C8" : "#333333"));
+    }
+}

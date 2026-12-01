@@ -135,8 +135,18 @@ final class Icons {
         "M10 17 L15 12 L10 7",
         "M15 12 H3"};
 
-    /** What button text is drawn in, so an icon beside it does not read as a different kind of thing. */
-    static final Color INK = Color.web("#333333");
+    /**
+     * What button text is drawn in, so an icon beside it does not read as a different kind of thing.
+     *
+     * <p>{@link Theme#INK} and not a constant, because an icon built once must follow the theme. Each
+     * path BINDS to it rather than reading it, so flipping to dark repaints every icon already on screen
+     * without anything having to go and find them.
+     */
+
+    /** lucide-react v0.474.0 "settings" — the gear, with its {@code <circle cx=12 cy=12 r=3>} written out. */
+    private static final String[] SETTINGS = {
+        "M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z",
+        "M15 12 a3 3 0 1 1 -6 0 a3 3 0 1 1 6 0"};
 
     private Icons() {
     }
@@ -181,6 +191,11 @@ final class Icons {
         return icon(size, false, LOG_IN);
     }
 
+    /** The Settings tool, in the vertical bar on the left. */
+    static Node settings(double size) {
+        return icon(size, false, SETTINGS);
+    }
+
     /** The Domain tool, in the vertical bar on the left. */
     static Node domain(double size) {
         return icon(size, false, COMPONENT);
@@ -201,15 +216,22 @@ final class Icons {
      *
      * <p>No colour parameter. A disabled JavaFX control fades its whole graphic with it, so one ink that
      * matches the button text is right in both states, and a second colour would only be a second thing
-     * to keep in step with the theme.
+     * to keep in step with the theme — which is now a real theme, in {@link Theme}.
      */
     private static Node icon(double size, boolean filled, String... paths) {
         Group group = new Group();
         for (String data : paths) {
             SVGPath path = new SVGPath();
             path.setContent(data);
-            path.setFill(filled ? INK : null);
-            path.setStroke(INK);
+            // The ELSE is not optional. An SVGPath's default fill is BLACK, so an outlined icon that is
+            // never told otherwise is drawn as a solid blob -- which the gear showed plainly and the
+            // thinner icons hid. Dark mode hid it too, a black fill on #3c3f41 reading as an outline,
+            // so this was visible in exactly one of the two themes.
+            if (filled)
+                path.fillProperty().bind(Theme.INK);
+            else
+                path.setFill(null);
+            path.strokeProperty().bind(Theme.INK);
             path.setStrokeWidth(2);
             path.setStrokeLineCap(StrokeLineCap.ROUND);     // lucide's own round caps and joins; without
             path.setStrokeLineJoin(StrokeLineJoin.ROUND);   // them the flask's neck ends in hard corners

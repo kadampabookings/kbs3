@@ -9,7 +9,7 @@ import jfx.incubator.scene.control.richtext.model.RichParagraph;
 import jfx.incubator.scene.control.richtext.model.StyleAttributeMap;
 
 /**
- * The colours, painted onto one paragraph at a time — the JavaFX half of {@link DqlColouring}.
+ * The colours of the current theme, painted onto one paragraph at a time — the JavaFX half of {@link DqlColouring}.
  *
  * <h3>Why the split</h3>
  *
@@ -31,18 +31,32 @@ import jfx.incubator.scene.control.richtext.model.StyleAttributeMap;
  */
 final class DqlSyntaxDecorator implements SyntaxDecorator {
 
-    // Readable on the window's white background: measured at 4.9:1, 5.9:1 and higher against #FFFFFF,
-    // so all three clear WCAG AA for body text rather than merely looking different from one another.
-    private static final StyleAttributeMap KEYWORD = StyleAttributeMap.builder()
-        .setTextColor(Color.web("#0033B3")).setBold(true).build();
-    private static final StyleAttributeMap CLASS = StyleAttributeMap.builder()
-        .setTextColor(Color.web("#008060")).build();
-    private static final StyleAttributeMap FIELD = StyleAttributeMap.builder()
-        .setTextColor(Color.web("#9C5100")).build();
-    // Violet for a parameter, 7.1:1 on white — the one thing in a statement that is not part of the
-    // statement, so it is the one colour that belongs to no family above it.
-    private static final StyleAttributeMap PARAMETER = StyleAttributeMap.builder()
-        .setTextColor(Color.web("#6D28D9")).setBold(true).build();
+    /**
+     * The style for one kind, in the CURRENT theme.
+     *
+     * <p>Built per segment rather than held in four constants, because the colours now depend on
+     * {@link Theme} and a constant would freeze the palette the window happened to start in. A four-line
+     * editor redraws a few dozen of these, which costs nothing measurable and removes a whole class of
+     * "why is it still blue" after a theme flip.
+     */
+    /** Everything the lexer did not colour, which still has to be a colour — see {@link Theme#plain}. */
+    private static StyleAttributeMap plainStyle() {
+        return StyleAttributeMap.builder().setTextColor(Theme.plain()).build();
+    }
+
+    private static StyleAttributeMap styleOf(DqlColouring.Kind kind) {
+        Theme.Syntax palette = Theme.syntax();
+        Color colour = switch (kind) {
+            case KEYWORD -> palette.keyword();
+            case CLASS -> palette.entity();
+            case FIELD -> palette.field();
+            case PARAMETER -> palette.parameter();
+        };
+        // Bold for the two that are not part of the schema: the language's own words, and the holes a
+        // caller fills in. The names of things stay regular weight so a statement does not shout.
+        boolean bold = kind == DqlColouring.Kind.KEYWORD || kind == DqlColouring.Kind.PARAMETER;
+        return StyleAttributeMap.builder().setTextColor(colour).setBold(bold).build();
+    }
 
     private final Object dataSourceId;
     private DqlColouring.Vocabulary vocabulary = DqlColouring.Vocabulary.EMPTY;
@@ -74,12 +88,12 @@ final class DqlSyntaxDecorator implements SyntaxDecorator {
         int at = 0;
         for (DqlColouring.Span span : DqlColouring.spans(line, vocabulary())) {
             if (span.start() > at)
-                paragraph.addSegment(line.substring(at, span.start()));
-            paragraph.addSegment(line.substring(span.start(), span.end()), styleFor(span.kind()));
+                paragraph.addSegment(line.substring(at, span.start()), plainStyle());
+            paragraph.addSegment(line.substring(span.start(), span.end()), styleOf(span.kind()));
             at = span.end();
         }
         if (at < line.length())
-            paragraph.addSegment(line.substring(at));       // the tail, and the whole line when nothing matched
+            paragraph.addSegment(line.substring(at), plainStyle());   // the tail, and the whole line when nothing matched
         return paragraph.build();
     }
 
@@ -92,14 +106,6 @@ final class DqlSyntaxDecorator implements SyntaxDecorator {
     public void handleChange(CodeTextModel model, TextPos start, TextPos end, int top, int added, int bottom) {
     }
 
-    private static StyleAttributeMap styleFor(DqlColouring.Kind kind) {
-        return switch (kind) {
-            case KEYWORD -> KEYWORD;
-            case CLASS -> CLASS;
-            case FIELD -> FIELD;
-            case PARAMETER -> PARAMETER;
-        };
-    }
 
     /** Asked on the FX thread only, which is where decoration happens, so no synchronisation. */
     private DqlColouring.Vocabulary vocabulary() {

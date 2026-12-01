@@ -65,6 +65,22 @@ final class DqlEditor extends CodeArea {
             insertText(caret == null ? TextPos.ZERO : caret, text, StyleAttributeMap.EMPTY);
     }
 
+    /**
+     * Re-draws the text in the current theme's colours.
+     *
+     * <p>A {@code SyntaxDecorator} is asked for a paragraph when that paragraph changes, so a palette
+     * that changed under it is not noticed by anything: the statement keeps its old colours until the
+     * next keystroke, one line at a time. Handing the text back to the model is the blunt way to ask for
+     * all of it again, so the caret is put back afterwards — losing the caret on a theme flip would be a
+     * small rudeness in a box people are mid-sentence in.
+     */
+    void refreshColours() {
+        TextPos caret = getCaretPosition();
+        setText(getText());
+        if (caret != null)
+            select(caret);
+    }
+
     /** Calls {@code whenChanged} after every edit — the replacement for {@code textProperty()}. */
     void onTextChanged(Runnable whenChanged) {
         getModel().addListener(change -> whenChanged.run());
