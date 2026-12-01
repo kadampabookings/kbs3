@@ -25,6 +25,10 @@ public final class SecurityWatchJob implements ApplicationJob {
 
     @Override
     public void onStart() {
+        // BEFORE anything else, and deliberately NOT behind the watch's own enabled switch: this installs
+        // the gate on the /monitor bus addresses, and turning the security watch off must not reopen them.
+        // See MonitorAccessGuard for why it is registered from this job rather than a plugin of its own.
+        MonitorAccessGuard.install();
         SecurityWatchModule.start();
         first = Scheduler.scheduleDelay(FIRST_DELAY_MILLIS, () -> {
             tick();

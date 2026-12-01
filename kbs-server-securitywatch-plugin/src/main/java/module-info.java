@@ -19,6 +19,7 @@ module kbs.server.securitywatch.plugin {
     requires webfx.platform.util.vertx;
     requires webfx.stack.com.bus.call;
     requires webfx.stack.db.query;
+    requires webfx.stack.db.querypush;
     requires webfx.stack.db.submit;
     requires webfx.stack.mail;
     requires webfx.stack.orm.datasourcemodel.service;
