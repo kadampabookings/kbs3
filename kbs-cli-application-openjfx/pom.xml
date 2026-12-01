@@ -33,6 +33,12 @@
         </dependency>
 
         <dependency>
+            <groupId>org.openjfx</groupId>
+            <artifactId>jfx-incubator-richtext</artifactId>
+            <version>${openjfx.version}</version>
+        </dependency>
+
+        <dependency>
             <groupId>org.kadampabookings</groupId>
             <artifactId>kbs-cli-application</artifactId>
             <version>1.0.0-SNAPSHOT</version>

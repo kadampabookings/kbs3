@@ -35,7 +35,6 @@ import javafx.scene.control.Label;
 import javafx.scene.control.ListView;
 import javafx.scene.control.TableColumn;
 import javafx.scene.control.TableView;
-import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
 import javafx.scene.control.Tooltip;
 import javafx.scene.control.SplitPane;
@@ -105,7 +104,8 @@ public final class KbsCliUiApplication extends Application {
     /** Whether the next statement is asked with NO session at all. Volatile for the query thread. */
     private volatile boolean anonymousCaller;
 
-    private final TextArea statementBox = new TextArea("select name,country.name from Organization order by name limit 20");
+    private final DqlEditor statementBox = new DqlEditor(KbsDataSource.ID,
+        "select name,country.name from Organization order by name limit 20");
     private final TableView<String[]> table = new TableView<>();
     private final ComboBox<Caller> slotPicker = new ComboBox<>();
     private final Button signOut = new Button("Sign out");
@@ -219,7 +219,7 @@ public final class KbsCliUiApplication extends Application {
             statementBox.setText(kept);
         // Saved a moment after typing stops rather than on every keystroke, and again on the way out so
         // that closing the window never loses what is in it.
-        statementBox.textProperty().addListener((o, was, is) -> saveSoon.playFromStart());
+        statementBox.onTextChanged(saveSoon::playFromStart);
         saveSoon.setOnFinished(e -> saveScratchpad());
         // addEventHandler, NOT setOnHiding: that is a single-handler property, so the second thing to
         // want this moment would silently replace the first. The layout wants it too, and the statements
@@ -231,7 +231,7 @@ public final class KbsCliUiApplication extends Application {
         // the bus is a process-wide singleton and a second host would otherwise be answered by the first.
         ClientRuntime.startReusingConnections();
         caller.setStyle("-fx-font-weight: bold");
-        statementBox.setPrefRowCount(4);
+        statementBox.setPrefHeight(96);   // about four lines of the 13pt monospaced font set in DqlEditor
         table.setPlaceholder(new Label("Nothing run yet."));
         // Otherwise the columns keep their own widths and JavaFX fills what is left with a blank region
         // under a header, which reads as a column the query returned and did not.
@@ -444,7 +444,7 @@ public final class KbsCliUiApplication extends Application {
         fields.setOnMouseClicked(event -> {
             DomainField selected = fields.getSelectionModel().getSelectedItem();
             if (event.getClickCount() == 2 && selected != null)
-                statementBox.insertText(statementBox.getCaretPosition(), selected.getName());
+                statementBox.insertAtCaret(selected.getName());
         });
 
         List<DomainClass> all = DomainModelDescription.classes(KbsDataSource.ID);
@@ -1167,7 +1167,7 @@ public final class KbsCliUiApplication extends Application {
      * things you wrote, and then reports a number, is one you have to re-read the screen to trust.
      */
     private Chosen chooseStatement() {
-        String selected = statementBox.getSelectedText();
+        String selected = statementBox.selectedText();
         if (selected != null && !selected.isBlank()) {
             List<StatementBlocks.Block> inSelection = StatementBlocks.all(selected);
             return new Chosen(inSelection.size() == 1 ? inSelection.get(0).text() : selected.strip(),
@@ -1175,7 +1175,7 @@ public final class KbsCliUiApplication extends Application {
         }
         String text = statementBox.getText();
         List<StatementBlocks.Block> blocks = StatementBlocks.all(text);
-        StatementBlocks.Block block = StatementBlocks.at(text, statementBox.getCaretPosition());
+        StatementBlocks.Block block = StatementBlocks.at(text, statementBox.caretOffset());
         if (block == null)
             return null;
         return new Chosen(block.text(), blocks.size() <= 1 ? ""

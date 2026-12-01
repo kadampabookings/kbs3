@@ -9,6 +9,7 @@ module kbs.cli.application.openjfx {
     requires javafx.base;
     requires javafx.controls;
     requires javafx.graphics;
+    requires jfx.incubator.richtext;
     requires kbs.cli.application;
     requires modality.base.shared.domainmodel;
     requires modality.crm.shared.authn;
