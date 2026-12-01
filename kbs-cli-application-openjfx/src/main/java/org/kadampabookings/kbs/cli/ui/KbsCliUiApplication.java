@@ -894,6 +894,13 @@ public final class KbsCliUiApplication extends Application {
         String callerName = anonymous ? "anonymous" : under.username();
         setBusy(true);
         status.setText("Analyzing as " + callerName + "…");
+        // CLEAR THE PREVIOUS ANSWER FIRST. An analysis takes seconds, and for those seconds the pane would
+        // otherwise show the plan of whoever was analysed last — under a status line naming somebody else.
+        planView.setText("Analyzing as " + callerName + "…\n\nArming as '" + SlotNames.SUPER
+                         + "', running as " + callerName + ", then collecting the plan.");
+        showPlan.run();
+        planShown = true;
+        copy.setDisable(true);
         SessionCache.Entry adminEntry = admin, underEntry = under;
         ServerEndpoint server = endpoint;
         new Thread(() -> {
@@ -903,6 +910,7 @@ public final class KbsCliUiApplication extends Application {
                 DqlAnalyze.arm(statement, TIMEOUT_MILLIS);
                 // 2 — as the caller under test: an ordinary read, refusals included
                 String ran;
+                boolean refused = false;
                 if (anonymous)
                     CallerSession.forgetInheritedSession();
                 else
@@ -911,16 +919,19 @@ public final class KbsCliUiApplication extends Application {
                     DqlResult result = new DqlRunner(KbsDataSource.ID, TIMEOUT_MILLIS)
                         .run(statement, parameters, names);
                     ran = result.rowCount() + " rows read as " + callerName;
-                } catch (Exception refused) {
-                    // A refusal is an answer, and a useful one: no SQL was produced, so no plan exists.
-                    ran = "refused as " + callerName + ": " + refused.getMessage();
+                } catch (Exception refusal) {
+                    // A refusal is an answer, and a useful one: the statement never became SQL, so there
+                    // is no plan and never will be. Waiting for one would be waiting for the arm to expire.
+                    refused = true;
+                    ran = refusal.getMessage();
                 }
                 // 3 — as the administrator again
                 CallerSession.restore(adminEntry, TIMEOUT_MILLIS);
-                SqlAnalyzeResultInfo captured = awaitCapture(statement);
+                SqlAnalyzeResultInfo captured = refused ? null : awaitCapture(statement);
                 String note = ran;
+                boolean wasRefused = refused;
                 Platform.runLater(() -> {
-                    showCapture(captured, note, callerName);
+                    showCapture(captured, note, callerName, wasRefused);
                     setBusy(false);
                 });
             } catch (Exception e) {
@@ -948,11 +959,39 @@ public final class KbsCliUiApplication extends Application {
         return result;
     }
 
-    /** Puts a capture on screen, in place of the rows, with the identity it belongs to. */
-    private void showCapture(SqlAnalyzeResultInfo captured, String ran, String callerName) {
+    /**
+     * Puts the outcome on screen, in place of the rows, with the identity it belongs to.
+     *
+     * <h3>The pane is ALWAYS replaced, even when there is no plan</h3>
+     *
+     * <p>It used to leave the previous plan showing and put the bad news in the status line. Analysing as a
+     * super administrator and then as a signed-out visitor therefore ended with "refused as anonymous" over
+     * a plan headed "Captured for: ModalityUserPrincipal (back-office)" — the earlier caller's answer, one
+     * line below a message about a different one. That is the exact confusion this whole design exists to
+     * prevent, arriving through the window rather than through the arm.
+     */
+    private void showCapture(SqlAnalyzeResultInfo captured, String ran, String callerName, boolean refused) {
+        if (refused) {
+            planView.setText("Refused as " + callerName + "\n\n" + ran
+                + "\n\nThe statement never became SQL, so there is no plan to show. For a scoped read that"
+                + " is an answer in itself: this caller is turned away before the question reaches the"
+                + " database.");
+            showPlan.run();
+            planShown = true;
+            copy.setDisable(false);
+            status.setText("✖ refused as " + callerName);
+            return;
+        }
         if (captured == null || !"ready".equals(captured.getStatus())) {
-            status.setText("✖ " + ran + " — but no plan was captured"
-                + (captured == null ? "." : " (" + captured.getStatus() + ")."));
+            String why = captured == null ? "nothing came back" : captured.getStatus();
+            planView.setText("No plan was captured for " + callerName + " (" + why + ")\n\n" + ran
+                + "\n\nThe read happened, so the server produced SQL for it — but the capture did not"
+                + " arrive. An arm is claimed by one occurrence on this connection and expires after a"
+                + " minute; running the statement again is the way to ask for another.");
+            showPlan.run();
+            planShown = true;
+            copy.setDisable(false);
+            status.setText("✖ " + ran + " — no plan captured (" + why + ")");
             return;
         }
         StringBuilder text = new StringBuilder();
