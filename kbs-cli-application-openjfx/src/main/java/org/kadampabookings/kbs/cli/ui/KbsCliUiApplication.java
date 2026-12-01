@@ -323,6 +323,12 @@ public final class KbsCliUiApplication extends Application {
         for (javafx.scene.control.Labeled fixed : new javafx.scene.control.Labeled[]{run, copy, analyze})
             fixed.setMinWidth(javafx.scene.layout.Region.USE_PREF_SIZE);
         status.setMinWidth(0);
+        // The same shapes the React back office uses, so the two tools read as one: /monitor's Analyze
+        // button is this same lucide flask. See Icons for why the shapes and not the icon font.
+        run.setGraphic(Icons.play(16));
+        analyze.setGraphic(Icons.flask(16));
+        run.setGraphicTextGap(6);
+        analyze.setGraphicTextGap(6);
         // Run and Analyze act on the STATEMENT, so they stay under it. Copy and the status line are about
         // what came BACK -- "20 rows", a refusal, which of three statements ran -- and used to sit up here
         // only because there was nowhere else to put them, reading as a caption on the editor.
