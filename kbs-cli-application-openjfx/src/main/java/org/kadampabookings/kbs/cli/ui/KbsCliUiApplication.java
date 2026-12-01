@@ -4,6 +4,8 @@ import dev.webfx.stack.db.query.cli.Audience;
 import dev.webfx.stack.db.query.cli.CallerSession;
 import dev.webfx.stack.db.query.cli.ClientRuntime;
 import dev.webfx.stack.db.query.cli.DelimitedText;
+import dev.webfx.stack.db.querypush.SqlAnalyzeResultInfo;
+import dev.webfx.stack.db.query.cli.SlotNames;
 import dev.webfx.stack.db.query.cli.DqlEntityTable;
 import dev.webfx.stack.db.query.cli.DqlResult;
 import dev.webfx.stack.db.query.cli.DqlRunner;
@@ -178,6 +180,16 @@ public final class KbsCliUiApplication extends Application {
     private final Label status = new Label();
     private final Button run = new Button("Run");
     private final Button copy = new Button("Copy");
+    private final Button analyze = new Button("Analyze");
+
+    /**
+     * Where a captured plan is shown, in place of the rows.
+     *
+     * <p>Read-only and monospaced, because a plan's indentation is its structure. It takes the table's
+     * place rather than sitting beside it: the answer to "what does this become" is not a second opinion
+     * about the rows, it is a different question, and the next Run puts the rows back.
+     */
+    private final javafx.scene.control.TextArea planView = new javafx.scene.control.TextArea();
 
     /** The result on screen, kept so that Copy sends exactly what is being looked at. */
     private Result shown;
@@ -292,17 +304,23 @@ public final class KbsCliUiApplication extends Application {
 
         // The same treatment as the caller row, for the same reason: a long refusal in the status line
         // had turned Run and Copy into "..." and "C...". The message gives way, the controls do not.
-        for (javafx.scene.control.Labeled fixed : new javafx.scene.control.Labeled[]{run, copy})
+        for (javafx.scene.control.Labeled fixed : new javafx.scene.control.Labeled[]{run, copy, analyze})
             fixed.setMinWidth(javafx.scene.layout.Region.USE_PREF_SIZE);
         status.setMinWidth(0);
-        HBox runRow = new HBox(8, run, copy, status);
+        HBox runRow = new HBox(8, run, copy, analyze, status);
         // An HBox aligns TOP_LEFT by default, which left the result note floating above the buttons
         // rather than reading as their answer.
         runRow.setAlignment(Pos.CENTER_LEFT);
         HBox.setHgrow(status, Priority.ALWAYS);
         VBox top = new VBox(6, callerRow, statementBox, runRow);
         top.setPadding(new Insets(10));
+        planView.setEditable(false);
+        planView.setStyle("-fx-font-family: monospace");
         BorderPane queryPane = new BorderPane(table);
+        analyze.setOnAction(e -> analyzeStatement());
+        // The plan swaps in for the table and back again, so the pane always holds exactly one answer.
+        showRows = () -> queryPane.setCenter(table);
+        showPlan = () -> queryPane.setCenter(planView);
         queryPane.setTop(top);
         refreshSlots();
         // Coming back from the terminal is exactly when the answer on screen has gone stale.
@@ -787,6 +805,180 @@ public final class KbsCliUiApplication extends Application {
      */
     private final java.util.Map<String, String[]> lastParameters = new java.util.HashMap<>();
 
+    /** Swaps the result pane between rows and a captured plan. Set when the pane is built. */
+    private Runnable showRows = () -> {}, showPlan = () -> {};
+
+    /** Whether the result pane is holding a plan rather than rows — which decides what Copy means. */
+    private boolean planShown;
+
+    /** How long to wait for a capture after the caller under test has run. */
+    private static final long ANALYZE_WAIT_MILLIS = 25_000;
+
+    /**
+     * Shows the plan of the SQL this statement becomes <b>for the selected caller</b>, scope included.
+     *
+     * <h3>Three steps, two identities, one connection</h3>
+     *
+     * <p>Arm as the administrator, run as the caller under test, collect as the administrator. The plan of
+     * a scoped read IS the scope predicate, and the callers whose plans are worth seeing — a guest, a
+     * member, a signed-out visitor — are exactly the ones who must not be shown it. So the measurement is
+     * taken under their scope and the answer is delivered to somebody entitled to read it; the caller under
+     * test runs an ordinary read it was already allowed to run, and needs no new permission at all.
+     *
+     * <p>It works because all three steps happen on ONE connection from ONE process, so the server sees one
+     * run id throughout — which is what the capture is keyed on, and what stops a stranger running the same
+     * statement from being captured instead.
+     */
+    private void analyzeStatement() {
+        Chosen chosen = chooseStatement();
+        if (chosen == null)
+            return;
+        String statement = chosen.statement();
+        QueryParameters.Found found = QueryParameters.of(KbsDataSource.ID, statement);
+        if (found.problem() != null) {
+            status.setText("✖ " + found.problem());
+            return;
+        }
+        int needed = found.count();
+        Object[] parameters = new Object[needed];
+        String[] names = found.isNamed() ? found.names().toArray(new String[0]) : null;
+        if (needed > 0) {
+            String[] typed = ParameterDialog.ask(stage, statement, found, lastParameters.get(statement));
+            if (typed == null)
+                return;
+            lastParameters.put(statement, typed);
+            for (int i = 0; i < needed; i++)
+                parameters[i] = QueryParameters.asValue(typed[i]);
+        }
+
+        SessionCache.Entry admin, under;
+        ServerEndpoint endpoint;
+        boolean anonymous = anonymousCaller;
+        try {
+            SessionCache cache = new SessionCache(Path.of("conf"));
+            long now = System.currentTimeMillis();
+            admin = cache.load(now, SlotNames.SUPER);
+            if (admin == null) {
+                // REFUSED, never analysed as the caller instead — that is the one thing this must not do.
+                status.setText("✖ Analyze needs a super-administrator session. Sign in to the '"
+                    + SlotNames.SUPER + "' slot: a plan of a scoped read contains the scope itself, so it is"
+                    + " only ever handed to somebody entitled to read it.");
+                return;
+            }
+            under = anonymous ? null
+                : selectedSlot == null ? cache.load(now) : cache.load(now, selectedSlot);
+            if (!anonymous && under == null) {
+                status.setText("✖ The caller to analyse has no live session any more — pick another.");
+                return;
+            }
+            endpoint = ServerEndpoint.parse(admin.server());
+            if (endpoint == null) {
+                status.setText("✖ The '" + SlotNames.SUPER + "' session records no usable server.");
+                return;
+            }
+            // Both identities must be on the SAME server, or the arm and the run would not meet: an
+            // analysis is three steps on one connection.
+            ServerEndpoint otherEnd = anonymous ? windowServer() : ServerEndpoint.parse(under.server());
+            if (otherEnd == null || !endpoint.describe().equals(otherEnd.describe())) {
+                status.setText("✖ The '" + SlotNames.SUPER + "' session is on "
+                    + ServerEndpoint.hostLabel(admin.server()) + " and the caller to analyse is on "
+                    + (otherEnd == null ? "no server this window knows" : ServerEndpoint.hostLabel(otherEnd.describe()))
+                    + ". An analysis arms and runs on one connection, so both must be on one server.");
+                return;
+            }
+        } catch (Exception e) {
+            status.setText("✖ " + e.getMessage());
+            return;
+        }
+
+        String callerName = anonymous ? "anonymous" : under.username();
+        setBusy(true);
+        status.setText("Analyzing as " + callerName + "…");
+        SessionCache.Entry adminEntry = admin, underEntry = under;
+        ServerEndpoint server = endpoint;
+        new Thread(() -> {
+            try (ClientRuntime runtime = KbsCliUiVariablesResolver.connect(server, TIMEOUT_MILLIS)) {
+                // 1 — as the administrator
+                CallerSession.restore(adminEntry, TIMEOUT_MILLIS);
+                DqlAnalyze.arm(statement, TIMEOUT_MILLIS);
+                // 2 — as the caller under test: an ordinary read, refusals included
+                String ran;
+                if (anonymous)
+                    CallerSession.forgetInheritedSession();
+                else
+                    CallerSession.restore(underEntry, TIMEOUT_MILLIS);
+                try {
+                    DqlResult result = new DqlRunner(KbsDataSource.ID, TIMEOUT_MILLIS)
+                        .run(statement, parameters, names);
+                    ran = result.rowCount() + " rows read as " + callerName;
+                } catch (Exception refused) {
+                    // A refusal is an answer, and a useful one: no SQL was produced, so no plan exists.
+                    ran = "refused as " + callerName + ": " + refused.getMessage();
+                }
+                // 3 — as the administrator again
+                CallerSession.restore(adminEntry, TIMEOUT_MILLIS);
+                SqlAnalyzeResultInfo captured = awaitCapture(statement);
+                String note = ran;
+                Platform.runLater(() -> {
+                    showCapture(captured, note, callerName);
+                    setBusy(false);
+                });
+            } catch (Exception e) {
+                Platform.runLater(() -> {
+                    status.setText("✖ " + e.getMessage());
+                    setBusy(false);
+                });
+            }
+        }, "kbs-ui-analyze").start();
+    }
+
+    /** Collects the capture, giving the EXPLAIN time to finish — it is fired off, not awaited, server-side. */
+    private SqlAnalyzeResultInfo awaitCapture(String statement) {
+        long giveUpAt = System.currentTimeMillis() + ANALYZE_WAIT_MILLIS;
+        SqlAnalyzeResultInfo result = DqlAnalyze.read(statement, TIMEOUT_MILLIS);
+        while (DqlAnalyze.stillComing(result) && System.currentTimeMillis() < giveUpAt) {
+            try {
+                Thread.sleep(400);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+            result = DqlAnalyze.read(statement, TIMEOUT_MILLIS);
+        }
+        return result;
+    }
+
+    /** Puts a capture on screen, in place of the rows, with the identity it belongs to. */
+    private void showCapture(SqlAnalyzeResultInfo captured, String ran, String callerName) {
+        if (captured == null || !"ready".equals(captured.getStatus())) {
+            status.setText("✖ " + ran + " — but no plan was captured"
+                + (captured == null ? "." : " (" + captured.getStatus() + ")."));
+            return;
+        }
+        StringBuilder text = new StringBuilder();
+        // The identity FIRST, because a plan read as somebody else's is the failure this design exists to
+        // prevent, and the server's own answer is more trustworthy here than the picker.
+        text.append("Captured for: ").append(captured.getCaller() == null ? callerName : captured.getCaller())
+            .append('\n');
+        if (captured.getParameters() != null)
+            text.append("Parameters:   ").append(captured.getParameters()).append('\n');
+        text.append('\n').append("-- SQL the server produced, read scope included\n")
+            .append(captured.getStatement()).append("\n\n")
+            .append("-- EXPLAIN (ANALYZE, BUFFERS)\n")
+            .append(captured.getPlan());
+        planView.setText(text.toString());
+        showPlan.run();
+        planShown = true;
+        copy.setDisable(false);
+        status.setText(ran + " · plan captured");
+    }
+
+    /** Both buttons, so an analysis and a run cannot interleave on one connection. */
+    private void setBusy(boolean busy) {
+        run.setDisable(busy);
+        analyze.setDisable(busy);
+    }
+
     /** Runs off the UI thread, because a bus call blocks and a frozen window tells the operator nothing. */
     private void runStatement() {
         Chosen chosen = chooseStatement();
@@ -836,6 +1028,8 @@ public final class KbsCliUiApplication extends Application {
                         run.setDisable(false);
                         return;
                     }
+                    showRows.run();
+                    planShown = false;
                     show(result);
                     // The values are echoed because the whole point of this window is that what is on
                     // screen says what produced it: a plausible number from $1=1963 looks exactly like a
@@ -935,6 +1129,21 @@ public final class KbsCliUiApplication extends Application {
      * a prompt there would land in the file somebody redirected into.
      */
     private void copyToClipboard() {
+        // A PLAN IS WHAT IS ON SCREEN, so a plan is what Copy means. Copying the previous rows here would
+        // hand the operator a stale answer under the heading of the one they are looking at — and would
+        // run the personal-data question about the wrong thing.
+        if (planShown) {
+            // A plan carries bound VALUES in clear — Index Cond: (lower(email) = '...') — so it is personal
+            // data leaving the database by the same door the rows use, and it asks the same question.
+            String host = hostOfChosenSlot();
+            if (!ServerEndpoint.isRecognisedEnvironment(host) && !confirmCopyPlan(host))
+                return;
+            javafx.scene.input.ClipboardContent content = new javafx.scene.input.ClipboardContent();
+            content.putString(planView.getText());
+            javafx.scene.input.Clipboard.getSystemClipboard().setContent(content);
+            status.setText("Plan copied.");
+            return;
+        }
         Result result = shown;
         if (result == null || result.rows.isEmpty())
             return;
@@ -951,6 +1160,17 @@ public final class KbsCliUiApplication extends Application {
     }
 
     /** Names the host and the count, because "are you sure?" on its own tells nobody anything. */
+    private boolean confirmCopyPlan(String host) {
+        Alert alert = new Alert(Alert.AlertType.CONFIRMATION);
+        alert.setTitle("Copy a plan from " + ServerEndpoint.hostLabel(host));
+        alert.setHeaderText("Copy this query plan from " + ServerEndpoint.hostLabel(host) + "?");
+        alert.setContentText("A plan prints the values it was run with, and the read scope of the caller it"
+            + " was captured for. This host is neither staging nor local, so both are real: anything pasted"
+            + " out of here is personal data outside the database, which the anonymiser does not reach and"
+            + " an erasure request cannot find.");
+        return alert.showAndWait().filter(ButtonType.OK::equals).isPresent();
+    }
+
     private boolean confirmCopy(int rowCount, String host) {
         Alert alert = new Alert(Alert.AlertType.CONFIRMATION);
         alert.setTitle("Copy rows from " + ServerEndpoint.hostLabel(host));
