@@ -19,12 +19,13 @@ import dev.webfx.stack.db.querypush.buscall.QueryPushServiceBusAddress;
  * plan is captured because the server recognised the statement, and is delivered to the administrator who
  * armed it. The caller under test never receives it.
  *
- * <p><b>Here rather than in the shared CLI library</b>, which would have been the natural home: the
- * querypush buscall module is what carries the reply's codec, and putting it on the shared library put it
- * on the TERMINAL executable too, where `webfx update` cascaded a whole Modality client stack into a tool
- * that reads rows and prints them — and then failed to build. Confined to the window, it reaches only the
- * executable that has a button for it. If the terminal ever wants this, the cheaper answer is to have the
- * server reply with something every client already decodes, rather than to spread the dependency.
+ * <h3>Why the reply is handed on as a {@link Capture} rather than as the wire type</h3>
+ *
+ * <p>So that a front end never names {@code SqlAnalyzeResultInfo}. That type lives in the querypush
+ * module, which declares {@code requires transitive webfx.stack.db.query} — and the terminal executable
+ * has that one at TEST scope, because its own code never needed it. Naming the wire type in the terminal
+ * therefore broke its build with "module not found: webfx.stack.db.query", a message about a module
+ * nothing had asked for. This class is the boundary: it owns the dependency, and hands out plain strings.
  *
  * @author Claude Code
  */
@@ -50,17 +51,33 @@ public final class DqlAnalyze {
      * <p>Status is {@code ready} with a plan, {@code pending} while the capture is in flight, {@code armed}
      * while the run is still awaited, and {@code none} when nothing matches.
      */
-    public static SqlAnalyzeResultInfo read(String dql, long timeoutMillis) {
-        return ClientRuntime.await(
+    public static Capture read(String dql, long timeoutMillis) {
+        SqlAnalyzeResultInfo info = ClientRuntime.await(
             BusCallService.call(QueryPushServiceBusAddress.GET_DQL_ANALYZE_RESULT_METHOD_ADDRESS, dql),
             timeoutMillis, "Collecting the analysis");
+        return info == null ? null : new Capture(info.getStatus(), info.getStatement(), info.getPlan(),
+                                                 info.getCaller(), info.getParameters());
+    }
+
+    /**
+     * What came back, in plain strings.
+     *
+     * @param status "ready" with a plan, "pending" while the capture is in flight, "armed" while the run is
+     *               still awaited, "none" when nothing matches
+     * @param sql    THE POINT: the SQL the server produced for the caller under test, read scope included
+     * @param caller who the server captured it for, in its own words — more trustworthy than the picker
+     * @param parameters a COUNT of the bound values, never the values themselves
+     */
+    public record Capture(String status, String sql, String plan, String caller, String parameters) {
+        public boolean ready() {
+            return "ready".equals(status);
+        }
     }
 
     /** Whether a result is worth waiting longer for, as opposed to being the answer. */
-    public static boolean stillComing(SqlAnalyzeResultInfo result) {
+    public static boolean stillComing(Capture result) {
         if (result == null)
             return false;
-        String status = result.getStatus();
-        return "pending".equals(status) || "armed".equals(status);
+        return "pending".equals(result.status()) || "armed".equals(result.status());
     }
 }

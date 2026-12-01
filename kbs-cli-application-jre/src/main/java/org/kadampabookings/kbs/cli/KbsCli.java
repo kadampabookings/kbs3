@@ -20,6 +20,7 @@ import dev.webfx.stack.orm.domainmodel.DomainClass;
 import dev.webfx.stack.db.query.cli.ServerEndpoint;
 import dev.webfx.stack.db.query.cli.SessionCache;
 import dev.webfx.stack.db.query.cli.QueryParameters;
+import org.kadampabookings.kbs.cli.analyze.DqlAnalyze;
 import dev.webfx.stack.db.query.cli.SlotNames;
 import one.modality.crm.shared.services.authn.ModalityUserPrincipal;
 import one.modality.crm.shared.services.authn.AuthenticateWithCartCredentials;
@@ -157,10 +158,11 @@ public final class KbsCli {
             case "forget-history" -> forgetHistory(rest);
             case "probe" -> probe(rest);
             case "query" -> query(rest);
+            case "analyze" -> analyzeStatement(rest);
             case "repl" -> repl(rest);
             default -> throw new IllegalArgumentException(
                 "Unknown command '" + command + "'. Try: help, probes, rehearsal, signin, device-login, guest,"
-                + " status, as, describe, probe, query, repl, signout, forget-history.");
+                + " status, as, describe, probe, query, analyze, repl, signout, forget-history.");
         };
     }
 
@@ -1575,7 +1577,7 @@ public final class KbsCli {
      */
     static final List<String> REPL_COMMANDS =
         List.of("help", "probes", "rehearsal", "signin", "device-login", "guest", "signout", "status",
-                "as", "describe", "probe", "query", "forget-history", "table", "quit", "exit");
+                "as", "describe", "probe", "query", "analyze", "forget-history", "table", "quit", "exit");
 
     /** The options a bare statement would swallow, in the order a reader would try them. */
     private static final List<String> QUERY_OPTIONS =
@@ -2158,6 +2160,159 @@ public final class KbsCli {
         return out.toArray(new String[0]);
     }
 
+    /**
+     * The plan of the SQL a statement becomes <b>for another caller</b>, read scope included.
+     *
+     * <h3>Three steps, two identities, one connection</h3>
+     *
+     * <p>Arm as the administrator, run as the caller under test, collect as the administrator. The plan of
+     * a scoped read IS the scope predicate, and the callers whose plans are worth seeing — a guest, a
+     * member, a signed-out visitor — are exactly the ones who must not be shown it. So the measurement is
+     * taken under their scope and the answer is delivered to somebody entitled to read it; the caller under
+     * test runs an ordinary read it was already allowed to run, and needs no new permission at all.
+     *
+     * <p>It works because all three steps happen on ONE connection from ONE process, so the server sees one
+     * run id throughout — which is what the capture is keyed on, and what stops a stranger running the same
+     * statement from being captured instead. A repl holds that connection and runs one line at a time, so
+     * nothing can interleave; a one-shot run opens it and closes it around the three steps.
+     *
+     * <p><b>It refuses rather than falling back.</b> No administrator slot, or one on a different server
+     * from the caller under test, and it says so. Analysing as the caller instead is the one thing that
+     * must not happen: it would answer a different question under the name of the one that was asked.
+     */
+    private static int analyzeStatement(String[] args) throws Exception {
+        CliArgs parsed = specFor("analyze").parse(args);
+        refuseStrayWords(parsed, "analyze", 0);
+        String statement = parsed.value("c", null);
+        String file = parsed.value("f", null);
+        if (statement == null && file == null)
+            throw new IllegalArgumentException("Give a statement with -c \"...\" or a file with -f <path>.");
+        if (statement != null && file != null)
+            throw new IllegalArgumentException("Give -c or -f, not both.");
+        List<Object> parameterValues = new ArrayList<>();
+        for (String value : parsed.values("param"))
+            parameterValues.add(asParameter(value));
+        Object[] parameters = parameterValues.toArray();
+
+        Path confDirectory = confDirectory(parsed);
+        if (file != null)
+            statement = readStatementFile(confDirectory, file);
+        boolean anonymous = parsed.flag("anonymous");
+        String adminSlot = parsed.value("admin", SlotNames.SUPER);
+        SessionCache cache = new SessionCache(confDirectory);
+        long now = System.currentTimeMillis();
+
+        SessionCache.Entry admin = cache.load(now, adminSlot);
+        if (admin == null)
+            throw new IllegalStateException(
+                "Analyze needs an administrator session in slot '" + adminSlot + "', and there is none."
+                + " Sign in to it (signin --as " + adminSlot + "), or name another with --admin <slot>. A"
+                + " plan of a scoped read contains the scope itself, so the server hands one only to a"
+                + " platform super administrator — which is why this cannot simply analyse as the caller.");
+        SessionCache.Entry under = anonymous ? null : requireSession(cache, slotOf(parsed));
+        ServerEndpoint server = ServerEndpoint.parse(admin.server());
+        if (server == null)
+            throw new IllegalStateException("Slot '" + adminSlot + "' records no usable server.");
+        // Both identities on ONE server, or the arm and the run never meet.
+        if (!anonymous && !server.describe().equals(admin.server() == null ? null : ServerEndpoint.parse(under.server()).describe()))
+            throw new IllegalStateException(
+                "Slot '" + adminSlot + "' is on " + hostLabel(admin.server()) + " and the caller to analyse"
+                + " is on " + hostLabel(under.server()) + ". An analysis arms and runs on one connection, so"
+                + " both must be on one server.");
+        String askedServer = parsed.value("server", null);
+        if (askedServer != null && !server.describe().equals(ServerEndpoint.parse(askedServer) == null
+                                                             ? askedServer : ServerEndpoint.parse(askedServer).describe()))
+            throw new IllegalStateException(
+                "--server names " + hostLabel(askedServer) + " but slot '" + adminSlot + "' is on "
+                + hostLabel(admin.server()) + ". The administrator's session decides where this runs.");
+
+        String callerName = anonymous ? ANONYMOUS_CALLER : under.username();
+        System.out.println("caller   " + callerName + (anonymous ? " (no session: what a signed-out visitor may read)" : ""));
+        System.out.println("admin    " + admin.username() + " in slot '" + adminSlot + "'");
+        System.out.println("server   " + hostLabel(admin.server()));
+        System.out.println("dql      " + statement);
+        if (parameters.length > 0)
+            System.out.println("with     " + Arrays.toString(parameters));
+
+        try (ClientRuntime runtime = ClientRuntime.connect(server, DATA_SOURCE_ID, timeout(parsed))) {
+            // 1 — as the administrator
+            CallerSession.restore(admin, timeout(parsed));
+            DqlAnalyze.arm(statement, timeout(parsed));
+            // 2 — as the caller under test: an ordinary read, refusals included
+            if (anonymous)
+                CallerSession.forgetInheritedSession();
+            else
+                CallerSession.restore(under, timeout(parsed));
+            String ran = null;
+            boolean refused = false;
+            DqlResult read = null;
+            // ONLY THE CALL IS IN HERE. Reading the result afterwards is this tool's own business, and a
+            // failure at that point is a bug here rather than an answer from the server — reporting it as
+            // "refused as <caller>" said the server had turned the caller away when it had not. It cost
+            // one confusing line on the first real run: rowCount() is the number of rows, count() is for
+            // 'select count(1) as n' statements, and the wrong one threw AFTER a perfectly good read.
+            try {
+                read = new DqlRunner(DATA_SOURCE_ID, timeout(parsed)).run(statement, parameters);
+            } catch (RuntimeException refusal) {
+                // A refusal is an answer: the statement never became SQL, so no plan exists or ever will.
+                refused = true;
+                ran = refusal.getMessage();
+            }
+            if (!refused)
+                ran = read.rowCount() + " rows read as " + callerName;
+            // 3 — as the administrator again
+            CallerSession.restore(admin, timeout(parsed));
+            if (refused) {
+                System.out.println();
+                System.out.println("✖ refused as " + callerName + ": " + ran);
+                System.out.println("  The statement never became SQL, so there is no plan. For a scoped read"
+                                   + " that is an answer in itself.");
+                return EXIT_OK;
+            }
+            DqlAnalyze.Capture captured = awaitCapture(statement, timeout(parsed));
+            System.out.println();
+            System.out.println(ran);
+            if (captured == null || !captured.ready()) {
+                System.out.println("✖ no plan was captured ("
+                                   + (captured == null ? "nothing came back" : captured.status()) + ")."
+                                   + " An arm is claimed by one occurrence on this connection and expires"
+                                   + " after a minute; run it again to ask for another.");
+                return EXIT_OK;
+            }
+            System.out.println();
+            System.out.println("captured for  " + (captured.caller() == null ? callerName : captured.caller())
+                               + (captured.parameters() == null ? "" : "   ·   " + captured.parameters()));
+            System.out.println();
+            System.out.println("-- SQL the server produced, read scope included");
+            System.out.println(captured.sql());
+            System.out.println();
+            // Said once, because a plan is not the harmless-looking thing it resembles: EXPLAIN prints the
+            // values a query was run with, and the scope arrays of the caller it was captured for.
+            System.out.println("-- EXPLAIN (ANALYZE, BUFFERS) — prints the bound values and this caller's scope");
+            System.out.println(captured.plan());
+            return EXIT_OK;
+        }
+    }
+
+    /** Collects the capture, giving the EXPLAIN time to finish — it is fired off, not awaited, server-side. */
+    private static DqlAnalyze.Capture awaitCapture(String statement, long timeoutMillis) {
+        long giveUpAt = System.currentTimeMillis() + ANALYZE_WAIT_MILLIS;
+        DqlAnalyze.Capture result = DqlAnalyze.read(statement, timeoutMillis);
+        while (DqlAnalyze.stillComing(result) && System.currentTimeMillis() < giveUpAt) {
+            try {
+                Thread.sleep(400);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+            result = DqlAnalyze.read(statement, timeoutMillis);
+        }
+        return result;
+    }
+
+    /** How long to wait for a capture after the caller under test has run. */
+    private static final long ANALYZE_WAIT_MILLIS = 25_000;
+
     private static int query(String[] args) throws Exception {
         CliArgs parsed = specFor("query").parse(args);
         refuseStrayWords(parsed, "query", 0);
@@ -2375,6 +2530,10 @@ public final class KbsCli {
             Map.entry("confirm-personal-data", Arity.FLAG), Map.entry("anonymous", Arity.FLAG),
             Map.entry("no-ids", Arity.FLAG), Map.entry("format", Arity.OPTION),
             Map.entry("confirm-export", Arity.FLAG)))),
+        Map.entry("analyze", common(Map.ofEntries(
+            Map.entry("c", Arity.OPTION), Map.entry("f", Arity.OPTION),
+            Map.entry("param", Arity.REPEATABLE), Map.entry("anonymous", Arity.FLAG),
+            Map.entry("admin", Arity.OPTION)))),
         Map.entry("query", common(Map.ofEntries(
             Map.entry("c", Arity.OPTION), Map.entry("f", Arity.OPTION),
             Map.entry("limit", Arity.OPTION), Map.entry("offset", Arity.OPTION),
@@ -2975,6 +3134,23 @@ public final class KbsCli {
                            memory and never written to a file, because a line can carry a cart
                            uuid or a person's details. Ctrl-C abandons the line, Ctrl-D or
                            'quit' leaves.
+
+              analyze -c "<dql>" | -f <file> [--param <value>]... [--as <slot> | --anonymous]
+                      [--admin <slot>]
+                                       the EXPLAIN plan of the SQL a statement becomes FOR ANOTHER CALLER,
+                                       read scope included. Three steps on one connection: arm as the
+                                       administrator, run as the caller under test, collect as the
+                                       administrator. The plan of a scoped read IS the scope, so the server
+                                       hands one only to a platform super administrator — which is why the
+                                       measurement is taken under the other caller's scope and the answer
+                                       delivered here. The caller under test runs an ordinary read and
+                                       needs no new permission. --admin names the administrator's slot
+                                       ('super' by convention). With no such slot it REFUSES rather than
+                                       analysing as the caller, which would answer a different question
+                                       under the name of the one asked. A statement the caller is refused
+                                       reports the refusal: no SQL was produced, so there is no plan, and
+                                       that is itself the answer. The plan prints the bound VALUES and the
+                                       caller's scope arrays.
 
               query  -c "<dql>" | -f <file> [--param <value>]... [--count]
                            [--limit <n>] [--offset <n>] [--anonymous --server <url>]

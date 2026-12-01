@@ -3,7 +3,6 @@ package org.kadampabookings.kbs.cli.ui;
 import dev.webfx.stack.db.query.cli.CallerSession;
 import dev.webfx.stack.db.query.cli.ClientRuntime;
 import dev.webfx.stack.db.query.cli.DelimitedText;
-import dev.webfx.stack.db.querypush.SqlAnalyzeResultInfo;
 import dev.webfx.stack.db.query.cli.SlotNames;
 import dev.webfx.stack.db.query.cli.DqlEntityTable;
 import dev.webfx.stack.db.query.cli.DqlResult;
@@ -939,25 +938,29 @@ public final class KbsCliUiApplication extends Application {
                 CallerSession.restore(adminEntry, TIMEOUT_MILLIS);
                 DqlAnalyze.arm(statement, TIMEOUT_MILLIS);
                 // 2 — as the caller under test: an ordinary read, refusals included
-                String ran;
+                String ran = null;
                 boolean refused = false;
                 if (anonymous)
                     CallerSession.forgetInheritedSession();
                 else
                     CallerSession.restore(underEntry, TIMEOUT_MILLIS);
+                DqlResult read = null;
+                // Only the CALL is guarded: a failure reading the result afterwards is this window's bug,
+                // not the server turning the caller away, and reporting it as a refusal would say so.
                 try {
-                    DqlResult result = new DqlRunner(KbsDataSource.ID, TIMEOUT_MILLIS)
+                    read = new DqlRunner(KbsDataSource.ID, TIMEOUT_MILLIS)
                         .run(statement, parameters, names);
-                    ran = result.rowCount() + " rows read as " + callerName;
                 } catch (Exception refusal) {
                     // A refusal is an answer, and a useful one: the statement never became SQL, so there
                     // is no plan and never will be. Waiting for one would be waiting for the arm to expire.
                     refused = true;
                     ran = refusal.getMessage();
                 }
+                if (!refused)
+                    ran = read.rowCount() + " rows read as " + callerName;
                 // 3 — as the administrator again
                 CallerSession.restore(adminEntry, TIMEOUT_MILLIS);
-                SqlAnalyzeResultInfo captured = refused ? null : awaitCapture(statement);
+                DqlAnalyze.Capture captured = refused ? null : awaitCapture(statement);
                 String note = ran;
                 boolean wasRefused = refused;
                 Platform.runLater(() -> {
@@ -974,9 +977,9 @@ public final class KbsCliUiApplication extends Application {
     }
 
     /** Collects the capture, giving the EXPLAIN time to finish — it is fired off, not awaited, server-side. */
-    private SqlAnalyzeResultInfo awaitCapture(String statement) {
+    private DqlAnalyze.Capture awaitCapture(String statement) {
         long giveUpAt = System.currentTimeMillis() + ANALYZE_WAIT_MILLIS;
-        SqlAnalyzeResultInfo result = DqlAnalyze.read(statement, TIMEOUT_MILLIS);
+        DqlAnalyze.Capture result = DqlAnalyze.read(statement, TIMEOUT_MILLIS);
         while (DqlAnalyze.stillComing(result) && System.currentTimeMillis() < giveUpAt) {
             try {
                 Thread.sleep(400);
@@ -1000,7 +1003,7 @@ public final class KbsCliUiApplication extends Application {
      * line below a message about a different one. That is the exact confusion this whole design exists to
      * prevent, arriving through the window rather than through the arm.
      */
-    private void showCapture(SqlAnalyzeResultInfo captured, String ran, String callerName, boolean refused) {
+    private void showCapture(DqlAnalyze.Capture captured, String ran, String callerName, boolean refused) {
         if (refused) {
             showInPlanPane("Refused as " + callerName, ran,
                 "The statement never became SQL, so there is no plan to show. For a scoped read that is an"
@@ -1009,8 +1012,8 @@ public final class KbsCliUiApplication extends Application {
             status.setText("✖ refused as " + callerName);
             return;
         }
-        if (captured == null || !"ready".equals(captured.getStatus())) {
-            String why = captured == null ? "nothing came back" : captured.getStatus();
+        if (captured == null || !captured.ready()) {
+            String why = captured == null ? "nothing came back" : captured.status();
             showInPlanPane("No plan was captured for " + callerName + " (" + why + ")", ran,
                 "The read happened, so the server produced SQL for it — but the capture did not arrive. An"
                 + " arm is claimed by one occurrence on this connection and expires after a minute; running"
@@ -1023,11 +1026,11 @@ public final class KbsCliUiApplication extends Application {
         // failure this design exists to prevent — and the server's own answer is more trustworthy here
         // than the picker, which is why getCaller() wins when it has one.
         String header = "Captured for: "
-            + (captured.getCaller() == null ? callerName : captured.getCaller())
-            + (captured.getParameters() == null ? "" : "   ·   Parameters: " + captured.getParameters());
+            + (captured.caller() == null ? callerName : captured.caller())
+            + (captured.parameters() == null ? "" : "   ·   Parameters: " + captured.parameters());
         showInPlanPane(header,
-            "-- SQL the server produced, read scope included\n" + captured.getStatement(),
-            "-- EXPLAIN (ANALYZE, BUFFERS)\n" + captured.getPlan());
+            "-- SQL the server produced, read scope included\n" + captured.sql(),
+            "-- EXPLAIN (ANALYZE, BUFFERS)\n" + captured.plan());
         copy.setDisable(false);
         status.setText(ran + " · plan captured");
     }

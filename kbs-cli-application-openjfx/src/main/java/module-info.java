@@ -18,7 +18,6 @@ module kbs.cli.application.openjfx {
     requires webfx.platform.os.jre;
     requires webfx.platform.substitution.var;
     requires webfx.stack.db.query.cli;
-    requires webfx.stack.db.querypush;
     requires webfx.stack.db.querypush.client.simple;
     requires webfx.stack.db.submit.buscall;
     requires webfx.stack.db.submit.remote;
