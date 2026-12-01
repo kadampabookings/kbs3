@@ -84,6 +84,7 @@
         <module>kbs-backoffice-header-festivalcreator-plugin</module>
         <module>kbs-cli-application</module>
         <module>kbs-cli-application-jre</module>
+        <module>kbs-cli-application-openjfx</module>
         <module>kbs-client-conf-gluon-plugin</module>
         <module>kbs-client-conf-plugin</module>
         <module>kbs-client-festivaltypes</module>

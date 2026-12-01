@@ -1,0 +1,1370 @@
+package org.kadampabookings.kbs.cli.ui;
+
+import dev.webfx.stack.db.query.cli.CallerSession;
+import dev.webfx.stack.db.query.cli.ClientRuntime;
+import dev.webfx.stack.db.query.cli.DelimitedText;
+import dev.webfx.stack.db.query.cli.SlotNames;
+import dev.webfx.stack.db.query.cli.DqlEntityTable;
+import dev.webfx.stack.db.query.cli.DqlResult;
+import dev.webfx.stack.db.query.cli.DqlRunner;
+import dev.webfx.stack.db.query.cli.QueryParameters;
+import dev.webfx.stack.db.query.cli.ResultPrinter;
+import dev.webfx.stack.db.query.cli.Scratchpad;
+import dev.webfx.stack.db.query.cli.ServerEndpoint;
+import dev.webfx.stack.db.query.cli.ServerHistory;
+import dev.webfx.stack.db.query.cli.StatementBlocks;
+import dev.webfx.stack.db.query.cli.WindowLayout;
+import dev.webfx.stack.db.query.cli.SessionCache;
+import dev.webfx.stack.db.query.cli.DomainModelDescription;
+import dev.webfx.stack.orm.domainmodel.DomainClass;
+import dev.webfx.stack.orm.domainmodel.DomainField;
+import org.kadampabookings.kbs.cli.analyze.DqlAnalyze;
+import org.kadampabookings.kbs.cli.config.KbsDataSource;
+import javafx.animation.PauseTransition;
+import javafx.application.Application;
+import javafx.application.Platform;
+import javafx.beans.property.SimpleStringProperty;
+import javafx.geometry.Insets;
+import javafx.scene.Scene;
+import javafx.geometry.Pos;
+import javafx.scene.control.Button;
+import javafx.scene.control.Alert;
+import javafx.scene.control.ButtonType;
+import javafx.scene.control.ComboBox;
+import javafx.scene.control.Label;
+import javafx.scene.control.ListView;
+import javafx.scene.control.TableColumn;
+import javafx.scene.control.TableView;
+import javafx.scene.control.TextArea;
+import javafx.scene.control.TextField;
+import javafx.scene.control.Tooltip;
+import javafx.scene.control.SplitPane;
+import javafx.scene.layout.BorderPane;
+import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
+import javafx.scene.layout.VBox;
+import javafx.scene.control.SelectionMode;
+import javafx.scene.input.Clipboard;
+import javafx.scene.input.ClipboardContent;
+import javafx.stage.Stage;
+import javafx.util.Duration;
+import javafx.util.StringConverter;
+
+import java.nio.file.Path;
+import java.util.List;
+
+/**
+ * The same tool with a window: a statement, a result, and — above both — who is asking.
+ *
+ * <h3>What this is for</h3>
+ *
+ * <p>It exists to replace DBeaver for the reading a developer does, so that remote database access can be
+ * closed: staging first, production once the tool has earned it. That is a higher bar than a demonstration
+ * — it has to be good enough that people stop reaching for the other thing — and it is why the window is
+ * organised around the CALLER rather than around the result. Reading rows is what DBeaver already does
+ * better; reading them AS somebody, through the application's own rules, is what it cannot do at all.
+ *
+ * <h3>One process, sharing the libraries rather than talking to the terminal</h3>
+ *
+ * <p>This is a second executable on the same shared modules, not a front end driving {@code scripts/kbs}.
+ * Parsing that tool's output would mean parsing prose — it is written to be read by a person — and driving
+ * it over a pipe would mean an RPC protocol to reach a client that is already a bus client. Here the bus
+ * connection, the client session state and the domain model are this process's own, exactly as they are
+ * the terminal's.
+ *
+ * <p>The session cache is shared with the terminal, deliberately: sign in at a prompt, see the slot here.
+ * That sharing is also what made the cache's lack of locking worth fixing before this module existed.
+ *
+ * <h3>What v1 does, and what it does not</h3>
+ *
+ * <p>Runs a statement as the chosen slot and shows the table a UI client would draw — the select clause's
+ * own columns, through {@link DqlEntityTable}, with the raw result set as the fallback for anything that
+ * is not entity-shaped. Beside it, the domain model this process already holds. No export yet (which needs
+ * deciding rather than adding), and no writes, ever: sessions here are read-only by construction and schema
+ * changes have a path already.
+ *
+ * @author Claude Code
+ */
+public final class KbsCliUiApplication extends Application {
+
+    private static final long TIMEOUT_MILLIS = 30_000;
+
+    /**
+     * Which identity THIS WINDOW asks as. Volatile because {@link #execute} reads it on a query thread.
+     *
+     * <p>Window-local on purpose: choosing here does NOT call {@code makeCurrent}, so the terminal sharing
+     * this cache goes on using whatever slot it was using. Two identities at once is the point — a question
+     * answered as an administrator and as a guest, side by side, is how you find out that a rule binds.
+     * Writing the shared current slot from here would mean a window quietly changing what the next terminal
+     * command does, which is the kind of action-at-a-distance this tool exists to remove, not add.
+     *
+     * <p>Null means "whatever the terminal's current slot is", which is also where the window starts.
+     */
+    private volatile String selectedSlot;
+
+    /** Whether the next statement is asked with NO session at all. Volatile for the query thread. */
+    private volatile boolean anonymousCaller;
+
+    private final TextArea statementBox = new TextArea("select name,country.name from Organization order by name limit 20");
+    private final TableView<String[]> table = new TableView<>();
+    private final ComboBox<Caller> slotPicker = new ComboBox<>();
+    private final Button signOut = new Button("Sign out");
+
+    /**
+     * Somebody this window can ask as: a cached slot, or the visitor with no session at all.
+     *
+     * <p>Anonymous is in the picker rather than in the sign-in dialog because it is not a sign-in — there
+     * is nothing to mint and nothing to cache. It is here because what a signed-out visitor can read is a
+     * question worth asking on purpose: the point is to see a refusal or an empty answer where personal
+     * data would be, and that is a check somebody should be able to run without leaving this window.
+     *
+     * <p>Signing in is an ENTRY here rather than a button beside it. The picker already answers "who is
+     * asking"; adding a caller is the same question, and the row had run out of width for a third control.
+     *
+     * @param entry null for anything that is not a cached slot
+     */
+    private record Caller(String name, SessionCache.Entry entry, boolean current, Kind kind) {
+        boolean anonymous() {
+            return kind == Kind.ANONYMOUS;
+        }
+    }
+
+    /** A slot, the visitor with no session, or the row that opens the sign-in dialog. */
+    private enum Kind { SLOT, ANONYMOUS, SIGN_IN }
+
+    private static final Caller ANONYMOUS = new Caller("anonymous", null, false, Kind.ANONYMOUS);
+    private static final Caller SIGN_IN = new Caller("sign in", null, false, Kind.SIGN_IN);
+
+    /** What was selected before, so choosing "Sign in…" can put it back rather than becoming a caller. */
+    private Caller previousCaller = ANONYMOUS;
+
+    /** Kept for the sign-in dialog, which needs an owner. */
+    private Stage stage;
+
+    /** Folds the model browser away. Its arrow says which way it would move the edge. */
+    private final Button browserToggle = new Button("◀");
+
+    /** Where the divider was when the browser was last folded away, so it comes back the same width. */
+    private double browserWidth = WindowLayout.DEFAULT_WIDTH;
+
+    /** Waits for typing to stop before writing the pad down. */
+    private final PauseTransition saveSoon = new PauseTransition(Duration.seconds(2));
+
+    /**
+     * The server this window talks to — the one control everything else reads.
+     *
+     * <h3>Why it is here and not in the sign-in dialog</h3>
+     *
+     * <p>It was asked for three times in three ways: typed into the dialog to sign in, inherited from
+     * whichever slot was last picked, and prompted for when the anonymous caller had nowhere to go. Three
+     * routes to one fact, and the third existed only because the first two could not answer it. A process
+     * talks to ONE server; that is a property of the window, so it belongs in the window's header where it
+     * can be seen, changed, and — once the bus is connected — visibly locked.
+     *
+     * <p>Editable, with what has worked before on the list: {@link ServerHistory} remembers a server when
+     * it answers, so the common two or three are a click and a new one is still typed once.
+     */
+    private final ComboBox<String> serverBox = new ComboBox<>();
+
+    /**
+     * Whether rows from an anonymous read may be shown, decided once per window.
+     *
+     * <p>The terminal makes this {@code --confirm-personal-data} and calls it a speed bump rather than a
+     * prohibition. The reasoning carries over exactly: with no session there is no caller to attribute the
+     * read to, and what a signed-out caller can reach is BY DEFINITION exposed — so those rows are the
+     * likeliest of any in this tool to hold somebody's details, and the count is usually the finding.
+     */
+    private boolean anonymousRowsAllowed;
+    private final Label caller = new Label();
+    private final Label status = new Label();
+    private final Button run = new Button("Run");
+    private final Button copy = new Button("Copy");
+    private final Button analyze = new Button("Analyze");
+
+    /**
+     * Where a captured plan is shown, in place of the rows.
+     *
+     * <p>Read-only and monospaced, because a plan's indentation is its structure. It takes the table's
+     * place rather than sitting beside it: the answer to "what does this become" is not a second opinion
+     * about the rows, it is a different question, and the next Run puts the rows back.
+     */
+    private final javafx.scene.control.TextArea planView = new javafx.scene.control.TextArea();
+
+    /**
+     * The SQL, in an area of its own — <b>wrapped</b>, unlike the plan below it.
+     *
+     * <p>They are different kinds of text and want opposite treatment. A plan's indentation IS its tree:
+     * {@code -> Nested Loop}, {@code -> Seq Scan}, {@code SubPlan 1} nest by column, so wrapping re-flows
+     * the structure into nonsense. The SQL is one long line and is the headline of the whole feature —
+     * "what does this statement become" — so leaving it behind a horizontal scrollbar hides the answer.
+     * One area could serve either, not both.
+     */
+    private final javafx.scene.control.TextArea sqlView = new javafx.scene.control.TextArea();
+
+    /** Who the capture was for, above both: the first thing to read, and never scrolled away. */
+    private final Label captureHeader = new Label();
+
+    /** The whole capture as one block, for Copy — the split is how it is shown, not how it is kept. */
+    private String capturedText = "";
+
+    /** The result on screen, kept so that Copy sends exactly what is being looked at. */
+    private Result shown;
+
+    @Override
+    public void start(Stage stage) {
+        this.stage = stage;
+        // What was left here last time. The default statement is only for a pad that has never been used.
+        String kept = new Scratchpad(Path.of("conf")).load();
+        if (kept != null)
+            statementBox.setText(kept);
+        // Saved a moment after typing stops rather than on every keystroke, and again on the way out so
+        // that closing the window never loses what is in it.
+        statementBox.textProperty().addListener((o, was, is) -> saveSoon.playFromStart());
+        saveSoon.setOnFinished(e -> saveScratchpad());
+        // addEventHandler, NOT setOnHiding: that is a single-handler property, so the second thing to
+        // want this moment would silently replace the first. The layout wants it too, and the statements
+        // would have stopped being saved on the way out without a word.
+        stage.addEventHandler(javafx.stage.WindowEvent.WINDOW_HIDING, e -> saveScratchpad());
+        // One connection for the window's life, as the REPL does for a session: connecting is most of what
+        // a command spends (0.14s to boot, 0.62s to boot-connect-and-refuse a probe). It also brings the
+        // tested refusal with it — ClientRuntime holds a session to ONE server, which matters here because
+        // the bus is a process-wide singleton and a second host would otherwise be answered by the first.
+        ClientRuntime.startReusingConnections();
+        caller.setStyle("-fx-font-weight: bold");
+        statementBox.setPrefRowCount(4);
+        table.setPlaceholder(new Label("Nothing run yet."));
+        // Otherwise the columns keep their own widths and JavaFX fills what is left with a blank region
+        // under a header, which reads as a column the query returned and did not.
+        // ALL_COLUMNS rather than FLEX_LAST_COLUMN: the flex policy gives the slack to ONE column, and
+        // with no preferred widths set that left `name` filling the table and `country.name` at its
+        // 80px default, every value truncated to "Unit...". Here each column asks for what its content
+        // needs and the policy scales them together to fill the width.
+        table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_ALL_COLUMNS);
+        run.setOnAction(e -> runStatement());
+        copy.setDisable(true);
+        copy.setOnAction(e -> copyToClipboard());
+        table.getSelectionModel().setSelectionMode(SelectionMode.MULTIPLE);
+        // Ctrl/Cmd+Enter, because a developer tool that makes you reach for the mouse to run a query is a
+        // developer tool people stop using.
+        statementBox.setOnKeyPressed(event -> {
+            if (event.isShortcutDown() && event.getCode().getName().equals("Enter"))
+                runStatement();
+        });
+
+        slotPicker.setConverter(new StringConverter<>() {
+            @Override
+            public String toString(Caller caller) {
+                if (caller == null)
+                    return "";
+                if (caller.kind() == Kind.SIGN_IN)
+                    return "Sign in…";
+                if (caller.anonymous())
+                    return "anonymous (no session)";
+                // The terminal's slot is marked rather than hidden: this window does not change it, and an
+                // operator who has both open should be able to see at a glance whether they agree.
+                return caller.name() + " · " + caller.entry().username()
+                       + (caller.current() ? "  (terminal's)" : "");
+            }
+            @Override
+            public Caller fromString(String string) {
+                return null; // not editable; a caller is picked, never typed
+            }
+        });
+        // Re-read as the list DROPS DOWN, not once at startup: the terminal beside this window signs in and
+        // out while it is open, and a picker that offers a session which expired twenty minutes ago is worse
+        // than one that is slow to open.
+        slotPicker.setOnShowing(event -> refreshSlots());
+        slotPicker.setOnAction(event -> {
+            Caller chosen = slotPicker.getValue();
+            if (chosen != null && chosen.kind() == Kind.SIGN_IN) {
+                // Not a caller: put the previous one back before opening, so the picker never sits on a
+                // row that nobody is asking as.
+                slotPicker.setValue(previousCaller);
+                openSignIn(stage);
+                return;
+            }
+            if (chosen != null) {
+                previousCaller = chosen;
+                anonymousCaller = chosen.anonymous();
+                selectedSlot = chosen.anonymous() ? null : chosen.name();
+                // A slot's session belongs to the server it was minted on, so picking one points the
+                // header there. Anonymous has no server of its own and keeps whatever is in the header.
+                if (!chosen.anonymous())
+                    serverBox.setValue(chosen.entry().server());
+            }
+            showCaller();
+        });
+        signOut.setOnAction(event -> signOutSelected());
+        serverBox.setEditable(true);
+        serverBox.setPrefWidth(300);
+        serverBox.getEditor().setPromptText("wss://host or http://localhost:8080");
+        serverBox.getItems().setAll(knownServers());
+        if (!serverBox.getItems().isEmpty())
+            serverBox.setValue(serverBox.getItems().get(0));
+        serverBox.valueProperty().addListener((o, was, is) -> showCaller());
+        serverBox.getEditor().textProperty().addListener((o, was, is) -> showCaller());
+
+        Label serverLabel = new Label("server");
+        Label asLabel = new Label("as");
+        // NOT SHRINKABLE. An HBox short of width shrinks its children towards their minimums, and the
+        // minimum of a Label or a Button is an ellipsis — so "server", "as" and "Sign out" had all become
+        // "...". Only the caller line, which is the longest and the most expendable, gives way now.
+        for (javafx.scene.control.Labeled fixed : new javafx.scene.control.Labeled[]{serverLabel, asLabel, signOut})
+            fixed.setMinWidth(javafx.scene.layout.Region.USE_PREF_SIZE);
+        caller.setMinWidth(0);
+        HBox.setHgrow(caller, Priority.ALWAYS);
+        HBox callerRow = new HBox(8, browserToggle, serverLabel, serverBox, asLabel, slotPicker,
+                                  signOut, caller);
+        callerRow.setAlignment(Pos.CENTER_LEFT);
+        callerRow.setAlignment(Pos.CENTER_LEFT);
+
+        // The same treatment as the caller row, for the same reason: a long refusal in the status line
+        // had turned Run and Copy into "..." and "C...". The message gives way, the controls do not.
+        for (javafx.scene.control.Labeled fixed : new javafx.scene.control.Labeled[]{run, copy, analyze})
+            fixed.setMinWidth(javafx.scene.layout.Region.USE_PREF_SIZE);
+        status.setMinWidth(0);
+        HBox runRow = new HBox(8, run, copy, analyze, status);
+        // An HBox aligns TOP_LEFT by default, which left the result note floating above the buttons
+        // rather than reading as their answer.
+        runRow.setAlignment(Pos.CENTER_LEFT);
+        HBox.setHgrow(status, Priority.ALWAYS);
+        VBox top = new VBox(6, callerRow, statementBox, runRow);
+        top.setPadding(new Insets(10));
+        planView.setEditable(false);
+        planView.setStyle("-fx-font-family: monospace");
+        sqlView.setEditable(false);
+        sqlView.setWrapText(true);
+        sqlView.setStyle("-fx-font-family: monospace");
+        captureHeader.setWrapText(true);
+        captureHeader.setPadding(new Insets(6, 8, 0, 8));
+        // A SplitPane rather than fixed heights: how much SQL there is varies by two orders of magnitude
+        // between a one-table read and a scoped one with subselects, and only the reader knows which half
+        // they are studying.
+        javafx.scene.control.SplitPane capturePane =
+            new javafx.scene.control.SplitPane(sqlView, planView);
+        capturePane.setOrientation(javafx.geometry.Orientation.VERTICAL);
+        capturePane.setDividerPositions(0.28);
+        BorderPane planPane = new BorderPane(capturePane);
+        planPane.setTop(captureHeader);
+        BorderPane queryPane = new BorderPane(table);
+        analyze.setOnAction(e -> analyzeStatement());
+        // The plan swaps in for the table and back again, so the pane always holds exactly one answer.
+        showRows = () -> queryPane.setCenter(table);
+        showPlan = () -> queryPane.setCenter(planPane);
+        queryPane.setTop(top);
+        refreshSlots();
+        // Coming back from the terminal is exactly when the answer on screen has gone stale.
+        stage.focusedProperty().addListener((o, was, focused) -> {
+            if (focused)
+                refreshSlots();
+        });
+
+        javafx.scene.Node browser = buildModelBrowser();
+        SplitPane root = new SplitPane(browser, queryPane);
+        root.setDividerPositions(0.3);
+        wireBrowserToggle(root, browser);
+
+        stage.setTitle("KBS read-scope client");
+        stage.setScene(new Scene(root, 1200, 700));
+        stage.show();
+    }
+
+
+    // ------------------------------------------------------------------ the model browser
+
+    private final ListView<DomainClass> classes = new ListView<>();
+    private final TableView<DomainField> fields = new TableView<>();
+
+    /**
+     * The classes and fields this server understands, read from the domain model already in this process.
+     *
+     * <h3>It costs nothing, and that is the point</h3>
+     *
+     * <p>The snapshot is a resource in this build and is loaded for compiling statements anyway, so the
+     * browser needs no connection, no session and no server. Pointed at nothing at all it still answers
+     * "what is this field called" — which is most of what anybody opens a schema tree for.
+     *
+     * <h3>What it is NOT, said on the screen rather than in a comment</h3>
+     *
+     * <p><b>This is the model, not the database.</b> Tables with no entity — {@code series},
+     * {@code mate_invite_token}, {@code webauthn_credential}, {@code bo_device} — do not appear here at
+     * all, and a column missing from the snapshot does not resolve in DQL whatever the database holds.
+     * A browser that quietly omitted those would be worse than none, because the omission looks exactly
+     * like absence. The authority for the tables themselves is
+     * {@code scripts/kbs-database-structure.sql}, and the label under the list says so.
+     *
+     * <p>One limit worth knowing and not worth fixing here: <b>deprecated fields are listed like any
+     * other.</b> The loader reads a {@code deprecated} flag per field, but {@code DomainField} has no
+     * constructor parameter for it, so the flag dies in the builder and nothing downstream can see it
+     * — 16 fields in this model. Marking them means changing {@code webfx-stack-fork}, which feature
+     * work does not do; it is a note for whoever next has reason to open that module.
+     */
+    private javafx.scene.Node buildModelBrowser() {
+        TextField filter = new TextField();
+        filter.setPromptText("filter classes…");
+        classes.setPlaceholder(new Label("The domain model is not loaded."));
+
+        // The same four columns the terminal's `describe` prints, spelled by the same code, so the two
+        // front ends cannot come to disagree about what a field is called or what type it has.
+        int[] widths = {120, 120, 70, 90};
+        List<TableColumn<DomainField, String>> built = new java.util.ArrayList<>();
+        for (int c = 0; c < DomainModelDescription.FIELD_HEADERS.length; c++) {
+            int index = c;
+            TableColumn<DomainField, String> cell = new TableColumn<>(DomainModelDescription.FIELD_HEADERS[c]);
+            cell.setCellValueFactory(f -> new SimpleStringProperty(
+                DomainModelDescription.describe(f.getValue())[index]));
+            cell.setPrefWidth(widths[c]);
+            cell.setMinWidth(40);
+            built.add(cell);
+        }
+        // In one go, like the result table's: a constrained policy runs on every change to the column
+        // list, so adding them one at a time would stretch the first to fill the pane and starve the
+        // rest. This loop escapes that today only because the policy is set on the next line rather than
+        // before it — which is not a thing to leave resting on the order of two statements.
+        fields.getColumns().addAll(built);
+        // Divided among the four rather than left at their preferred widths: this pane is a third of the
+        // window, the four together want more than that, and a SplitPane CLIPS what does not fit rather
+        // than shrinking it. Unconstrained, 'type' and the foreign class were simply off the edge.
+        fields.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
+        fields.setMinWidth(0);
+        fields.setPlaceholder(new Label("Pick a class."));
+
+        classes.getSelectionModel().selectedItemProperty().addListener((o, was, is) -> {
+            fields.getItems().clear();
+            if (is != null)
+                fields.getItems().addAll(is.getFields());
+        });
+        // Double-click writes a statement rather than running one: the operator reads it before it goes to
+        // a server, which is the habit this tool wants — especially the one pointed at production.
+        classes.setOnMouseClicked(event -> {
+            DomainClass selected = classes.getSelectionModel().getSelectedItem();
+            if (event.getClickCount() == 2 && selected != null)
+                statementBox.setText("select id from " + selected.getName() + " limit 20");
+        });
+        fields.setOnMouseClicked(event -> {
+            DomainField selected = fields.getSelectionModel().getSelectedItem();
+            if (event.getClickCount() == 2 && selected != null)
+                statementBox.insertText(statementBox.getCaretPosition(), selected.getName());
+        });
+
+        List<DomainClass> all = DomainModelDescription.classes(KbsDataSource.ID);
+        filter.textProperty().addListener((o, was, is) -> {
+            String wanted = is == null ? "" : is.trim().toLowerCase();
+            classes.getItems().setAll(all.stream()
+                .filter(c -> wanted.isEmpty() || c.getName().toLowerCase().contains(wanted))
+                .toList());
+        });
+        classes.getItems().setAll(all);
+
+        Label caveat = new Label("The MODEL, not the database: a table with no entity is absent here, and a"
+                                 + " column missing from the snapshot does not resolve in DQL. For the"
+                                 + " tables themselves see scripts/kbs-database-structure.sql.");
+        caveat.setWrapText(true);
+        caveat.setStyle("-fx-text-fill: #555");
+
+        VBox box = new VBox(6, new Label(all.size() + " classes"), filter, classes, fields, caveat);
+        box.setPadding(new Insets(10));
+        // Without this the box is as wide as its widest child wants to be, the divider clips it, and the
+        // caveat — which does wrap — wraps at a width nobody can see and shows one truncated line.
+        box.setMinWidth(0);
+        classes.setMinWidth(0);
+        caveat.setMaxWidth(Double.MAX_VALUE);
+        // And it must KEEP the height its wrapping needs. A VBox short of vertical space shrinks its
+        // children towards their minimums, and a Label's minimum is one line — so the list and the field
+        // table, which both want 400px and between them want more than this pane has, were squeezing the
+        // caveat down to a single truncated line however correctly it wrapped.
+        caveat.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
+        VBox.setVgrow(classes, Priority.ALWAYS);
+        VBox.setVgrow(fields, Priority.ALWAYS);
+        return box;
+    }
+
+    /**
+     * Folds the model browser away, and remembers how wide it was.
+     *
+     * <h3>Removed from the SplitPane, not shrunk to nothing</h3>
+     *
+     * <p>Dragging the divider to the edge leaves a pane that is still there: it keeps a minimum width, it
+     * takes a divider's worth of space, and it comes back under the mouse when somebody meant to select
+     * text. Taking it out of the items is the only way it is really gone, and putting it back at the
+     * remembered position is why the width survives the round trip — a browser that reopened at a third
+     * of the window every time would be a worse offer than one that did not close.
+     *
+     * <p>The divider is restored on the NEXT pulse rather than immediately, because a SplitPane has not
+     * laid out the item it was just handed and discards a position set against the old arrangement.
+     */
+    private void wireBrowserToggle(SplitPane root, javafx.scene.Node browser) {
+        browserToggle.setMinWidth(javafx.scene.layout.Region.USE_PREF_SIZE);
+        WindowLayout layout = new WindowLayout(Path.of("conf"));
+        browserWidth = layout.browserWidth();
+        showBrowser(root, browser, layout.browserShowing());
+        Platform.runLater(() -> {
+            if (root.getItems().contains(browser))
+                root.setDividerPositions(browserWidth);
+        });
+        browserToggle.setOnAction(event -> {
+            boolean showing = root.getItems().contains(browser);
+            if (showing)
+                browserWidth = root.getDividerPositions()[0];
+            showBrowser(root, browser, !showing);
+            layout.save(!showing, browserWidth);
+        });
+        // The width is only known while the browser is open, and the operator drags it long after the
+        // last toggle -- so the way out is the other moment worth writing it down.
+        stage.addEventHandler(javafx.stage.WindowEvent.WINDOW_HIDING, event -> {
+            boolean showing = root.getItems().contains(browser);
+            layout.save(showing, showing ? root.getDividerPositions()[0] : browserWidth);
+        });
+    }
+
+    /** Shows or folds the browser, keeping the arrow and the tooltip saying what the click would do. */
+    private void showBrowser(SplitPane root, javafx.scene.Node browser, boolean showing) {
+        if (showing && !root.getItems().contains(browser)) {
+            root.getItems().add(0, browser);
+            Platform.runLater(() -> root.setDividerPositions(browserWidth));
+        } else if (!showing) {
+            root.getItems().remove(browser);
+        }
+        browserToggle.setText(showing ? "◀" : "▶");
+        browserToggle.setTooltip(new Tooltip(showing ? "Hide the model browser"
+                                                     : "Show the model browser"));
+    }
+
+    /**
+     * The live slots, the chosen one kept if it is still among them.
+     *
+     * <p>Falls back to the terminal's current slot, then to the first live one, then to nothing at all. A
+     * slot that has expired since the last look simply is not offered: {@link SessionCache#slots} returns
+     * only live ones, and prunes the rest on the way past.
+     */
+    private void refreshSlots() {
+        List<SessionCache.Slot> found;
+        try {
+            found = new SessionCache(Path.of("conf")).slots(System.currentTimeMillis());
+        } catch (Exception e) {
+            found = List.of();
+        }
+        List<SessionCache.Slot> live = found;
+        List<Caller> callers = new java.util.ArrayList<>(live.stream()
+            .map(slot -> new Caller(slot.name(), slot.entry(), slot.current(), Kind.SLOT)).toList());
+        // Always offered, even with nothing signed in anywhere: asking what a visitor can read is a
+        // question that needs no identity, only a host.
+        callers.add(ANONYMOUS);
+        callers.add(SIGN_IN);
+        // READ THE INTENT FIRST. Replacing the items fires the picker's own action handler, which writes
+        // these two fields — so reading them afterwards read what the repopulation had just reset them to,
+        // never what the caller of this method wanted. Signing in then left the window on 'anonymous'
+        // while the query ran as the person who had just signed in: the heading said one caller and the
+        // tool asked as another, which is the one failure this whole window is arranged to prevent.
+        String wanted = selectedSlot;
+        boolean wantedAnonymous = anonymousCaller;
+        slotPicker.getItems().setAll(callers);
+        Caller keep = callers.stream()
+            .filter(c -> wantedAnonymous ? c.anonymous()
+                                         : c.kind() == Kind.SLOT && c.name().equals(wanted))
+            .findFirst()
+            .orElseGet(() -> callers.stream().filter(Caller::current).findFirst()
+                .orElse(ANONYMOUS));
+        previousCaller = keep;
+        slotPicker.setValue(keep);
+        anonymousCaller = keep.anonymous();
+        selectedSlot = keep.anonymous() ? null : keep.name();
+        if (!keep.anonymous())
+            serverBox.setValue(keep.entry().server());
+        showCaller();
+    }
+
+    /**
+     * Who the next statement will be asked as — read from the cache the terminal shares, on every refresh.
+     *
+     * <p>Named here for the same reason the prompt names it: an answer that looks right is indistinguishable
+     * from an answer that is right, and the only thing that distinguishes them is who asked. The host is
+     * shown beside the slot because this tool reaches production as well as staging, and {@code fo} alone
+     * reads identically for both.
+     */
+    private void showCaller() {
+        // Here rather than where a caller is chosen, because two paths choose one — the picker and a
+        // refresh — and the probe caught the second forgetting: Sign out stayed enabled on the anonymous
+        // caller, where it does nothing. A button that looks live and is not is worse than one that is
+        // absent, because the next thing it teaches is that the others may be lying too.
+        signOut.setDisable(anonymousCaller || selectedSlot == null);
+        try {
+            ServerEndpoint named = windowServer();
+            // Locked once the bus is up: a process talks to one server, so the control stops offering a
+            // choice it could not honour, rather than taking one and refusing later.
+            ServerEndpoint pinned = ClientRuntime.pinnedEndpoint();
+            // Disabled, but NOT dimmed: JavaFX renders a disabled control at 0.4 opacity, which left the
+            // one piece of text saying which server everything is talking to the palest thing on screen.
+            // An inline opacity wins over that rule, so it stays as readable as it was and the tooltip
+            // says why it can no longer be changed.
+            serverBox.setDisable(pinned != null);
+            serverBox.setStyle(pinned != null ? "-fx-opacity: 1;" : "");
+            serverBox.setTooltip(pinned == null ? null : new Tooltip(
+                "Connected to " + pinned.describe() + ". One process talks to one server, so this is"
+                + " settled for the life of this window — open another for another server."));
+            if (pinned != null && named != null && !pinned.equals(named))
+                serverBox.setValue(pinned.describe());
+            if (anonymousCaller) {
+                caller.setText(named == null
+                    ? "anonymous — name a server above and this reads as a signed-out visitor."
+                    : "anonymous — a signed-out visitor · " + named.describe());
+                run.setDisable(named == null);
+                return;
+            }
+            SessionCache cache = new SessionCache(Path.of("conf"));
+            String slot = selectedSlot;
+            SessionCache.Entry entry = slot == null
+                ? cache.load(System.currentTimeMillis())
+                : cache.load(System.currentTimeMillis(), slot);
+            if (entry == null) {
+                caller.setText("No session — sign in with: scripts/kbs signin");
+                run.setDisable(true);
+                return;
+            }
+            // Refused HERE rather than on the next query. The bus is a process-wide singleton, so once this
+            // window has connected it answers for that host whatever a later statement names — and the step
+            // that was wrong is the switch, not the statement that followed it.
+            ServerEndpoint wanted = ServerEndpoint.parse(entry.server());
+            ServerEndpoint held = ClientRuntime.pinnedEndpoint();
+            if (held != null && wanted != null && !held.equals(wanted)) {
+                caller.setText(entry.username() + " · " + entry.server()
+                               + " — this window is connected to " + held.describe()
+                               + ". One window, one server: open a second window for the other.");
+                run.setDisable(true);
+                return;
+            }
+            // The slot's session was minted on ITS server and is worthless anywhere else, so a header
+            // pointing elsewhere is refused here rather than at the first query — the header is the thing
+            // that was changed, and this is the moment to say so.
+            ServerEndpoint slotServer = ServerEndpoint.parse(entry.server());
+            if (named != null && slotServer != null && !named.equals(slotServer)) {
+                caller.setText(entry.username() + " · " + entry.server()
+                               + " — that session belongs to this server, not the one named above.");
+                run.setDisable(true);
+                return;
+            }
+            caller.setText(entry.username() + " · "
+                           + (entry.audience() == null ? "unknown arm" : entry.audience().optionValue())
+                           + " · " + entry.server());
+            run.setDisable(false);
+        } catch (Exception e) {
+            caller.setText("The session cache could not be read: " + e.getMessage());
+            run.setDisable(true);
+        }
+    }
+
+    /**
+     * The same statement asked by NOBODY — what a signed-out visitor may read.
+     *
+     * <h3>Forgetting is the whole thing, and it is not optional</h3>
+     *
+     * <p>A window that has already run as somebody holds that session in this process's client state, and
+     * a read issued without clearing it is answered AS THAT PERSON while the screen says "anonymous". That
+     * is not hypothetical: it is the leak found on 2026-11-28, where an anonymous probe answered as
+     * whoever had last signed in, and it went unnoticed because a plausible number from the wrong caller
+     * looks exactly like a plausible number from the right one. {@code forgetInheritedSession} is called
+     * on every anonymous run, after connecting and before asking, for that reason alone.
+     *
+     * <p>The host comes from the last caller that had one, because a visitor names no server of their own.
+     */
+    private Result executeAnonymously(String statement, Object[] parameters, String[] names) throws Exception {
+        ServerEndpoint endpoint = windowServer();
+        if (endpoint == null)
+            throw new IllegalStateException("An anonymous read still needs a server to ask. Name one in the"
+                + " header: a signed-out visitor carries no session, so there is nothing else to read it"
+                + " from.");
+        try (ClientRuntime runtime = KbsCliUiVariablesResolver.connect(endpoint, TIMEOUT_MILLIS)) {
+            CallerSession.forgetInheritedSession();
+            DqlResult result = new DqlRunner(KbsDataSource.ID, TIMEOUT_MILLIS).run(statement, parameters, names);
+            DqlEntityTable.Table entities = DqlEntityTable.from(KbsDataSource.ID, statement, result);
+            if (entities != null)
+                return new Result(entities.headers(), java.util.List.of(entities.cells()),
+                                  result.rowCount() + " rows, read with NO session");
+            ResultPrinter.Grid grid = ResultPrinter.asGrid(result, false);
+            return new Result(grid.headers(), grid.rows(), result.rowCount() + " rows, read with NO session");
+        }
+    }
+
+    /**
+     * Whether rows from an anonymous read may be shown — asked once, then remembered for this window.
+     *
+     * <h3>The count is usually the whole finding</h3>
+     *
+     * <p>The terminal makes this {@code --confirm-personal-data} and calls it a speed bump rather than a
+     * prohibition, and the reasoning carries over exactly. With no session there is no caller to attribute
+     * the read to, and what a signed-out caller can reach is BY DEFINITION exposed — so these rows are the
+     * likeliest in this tool to hold somebody's details. Knowing that forty rows came back answers the
+     * security question; putting forty names on a screen does not answer it any better.
+     *
+     * <p>Remembered for the window rather than asked each time, as the REPL's flag is remembered for the
+     * session: somebody deliberately checking what a visitor can read will run twenty statements, and a
+     * dialog on each would be answered without being read by the third.
+     */
+    private boolean allowAnonymousRows(int rowCount) {
+        if (anonymousRowsAllowed)
+            return true;
+        Alert alert = new Alert(Alert.AlertType.CONFIRMATION);
+        alert.setTitle("Rows readable with no session");
+        alert.setHeaderText(rowCount + " row" + (rowCount == 1 ? "" : "s") + " came back to a caller with"
+                            + " NO session. Show them?");
+        alert.setContentText("That count is the finding. These are the likeliest rows in this tool to hold"
+            + " somebody's details, because what a signed-out caller can reach is by definition exposed."
+            + " Showing them is not refused — but the count already answers the question. This choice is"
+            + " remembered until the window is closed.");
+        boolean yes = alert.showAndWait().filter(ButtonType.OK::equals).isPresent();
+        anonymousRowsAllowed = yes;
+        return yes;
+    }
+
+    /** What the header names, or null when it names nothing this tool can parse. */
+    private ServerEndpoint windowServer() {
+        String typed = serverBox.getEditor().getText();
+        if (typed == null || typed.isBlank())
+            typed = serverBox.getValue();
+        // A bare "staging.kadampabookings.org" is what somebody types; assumeScheme makes it wss:// — and
+        // ws:// only for a visibly local host, never for a remote one. See it for why parse() itself
+        // still refuses to guess.
+        return ServerEndpoint.parse(ServerEndpoint.assumeScheme(typed));
+    }
+
+    /** What has answered before, plus whatever the cached slots were minted on. */
+    private List<String> knownServers() {
+        java.util.LinkedHashSet<String> servers =
+            new java.util.LinkedHashSet<>(new ServerHistory(Path.of("conf")).load());
+        try {
+            for (SessionCache.Slot slot : new SessionCache(Path.of("conf")).slots(System.currentTimeMillis()))
+                servers.add(slot.entry().server());
+        } catch (Exception e) {
+            // The history alone is enough to offer; an unreadable cache is the caller picker's problem.
+        }
+        return List.copyOf(servers);
+    }
+
+    /**
+     * Opens the sign-in dialog, fixed to this window's server once it has one.
+     *
+     * <p>Fixed rather than refused afterwards: the bus is one per process, so a sign-in to another host
+     * cannot work, and finding that out after typing a password is the wrong moment to learn it.
+     */
+    private void openSignIn(Stage owner) {
+        ServerEndpoint endpoint = windowServer();
+        if (endpoint == null) {
+            status.setText("✖ Name a server in the header first — a sign-in has to happen somewhere.");
+            return;
+        }
+        new SignInDialog(owner, endpoint, slotName -> {
+            selectedSlot = slotName;
+            anonymousCaller = false;
+            refreshSlots();
+            status.setText("Signed in; '" + slotName + "' is now this window's caller.");
+        }, this::openInBrowser).show();
+    }
+
+    /**
+     * Hands a URL to the desktop's own browser.
+     *
+     * <p>{@code HostServices.showDocument} is the only way out of a JavaFX process to a browser, and it
+     * answers nothing at all — no result, no exception on a desktop that ignores it. So the failure that
+     * can be seen is reported here and the rest is covered by the dialog saying what to do if no window
+     * appears.
+     */
+    private void openInBrowser(String url) {
+        try {
+            getHostServices().showDocument(url);
+        } catch (RuntimeException e) {
+            status.setText("✖ This desktop would not open " + url + " — copy the link instead.");
+        }
+    }
+
+    /**
+     * Ends the selected slot's session and forgets its token.
+     *
+     * <p>One slot, never all of them: the terminal's {@code signout} takes every session by default
+     * because a token on a disk is the risk it is about, but a button beside a picker means the identity
+     * the picker is naming. Taking three others with it would be a surprise, and a surprising destructive
+     * default is how somebody ends a colleague's session.
+     */
+    private void signOutSelected() {
+        String slot = selectedSlot;
+        if (slot == null || anonymousCaller)
+            return;
+        signOut.setDisable(true);
+        status.setText("Signing out…");
+        new Thread(() -> {
+            try {
+                SessionCache cache = new SessionCache(Path.of("conf"));
+                SessionCache.Entry entry = cache.load(System.currentTimeMillis(), slot);
+                if (entry != null) {
+                    ServerEndpoint endpoint = ServerEndpoint.parse(entry.server());
+                                try (ClientRuntime runtime = KbsCliUiVariablesResolver.connect(endpoint, TIMEOUT_MILLIS)) {
+                        CallerSession.restore(entry, TIMEOUT_MILLIS).signOut(TIMEOUT_MILLIS);
+                    }
+                }
+                cache.clear(slot);
+                Platform.runLater(() -> {
+                    status.setText("Signed out of '" + slot + "'; its token is gone from the cache.");
+                    refreshSlots();
+                });
+            } catch (Exception e) {
+                // The cache entry is cleared even when the server could not be told: a token this window
+                // can no longer present is the safer half of the job, and leaving it cached because the
+                // network failed would be the wrong way round.
+                try {
+                    new SessionCache(Path.of("conf")).clear(slot);
+                } catch (Exception ignored) {
+                    // Nothing further to try; the message below says what happened.
+                }
+                Platform.runLater(() -> {
+                    status.setText("✖ " + e.getMessage() + " — the cached token was removed anyway.");
+                    refreshSlots();
+                });
+            }
+        }, "kbs-ui-signout").start();
+    }
+
+    /**
+     * What was typed for a statement's parameters last time, for as long as this window is open.
+     *
+     * <p>IN MEMORY, NEVER ON DISK — the statement pad is saved to {@code conf/} and this is deliberately
+     * not part of it. The repl states the same rule for itself: a cart uuid or a query parameter is
+     * recallable while it is open and is never written down. A parameter is whatever the operator pasted,
+     * and this tool asks about real people.
+     *
+     * <p>Keyed by the statement, so editing one starts its values afresh rather than carrying a number
+     * from the query it used to be.
+     */
+    private final java.util.Map<String, String[]> lastParameters = new java.util.HashMap<>();
+
+    /** Swaps the result pane between rows and a captured plan. Set when the pane is built. */
+    private Runnable showRows = () -> {}, showPlan = () -> {};
+
+    /** Whether the result pane is holding a plan rather than rows — which decides what Copy means. */
+    private boolean planShown;
+
+    /** How long to wait for a capture after the caller under test has run. */
+    private static final long ANALYZE_WAIT_MILLIS = 25_000;
+
+    /**
+     * Shows the plan of the SQL this statement becomes <b>for the selected caller</b>, scope included.
+     *
+     * <h3>Three steps, two identities, one connection</h3>
+     *
+     * <p>Arm as the administrator, run as the caller under test, collect as the administrator. The plan of
+     * a scoped read IS the scope predicate, and the callers whose plans are worth seeing — a guest, a
+     * member, a signed-out visitor — are exactly the ones who must not be shown it. So the measurement is
+     * taken under their scope and the answer is delivered to somebody entitled to read it; the caller under
+     * test runs an ordinary read it was already allowed to run, and needs no new permission at all.
+     *
+     * <p>It works because all three steps happen on ONE connection from ONE process, so the server sees one
+     * run id throughout — which is what the capture is keyed on, and what stops a stranger running the same
+     * statement from being captured instead.
+     */
+    private void analyzeStatement() {
+        Chosen chosen = chooseStatement();
+        if (chosen == null)
+            return;
+        String statement = chosen.statement();
+        QueryParameters.Found found = QueryParameters.of(KbsDataSource.ID, statement);
+        if (found.problem() != null) {
+            status.setText("✖ " + found.problem());
+            return;
+        }
+        int needed = found.count();
+        Object[] parameters = new Object[needed];
+        String[] names = found.isNamed() ? found.names().toArray(new String[0]) : null;
+        if (needed > 0) {
+            String[] typed = ParameterDialog.ask(stage, statement, found, lastParameters.get(statement));
+            if (typed == null)
+                return;
+            lastParameters.put(statement, typed);
+            for (int i = 0; i < needed; i++)
+                parameters[i] = QueryParameters.asValue(typed[i]);
+        }
+
+        SessionCache.Entry admin, under;
+        ServerEndpoint endpoint;
+        boolean anonymous = anonymousCaller;
+        try {
+            SessionCache cache = new SessionCache(Path.of("conf"));
+            long now = System.currentTimeMillis();
+            admin = cache.load(now, SlotNames.SUPER);
+            if (admin == null) {
+                // REFUSED, never analysed as the caller instead — that is the one thing this must not do.
+                status.setText("✖ Analyze needs a super-administrator session. Sign in to the '"
+                    + SlotNames.SUPER + "' slot: a plan of a scoped read contains the scope itself, so it is"
+                    + " only ever handed to somebody entitled to read it.");
+                return;
+            }
+            under = anonymous ? null
+                : selectedSlot == null ? cache.load(now) : cache.load(now, selectedSlot);
+            if (!anonymous && under == null) {
+                status.setText("✖ The caller to analyse has no live session any more — pick another.");
+                return;
+            }
+            endpoint = ServerEndpoint.parse(admin.server());
+            if (endpoint == null) {
+                status.setText("✖ The '" + SlotNames.SUPER + "' session records no usable server.");
+                return;
+            }
+            // Both identities must be on the SAME server, or the arm and the run would not meet: an
+            // analysis is three steps on one connection.
+            ServerEndpoint otherEnd = anonymous ? windowServer() : ServerEndpoint.parse(under.server());
+            if (otherEnd == null || !endpoint.describe().equals(otherEnd.describe())) {
+                status.setText("✖ The '" + SlotNames.SUPER + "' session is on "
+                    + ServerEndpoint.hostLabel(admin.server()) + " and the caller to analyse is on "
+                    + (otherEnd == null ? "no server this window knows" : ServerEndpoint.hostLabel(otherEnd.describe()))
+                    + ". An analysis arms and runs on one connection, so both must be on one server.");
+                return;
+            }
+        } catch (Exception e) {
+            status.setText("✖ " + e.getMessage());
+            return;
+        }
+
+        String callerName = anonymous ? "anonymous" : under.username();
+        setBusy(true);
+        status.setText("Analyzing as " + callerName + "…");
+        // CLEAR THE PREVIOUS ANSWER FIRST. An analysis takes seconds, and for those seconds the pane would
+        // otherwise show the plan of whoever was analysed last — under a status line naming somebody else.
+        showInPlanPane("Analyzing as " + callerName + "…",
+                       "Arming as '" + SlotNames.SUPER + "', running as " + callerName
+                       + ", then collecting the plan.", null);
+        copy.setDisable(true);
+        SessionCache.Entry adminEntry = admin, underEntry = under;
+        ServerEndpoint server = endpoint;
+        new Thread(() -> {
+            try (ClientRuntime runtime = KbsCliUiVariablesResolver.connect(server, TIMEOUT_MILLIS)) {
+                // 1 — as the administrator
+                CallerSession.restore(adminEntry, TIMEOUT_MILLIS);
+                DqlAnalyze.arm(statement, TIMEOUT_MILLIS);
+                // 2 — as the caller under test: an ordinary read, refusals included
+                String ran = null;
+                boolean refused = false;
+                if (anonymous)
+                    CallerSession.forgetInheritedSession();
+                else
+                    CallerSession.restore(underEntry, TIMEOUT_MILLIS);
+                DqlResult read = null;
+                // Only the CALL is guarded: a failure reading the result afterwards is this window's bug,
+                // not the server turning the caller away, and reporting it as a refusal would say so.
+                try {
+                    read = new DqlRunner(KbsDataSource.ID, TIMEOUT_MILLIS)
+                        .run(statement, parameters, names);
+                } catch (Exception refusal) {
+                    // A refusal is an answer, and a useful one: the statement never became SQL, so there
+                    // is no plan and never will be. Waiting for one would be waiting for the arm to expire.
+                    refused = true;
+                    ran = refusal.getMessage();
+                }
+                if (!refused)
+                    ran = read.rowCount() + " rows read as " + callerName;
+                // 3 — as the administrator again
+                CallerSession.restore(adminEntry, TIMEOUT_MILLIS);
+                DqlAnalyze.Capture captured = refused ? null : awaitCapture(statement);
+                String note = ran;
+                boolean wasRefused = refused;
+                Platform.runLater(() -> {
+                    showCapture(captured, note, callerName, wasRefused);
+                    setBusy(false);
+                });
+            } catch (Exception e) {
+                Platform.runLater(() -> {
+                    status.setText("✖ " + e.getMessage());
+                    setBusy(false);
+                });
+            }
+        }, "kbs-ui-analyze").start();
+    }
+
+    /** Collects the capture, giving the EXPLAIN time to finish — it is fired off, not awaited, server-side. */
+    private DqlAnalyze.Capture awaitCapture(String statement) {
+        long giveUpAt = System.currentTimeMillis() + ANALYZE_WAIT_MILLIS;
+        DqlAnalyze.Capture result = DqlAnalyze.read(statement, TIMEOUT_MILLIS);
+        while (DqlAnalyze.stillComing(result) && System.currentTimeMillis() < giveUpAt) {
+            try {
+                Thread.sleep(400);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+            result = DqlAnalyze.read(statement, TIMEOUT_MILLIS);
+        }
+        return result;
+    }
+
+    /**
+     * Puts the outcome on screen, in place of the rows, with the identity it belongs to.
+     *
+     * <h3>The pane is ALWAYS replaced, even when there is no plan</h3>
+     *
+     * <p>It used to leave the previous plan showing and put the bad news in the status line. Analysing as a
+     * super administrator and then as a signed-out visitor therefore ended with "refused as anonymous" over
+     * a plan headed "Captured for: ModalityUserPrincipal (back-office)" — the earlier caller's answer, one
+     * line below a message about a different one. That is the exact confusion this whole design exists to
+     * prevent, arriving through the window rather than through the arm.
+     */
+    private void showCapture(DqlAnalyze.Capture captured, String ran, String callerName, boolean refused) {
+        if (refused) {
+            showInPlanPane("Refused as " + callerName, ran,
+                "The statement never became SQL, so there is no plan to show. For a scoped read that is an"
+                + " answer in itself: this caller is turned away before the question reaches the database.");
+            copy.setDisable(false);
+            status.setText("✖ refused as " + callerName);
+            return;
+        }
+        if (captured == null || !captured.ready()) {
+            String why = captured == null ? "nothing came back" : captured.status();
+            showInPlanPane("No plan was captured for " + callerName + " (" + why + ")", ran,
+                "The read happened, so the server produced SQL for it — but the capture did not arrive. An"
+                + " arm is claimed by one occurrence on this connection and expires after a minute; running"
+                + " the statement again is the way to ask for another.");
+            copy.setDisable(false);
+            status.setText("✖ " + ran + " — no plan captured (" + why + ")");
+            return;
+        }
+        // The identity FIRST, and never scrolled away, because a plan read as somebody else's is the
+        // failure this design exists to prevent — and the server's own answer is more trustworthy here
+        // than the picker, which is why getCaller() wins when it has one.
+        String header = "Captured for: "
+            + (captured.caller() == null ? callerName : captured.caller())
+            + (captured.parameters() == null ? "" : "   ·   Parameters: " + captured.parameters());
+        showInPlanPane(header,
+            "-- SQL the server produced, read scope included\n" + captured.sql(),
+            "-- EXPLAIN (ANALYZE, BUFFERS)\n" + captured.plan());
+        copy.setDisable(false);
+        status.setText(ran + " · plan captured");
+    }
+
+    /**
+     * Fills the three parts of the capture pane, and keeps the whole thing as one block for Copy.
+     *
+     * <p>Every path through an analysis comes here — a plan, a refusal, a capture that never arrived — so
+     * none of them can leave the previous caller's answer behind.
+     */
+    private void showInPlanPane(String header, String sql, String plan) {
+        captureHeader.setText(header);
+        sqlView.setText(sql == null ? "" : sql);
+        planView.setText(plan == null ? "" : plan);
+        capturedText = header + (sql == null ? "" : "\n\n" + sql) + (plan == null ? "" : "\n\n" + plan);
+        showPlan.run();
+        planShown = true;
+    }
+
+    /** Both buttons, so an analysis and a run cannot interleave on one connection. */
+    private void setBusy(boolean busy) {
+        run.setDisable(busy);
+        analyze.setDisable(busy);
+    }
+
+    /** Runs off the UI thread, because a bus call blocks and a frozen window tells the operator nothing. */
+    private void runStatement() {
+        Chosen chosen = chooseStatement();
+        if (chosen == null)
+            return;
+        String statement = chosen.statement();
+        // Read from the compiler the server itself runs, so what is asked for here is what will be bound
+        // there -- and refused before anything is sent when it cannot be: a gap in the numbering binds
+        // every later value to the wrong placeholder, which is a query that runs and answers about
+        // something else.
+        QueryParameters.Found found = QueryParameters.of(KbsDataSource.ID, statement);
+        if (found.problem() != null) {
+            status.setText("✖ " + found.problem());
+            return;
+        }
+        int needed = found.count();
+        Object[] parameters = new Object[needed];
+        String[] names = found.isNamed() ? found.names().toArray(new String[0]) : null;
+        String bound = "";
+        if (needed > 0) {
+            String[] typed = ParameterDialog.ask(stage, statement, found, lastParameters.get(statement));
+            if (typed == null)
+                return;   // cancelled: nothing ran, nothing changed
+            lastParameters.put(statement, typed);
+            StringBuilder shown = new StringBuilder();
+            for (int i = 0; i < needed; i++) {
+                parameters[i] = QueryParameters.asValue(typed[i]);
+                shown.append(i == 0 ? " · " : ", ").append(found.label(i)).append('=').append(clip(typed[i]));
+            }
+            bound = shown.toString();
+        }
+        String boundNote = bound;
+        String[] boundNames = names;
+        run.setDisable(true);
+        status.setText("Running…");
+        new Thread(() -> {
+            try {
+                Result result = execute(statement, parameters, boundNames);
+                boolean anonymous = anonymousCaller;
+                Platform.runLater(() -> {
+                    if (anonymous && !result.rows.isEmpty() && !allowAnonymousRows(result.rows.size())) {
+                        table.getColumns().clear();
+                        table.getItems().clear();
+                        copy.setDisable(true);
+                        status.setText(result.rows.size() + " rows were readable with NO session"
+                                       + " — which is the finding. Run it again to see them.");
+                        run.setDisable(false);
+                        return;
+                    }
+                    showRows.run();
+                    planShown = false;
+                    show(result);
+                    // The values are echoed because the whole point of this window is that what is on
+                    // screen says what produced it: a plausible number from $1=1963 looks exactly like a
+                    // plausible number from $1=1964. Clipped, so one pasted paragraph cannot take the bar.
+                    status.setText(result.note + chosen.which() + boundNote);
+                    run.setDisable(false);
+                });
+            } catch (Exception e) {
+                Platform.runLater(() -> {
+                    table.getColumns().clear();
+                    table.getItems().clear();
+                    status.setText("✖ " + e.getMessage());
+                    run.setDisable(false);
+                });
+            }
+        }, "kbs-ui-query").start();
+    }
+
+    private record Result(String[] headers, java.util.List<String[]> rows, String note) {
+    }
+
+    /** A bound value, short enough for a status bar. */
+    private static String clip(String value) {
+        String oneLine = value.replace('\n', ' ').strip();
+        return oneLine.length() <= 20 ? oneLine : oneLine.substring(0, 19) + "…";
+    }
+
+    /**
+     * Writes the editor down, or says why it could not.
+     *
+     * <p>Reported rather than thrown: this runs from a timer and from the window closing, where there is
+     * nobody to catch anything, and a pad that failed to save silently is one somebody finds out about by
+     * losing an afternoon's statements.
+     */
+    private void saveScratchpad() {
+        try {
+            new Scratchpad(Path.of("conf")).save(statementBox.getText());
+        } catch (Exception e) {
+            status.setText("✖ The statements could not be saved: " + e.getMessage());
+        }
+    }
+
+    /** One statement to run, and how to say which one it was. */
+    private record Chosen(String statement, String which) {
+    }
+
+    /**
+     * Which statement Run should run: the selection if there is one, otherwise the one the caret is in.
+     *
+     * <h3>Why not all of them</h3>
+     *
+     * <p>The box is a scratchpad — somebody keeps three statements in it and runs whichever they are
+     * working on, which is what every database tool does and what the first person to type a second one
+     * here expected. Running the lot would mean deciding what to show when the answers disagree in shape,
+     * and what to do when the third is refused; neither is a decision a read-scope tool should improvise.
+     *
+     * <p>When there is more than one, the status says WHICH ran. A tool that silently picks among several
+     * things you wrote, and then reports a number, is one you have to re-read the screen to trust.
+     */
+    private Chosen chooseStatement() {
+        String selected = statementBox.getSelectedText();
+        if (selected != null && !selected.isBlank()) {
+            List<StatementBlocks.Block> inSelection = StatementBlocks.all(selected);
+            return new Chosen(inSelection.size() == 1 ? inSelection.get(0).text() : selected.strip(),
+                              " · from the selection");
+        }
+        String text = statementBox.getText();
+        List<StatementBlocks.Block> blocks = StatementBlocks.all(text);
+        StatementBlocks.Block block = StatementBlocks.at(text, statementBox.getCaretPosition());
+        if (block == null)
+            return null;
+        return new Chosen(block.text(), blocks.size() <= 1 ? ""
+            : " · statement " + (blocks.indexOf(block) + 1) + " of " + blocks.size());
+    }
+
+    /**
+     * The rows on screen, onto the clipboard, as tab-separated text.
+     *
+     * <h3>The clipboard and not a file, deliberately</h3>
+     *
+     * <p>This is what replacing DBeaver actually needs: rows in a spreadsheet. A file would be the obvious
+     * thing and is the one choice this tool should not make lightly — a CSV of members on a laptop is
+     * personal data OUTSIDE the database, where {@code scripts/gdpr-anonymise} never reaches it and an
+     * erasure request can never find it. The clipboard holds it until the next copy, leaves nothing
+     * behind, and needs no deletion path because there is nothing to delete. Somebody can still paste it
+     * into a file, and that is then their act rather than this tool's.
+     *
+     * <p>Tab-separated rather than comma: it is what a spreadsheet accepts from a paste. The quoting rules
+     * are the same ones the terminal's CSV uses — see {@link DelimitedText} for why a value containing the
+     * separator matters more than it sounds.
+     *
+     * <h3>Asking, when the host is not one we recognise</h3>
+     *
+     * <p>Staging and local copy without a word. Anything else — production today, a second environment
+     * tomorrow — asks once, naming the host and the row count, because the moment data leaves the database
+     * is the moment worth a pause. The terminal does the same thing with a flag instead of a dialog, since
+     * a prompt there would land in the file somebody redirected into.
+     */
+    private void copyToClipboard() {
+        // A PLAN IS WHAT IS ON SCREEN, so a plan is what Copy means. Copying the previous rows here would
+        // hand the operator a stale answer under the heading of the one they are looking at — and would
+        // run the personal-data question about the wrong thing.
+        if (planShown) {
+            // A plan carries bound VALUES in clear — Index Cond: (lower(email) = '...') — so it is personal
+            // data leaving the database by the same door the rows use, and it asks the same question.
+            String host = hostOfChosenSlot();
+            if (!ServerEndpoint.isRecognisedEnvironment(host) && !confirmCopyPlan(host))
+                return;
+            javafx.scene.input.ClipboardContent content = new javafx.scene.input.ClipboardContent();
+            content.putString(capturedText);   // the whole capture, not whichever half has focus
+            javafx.scene.input.Clipboard.getSystemClipboard().setContent(content);
+            status.setText("Plan copied.");
+            return;
+        }
+        Result result = shown;
+        if (result == null || result.rows.isEmpty())
+            return;
+        List<String[]> selected = new java.util.ArrayList<>(table.getSelectionModel().getSelectedItems());
+        List<String[]> rows = selected.isEmpty() ? result.rows : selected;
+        String host = hostOfChosenSlot();
+        if (!ServerEndpoint.isRecognisedEnvironment(host) && !confirmCopy(rows.size(), host))
+            return;
+        ClipboardContent content = new ClipboardContent();
+        content.putString(DelimitedText.render(result.headers, rows, DelimitedText.TAB));
+        Clipboard.getSystemClipboard().setContent(content);
+        status.setText("Copied " + rows.size() + " row" + (rows.size() == 1 ? "" : "s")
+                       + (selected.isEmpty() ? "" : " (the selection)") + " to the clipboard");
+    }
+
+    /** Names the host and the count, because "are you sure?" on its own tells nobody anything. */
+    private boolean confirmCopyPlan(String host) {
+        Alert alert = new Alert(Alert.AlertType.CONFIRMATION);
+        alert.setTitle("Copy a plan from " + ServerEndpoint.hostLabel(host));
+        alert.setHeaderText("Copy this query plan from " + ServerEndpoint.hostLabel(host) + "?");
+        alert.setContentText("A plan prints the values it was run with, and the read scope of the caller it"
+            + " was captured for. This host is neither staging nor local, so both are real: anything pasted"
+            + " out of here is personal data outside the database, which the anonymiser does not reach and"
+            + " an erasure request cannot find.");
+        return alert.showAndWait().filter(ButtonType.OK::equals).isPresent();
+    }
+
+    private boolean confirmCopy(int rowCount, String host) {
+        Alert alert = new Alert(Alert.AlertType.CONFIRMATION);
+        alert.setTitle("Copy rows from " + ServerEndpoint.hostLabel(host));
+        alert.setHeaderText("Copy " + rowCount + " row" + (rowCount == 1 ? "" : "s") + " from "
+                            + ServerEndpoint.hostLabel(host) + "?");
+        alert.setContentText("This host is neither staging nor local. Anything pasted out of here is"
+            + " personal data outside the database: the anonymiser does not reach it and an erasure"
+            + " request cannot find it. The clipboard holds it until you copy something else.");
+        return alert.showAndWait().filter(ButtonType.OK::equals).isPresent();
+    }
+
+    /** The server of the slot the picker holds, or null when there is none. */
+    private String hostOfChosenSlot() {
+        try {
+            SessionCache cache = new SessionCache(Path.of("conf"));
+            String slot = selectedSlot;
+            SessionCache.Entry entry = slot == null
+                ? cache.load(System.currentTimeMillis())
+                : cache.load(System.currentTimeMillis(), slot);
+            return entry == null ? null : entry.server();
+        } catch (Exception e) {
+            // Unreadable means unrecognised, which means it asks. The safe direction.
+            return null;
+        }
+    }
+
+    /**
+     * One statement, through exactly the path the terminal takes: the cached session restored into client
+     * state, a connection to that session's own server, and the entity table where the statement allows it.
+     */
+    private Result execute(String statement, Object[] parameters, String[] names) throws Exception {
+        if (anonymousCaller)
+            return executeAnonymously(statement, parameters, names);
+        SessionCache cache = new SessionCache(Path.of("conf"));
+        String slot = selectedSlot;
+        SessionCache.Entry entry = slot == null
+            ? cache.load(System.currentTimeMillis())
+            : cache.load(System.currentTimeMillis(), slot);
+        if (entry == null)
+            throw new IllegalStateException(slot == null
+                ? "No usable cached session. Sign in with scripts/kbs signin."
+                : "Slot '" + slot + "' holds no live session any more — pick another, or sign in again.");
+        ServerEndpoint endpoint = ServerEndpoint.parse(entry.server());
+        if (endpoint == null)
+            throw new IllegalStateException("The cached session records no usable server.");
+        try (ClientRuntime runtime = KbsCliUiVariablesResolver.connect(endpoint, TIMEOUT_MILLIS)) {
+            CallerSession.restore(entry, TIMEOUT_MILLIS);
+            DqlResult result = new DqlRunner(org.kadampabookings.kbs.cli.config.KbsDataSource.ID, TIMEOUT_MILLIS)
+                .run(statement, parameters, names);
+            DqlEntityTable.Table entities = DqlEntityTable.of(
+                org.kadampabookings.kbs.cli.config.KbsDataSource.ID, statement, result.queryResult());
+            if (entities != null)
+                return new Result(entities.headers(), java.util.List.of(entities.cells()),
+                                  result.rowCount() + " rows, as a client draws them");
+            // The same fallback the terminal makes, and said out loud for the same reason: an aggregate is
+            // not an entity, and a table quietly drawn the other way answers a question nobody asked.
+            int columns = result.columnCount();
+            String[] headers = new String[columns];
+            for (int c = 0; c < columns; c++)
+                headers[c] = result.columnName(c);
+            java.util.List<String[]> rows = new java.util.ArrayList<>();
+            for (int r = 0; r < result.rowCount(); r++) {
+                String[] row = new String[columns];
+                for (int c = 0; c < columns; c++)
+                    row[c] = String.valueOf(result.value(r, c));
+                rows.add(row);
+            }
+            return new Result(headers, rows, result.rowCount() + " rows, raw result set");
+        }
+    }
+
+    private void show(Result result) {
+        table.getColumns().clear();
+        table.getItems().clear();
+        List<TableColumn<String[], String>> columns = new java.util.ArrayList<>();
+        for (int c = 0; c < result.headers.length; c++) {
+            int index = c;
+            TableColumn<String[], String> column = new TableColumn<>(result.headers[c]);
+            column.setCellValueFactory(features -> new SimpleStringProperty(
+                index < features.getValue().length ? features.getValue()[index] : ""));
+            column.setPrefWidth(preferredWidth(result.headers[c], result.rows, c));
+            columns.add(column);
+        }
+        // ADDED TOGETHER, not one at a time. A constrained policy runs on every change to the column list,
+        // so adding them in a loop stretches the first column to fill the whole table and leaves each
+        // later one whatever remains: 'name' took 744px of 836 and 'country.name' got 90, below the 122 it
+        // had asked for, with every value truncated to "Unit...". Added in one go the same policy divides
+        // the width in the ratio the columns asked for — 614 and 220. Measured both ways.
+        table.getColumns().addAll(columns);
+        table.getItems().addAll(result.rows);
+        shown = result;
+        copy.setDisable(result.rows.isEmpty());
+    }
+
+    /**
+     * How wide a result column asks to be: enough for its widest value, within reason.
+     *
+     * <h3>Why ask at all, when the policy will resize them anyway</h3>
+     *
+     * <p>A constrained policy divides the width in proportion to what the columns ASK for, so columns that
+     * all ask for the same thing all get the same thing — and a table of centre names beside a table of
+     * country names is then half wasted and half truncated. The widths here are the ratio the policy works
+     * from; the policy still makes them fill the window exactly.
+     *
+     * <h3>The cap is the point of the method</h3>
+     *
+     * <p>Without one, a single long value — a note, an address, a description — asks for the whole window
+     * and squeezes every other column to nothing, which is the same failure in the other direction. A
+     * column may ask for 340px however long its longest value is, so a wide column stays wide and a very
+     * wide one stops growing. 7px per character is near enough for the default font; this decides a ratio,
+     * not a layout, and the policy measures what actually fits.
+     */
+    private static double preferredWidth(String header, List<String[]> rows, int index) {
+        int longest = header == null ? 0 : header.length();
+        for (String[] row : rows)
+            if (index < row.length && row[index] != null)
+                longest = Math.max(longest, row[index].length());
+        return Math.min(340, Math.max(80, longest * 7 + 24));
+    }
+}

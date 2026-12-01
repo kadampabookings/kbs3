@@ -5,13 +5,23 @@ import dev.webfx.stack.db.query.cli.CallerSession;
 import dev.webfx.stack.db.query.cli.CliArgs;
 import dev.webfx.stack.db.query.cli.ClientRuntime;
 import dev.webfx.stack.db.query.cli.ConsolePrompt;
+import dev.webfx.stack.db.query.cli.DelimitedText;
+import dev.webfx.stack.db.query.cli.DeviceLoginApproval;
+import dev.webfx.stack.db.query.cli.DeviceLoginTicket;
+import dev.webfx.stack.db.query.cli.DomainModelDescription;
 import dev.webfx.stack.db.query.cli.DqlEntityTable;
 import dev.webfx.stack.db.query.cli.DqlResult;
 import dev.webfx.stack.db.query.cli.DqlRunner;
 import dev.webfx.stack.db.query.cli.ResultPrinter;
 import dev.webfx.stack.db.query.cli.RunLog;
+import dev.webfx.stack.db.query.cli.Scratchpad;
+import dev.webfx.stack.db.query.cli.SignIn;
+import dev.webfx.stack.orm.domainmodel.DomainClass;
 import dev.webfx.stack.db.query.cli.ServerEndpoint;
 import dev.webfx.stack.db.query.cli.SessionCache;
+import dev.webfx.stack.db.query.cli.QueryParameters;
+import org.kadampabookings.kbs.cli.analyze.DqlAnalyze;
+import dev.webfx.stack.db.query.cli.SlotNames;
 import one.modality.crm.shared.services.authn.ModalityUserPrincipal;
 import one.modality.crm.shared.services.authn.AuthenticateWithCartCredentials;
 import one.modality.crm.shared.services.authn.RequestDeviceLoginCredentials;
@@ -93,7 +103,7 @@ import java.util.function.Supplier;
  */
 public final class KbsCli {
 
-    static final String DATA_SOURCE_ID = "MDS";
+    static final String DATA_SOURCE_ID = org.kadampabookings.kbs.cli.config.KbsDataSource.ID;
     static final int DEFAULT_LIMIT = 100;
     static final int DEFAULT_TIMEOUT_MILLIS = 30_000;
 
@@ -144,13 +154,15 @@ public final class KbsCli {
             case "signout" -> signOut(rest);
             case "status" -> status(rest);
             case "as" -> switchTo(rest);
+            case "describe" -> describe(rest);
             case "forget-history" -> forgetHistory(rest);
             case "probe" -> probe(rest);
             case "query" -> query(rest);
+            case "analyze" -> analyzeStatement(rest);
             case "repl" -> repl(rest);
             default -> throw new IllegalArgumentException(
                 "Unknown command '" + command + "'. Try: help, probes, rehearsal, signin, device-login, guest,"
-                + " status, as, probe, query, repl, signout, forget-history.");
+                + " status, as, describe, probe, query, analyze, repl, signout, forget-history.");
         };
     }
 
@@ -172,6 +184,9 @@ public final class KbsCli {
             throw new IllegalArgumentException("No username was given.");
 
         SessionCache cache = new SessionCache(confDirectory);
+        // Before the connection and before the password prompt: a sign-in that cannot be cached where it is
+        // going should cost the operator a sentence, not a password and a round trip.
+        String slot = slotToWrite(parsed, cache, username, audience, SlotNames.Purpose.ORDINARY, endpoint);
         // A verification code is read exactly as a password is - from a terminal, into a char[] this method
         // clears, never from the command line. It mints a session, so it IS a credential; that it is six
         // digits and dies in minutes makes it short-lived, not harmless.
@@ -184,29 +199,20 @@ public final class KbsCli {
             // "[LoginLinkUnrecognisedError] Magic link not found". So this command asks, then waits with the
             // connection open while somebody fetches the code.
             if (withCode) {
-                CallerSession.sendVerificationCode(username, endpoint, audience, timeout(parsed));
+                SignIn.sendVerificationCode(username, endpoint, audience, timeout(parsed));
                 System.out.println("A verification code was sent to " + username + ".");
                 System.out.println("This run must redeem it: the server ties a code to the run that asked for"
                                    + " it, so the code is useless to any other command. Waiting.");
             }
             secret = ConsolePrompt.readPassword(
                 (withCode ? "Verification code for " : "Password for ") + username + ": ");
-            CallerSession session = withCode
-                ? CallerSession.signInWithVerificationCode(username, secret, audience, timeout(parsed))
-                : CallerSession.signIn(username, secret, audience, timeout(parsed));
-            String audienceProblem = session.confirmAudience();
-            if (audienceProblem != null) {
-                // The session exists server-side but is the wrong arm. NOT cached: a cache of it would be
-                // presented by the next run, which would then test the arm this one refused.
-                session.signOut(timeout(parsed));
-                throw new IllegalStateException(audienceProblem);
-            }
-            cache.store(slotFor(parsed), new SessionCache.Entry(session.token(), username, audience,
-                                                                endpoint.describe(),
-                                               System.currentTimeMillis()));
+            // The arm is confirmed and a wrong one signed out without being cached, in SignIn.accept,
+            // which is the same ending the window uses. See it for why that must not be written twice.
+            cache.store(slot, SignIn.withPassword(username, secret, withCode, audience,
+                                                  endpoint, timeout(parsed)));
             System.out.println("Signed in as " + username + ", confirmed " + audience.optionValue()
                                + " (read back from the server's own token signature).");
-            System.out.println("Cached as '" + slotFor(parsed) + "' for "
+            System.out.println("Cached as '" + slot + "' for "
                                + SessionCache.TTL_MILLIS / 60000 + " minutes in "
                                + cache.file() + " — a live session token; mode 600.");
             return EXIT_OK;
@@ -307,6 +313,8 @@ public final class KbsCli {
         String askedArm = parsed.value("audience", Audience.FRONT_OFFICE.optionValue());
         Audience audience = audienceOf(askedArm);
         SessionCache cache = new SessionCache(confDirectory);
+        // Settled before the cart link is even typed, for the reason signIn gives.
+        String slot = slotToWrite(parsed, cache, GUEST_CALLER, audience, SlotNames.Purpose.GUEST_SESSION, endpoint);
         // READ AS A PASSWORD IS, never from the command line — the rule this file already states for a
         // verification code, and for the same reason: this string MINTS A SESSION, so it is a credential
         // whatever else it is. As an option it went into the shell's history for good and stood in `ps`
@@ -344,16 +352,10 @@ public final class KbsCli {
                     + " address, so this is a delivery failure rather than a refusal — a refused link fails"
                     + " the call above with its reason.");
 
-            String audienceProblem = session.confirmAudience();
-            if (audienceProblem != null) {
-                // The guest session's arm comes from the backoffice flag the CLIENT carried, and this
-                // executable carries neither. Not cached — see signIn for why a session whose arm is not
-                // the one asked for is ended rather than kept.
-                session.signOut(timeout(parsed));
-                throw new IllegalStateException(audienceProblem);
-            }
-            cache.store(slotFor(parsed), new SessionCache.Entry(
-                session.token(), GUEST_CALLER, audience, endpoint.describe(), System.currentTimeMillis()));
+            // The guest session's arm comes from the backoffice flag the CLIENT carried, and this
+            // executable carries neither. SignIn.accept ends a session whose arm is not the one asked for
+            // rather than caching it — see it for why that ending is written once.
+            cache.store(slot, SignIn.accept(session, GUEST_CALLER, audience, endpoint, timeout(parsed)));
             System.out.println();
             System.out.println("Signed in as a guest, confirmed " + audience.optionValue()
                                + " (read back from the server's own token signature)."
@@ -364,7 +366,7 @@ public final class KbsCli {
                                       : ""));
             System.out.println("The address this identity belongs to is NOT printed and NOT logged; the"
                                + " caller is recorded as \"" + GUEST_CALLER + "\", as the server records it.");
-            System.out.println("Cached as '" + slotFor(parsed) + "' in " + cache.file()
+            System.out.println("Cached as '" + slot + "' in " + cache.file()
                                + " — a live session token; mode 600.");
             return EXIT_OK;
         } finally {
@@ -390,10 +392,17 @@ public final class KbsCli {
         // word, because it means the same thing on every command; the label is particular to this one. When
         // a slot IS named and no label is, the slot name serves: having gone to the trouble of calling this
         // identity 'org-1', nobody wants it recorded as "(approved in a browser)".
-        String slot = slotOf(parsed);
-        String label = parsed.value("label", slot != null ? slot : "(approved in a browser)");
+        //
+        // A DERIVED slot name does not serve as the label, and the sentence above says why: it is the
+        // operator's trouble that earns it. Nobody called this identity 'bo' on purpose, and 'bo' as a
+        // caller label says nothing the confirmed arm beside it does not.
+        String namedSlot = slotOf(parsed);
+        String label = parsed.value("label", namedSlot != null ? namedSlot : "(approved in a browser)");
 
         SessionCache cache = new SessionCache(confDirectory);
+        // Settled before anybody is asked to approve anything, for the reason signIn gives. The label is
+        // what the slot will record, so it is what the occupancy check compares.
+        String slot = slotToWrite(parsed, cache, label, audience, SlotNames.Purpose.ORDINARY, endpoint);
 
         try (ClientRuntime runtime = ClientRuntime.connect(endpoint, DATA_SOURCE_ID, timeout(parsed))) {
             Object reply = CallerSession.callWithAudience(
@@ -410,32 +419,16 @@ public final class KbsCli {
             // explanation. So it knew a candidate and withheld it, and the operator retyped a URL they
             // could have clicked. A wrong guess costs a 404; a code expires in five minutes, which is the
             // more expensive of the two, as it proved while this was being tested.
-            String approvalOrigin = approvalOrigin(parsed.value("approval-origin", null));
-            String explanation = null;
-            if (approvalOrigin == null) {
-                String own = endpoint.httpOrigin();
-                if (looksLikeBackOffice(own)) {
-                    approvalOrigin = own;
-                    explanation = "That link is derived from --server; --approval-origin overrides it.";
-                } else {
-                    // THE FRONT OFFICE ANSWERS THIS PATH, and that is why printing the run's own host was
-                    // worse than printing nothing: staging.kadampabookings.org/device-login renders a
-                    // "Coming Soon — this section is being migrated" page. Not a 404, which would have
-                    // read as "wrong host", but a page that reads as "this feature does not exist yet" —
-                    // about a feature that is working and waiting for a code at that very moment.
-                    String guess = backOfficeGuess(own);
-                    approvalOrigin = guess != null ? guess : own;
-                    explanation = "The approval page is a BACK-OFFICE route. " + own + APPROVAL_PATH
-                                  + " belongs to the front office and shows a placeholder page rather than"
-                                  + " the form, so do not be misled by it."
-                                  + (guess == null ? ""
-                                         : " The link above is this tool's GUESS at the back office for"
-                                           + " that host.")
-                                  + " Pass --approval-origin <url> if it is wrong.";
-                }
-            }
+            // Validated through THIS class's wrapper, not by passing the raw value on: the wrapper is what
+            // names --approval-origin in the refusal, and routing around it both lost that wording and left
+            // DeviceLoginApprovalUrlCheck testing a method the command no longer called.
+            DeviceLoginApproval.Link link =
+                DeviceLoginApproval.of(endpoint, approvalOrigin(parsed.value("approval-origin", null)));
+            String approvalOrigin = link.url();
+            String explanation = link.explanation() == null ? null
+                : link.explanation() + " Pass --approval-origin <url> if it is wrong.";
             System.out.println();
-            System.out.println("  Open   " + approvalOrigin + APPROVAL_PATH);
+            System.out.println("  Open   " + approvalOrigin);
             System.out.println("  Type   " + ticket.code());
             System.out.println();
             if (explanation != null)
@@ -455,29 +448,21 @@ public final class KbsCli {
                 return EXIT_NOTHING_EVALUATED;
             }
 
-            String audienceProblem = session.confirmAudience();
-            if (audienceProblem != null) {
-                // The arm comes from the APPROVING session, so this is the honest outcome when a factored
-                // account approves from the recovery-only session its mailbox buys: a front-office session,
-                // when the back office was asked for. Not cached — see signIn for why.
-                session.signOut(timeout(parsed));
-                throw new IllegalStateException(audienceProblem);
-            }
-            cache.store(slotFor(parsed), new SessionCache.Entry(
-                session.token(), label, audience, endpoint.describe(), System.currentTimeMillis()));
+            // The arm comes from the APPROVING session, so a wrong one here is the honest outcome when a
+            // factored account approves from the recovery-only session its mailbox buys. SignIn.accept
+            // ends it server-side rather than caching it.
+            cache.store(slot, SignIn.accept(session, label, audience, endpoint, timeout(parsed)));
             System.out.println();
             System.out.println("Approved, confirmed " + audience.optionValue()
                                + " (read back from the server's own token signature).");
             System.out.println("READ-ONLY and capped at thirty minutes by the server, whatever this cache says.");
-            System.out.println("Cached as '" + slotFor(parsed) + "' in " + cache.file()
+            System.out.println("Cached as '" + slot + "' in " + cache.file()
                                + " — a live session token; mode 600.");
             return EXIT_OK;
         }
     }
 
     /** Where the back office serves the approval page. Composed here, never taken from the server's reply. */
-    private static final String APPROVAL_PATH = "/device-login";
-
     /**
      * Whether an origin looks like a back office, which decides how loudly a derived link is hedged.
      *
@@ -498,65 +483,27 @@ public final class KbsCli {
      * rather than a subdomain, and a guess there would be wrong in a way that teaches nothing.
      */
     static String backOfficeGuess(String httpOrigin) {
-        try {
-            if (httpOrigin == null || looksLikeBackOffice(httpOrigin))
-                return null;
-            URI uri = URI.create(httpOrigin);
-            String host = uri.getHost();
-            if (host == null || !host.contains(".") || host.matches("[0-9.]+"))
-                return null;
-            return uri.getScheme() + "://backoffice." + host + (uri.getPort() < 0 ? "" : ":" + uri.getPort());
-        } catch (RuntimeException e) {
-            return null;
-        }
+        return DeviceLoginApproval.backOfficeGuess(httpOrigin);
     }
 
     static boolean looksLikeBackOffice(String origin) {
-        String host = origin == null ? "" : origin.toLowerCase();
-        return host.contains("backoffice") || host.contains("back-office") || host.contains("//bo.");
+        return DeviceLoginApproval.looksLikeBackOffice(origin);
     }
 
     /**
      * The operator's back-office origin, checked before it is printed as something to follow.
      *
-     * <p>Null in, null out: no link is the honest default, because this client cannot know where the back
-     * office is. What it CAN do is refuse to print nonsense as a link. The value is the operator's own, so
-     * this guards against a typo dressed up as a destination rather than against an attacker - the same
-     * reason the URL is never taken from the server's reply.
-     *
-     * <p>A path, query or fragment is refused rather than trimmed. {@code --approval-origin
-     * https://bo.example.org/device-login} would otherwise print {@code .../device-login/device-login}, and
-     * silently repairing it would teach the flag a shape it does not have.
-     *
-     * @param raw what the operator typed, or null if they did not use the flag
-     * @return the origin with no trailing slash, or null to name the page instead of linking it
-     * @throws IllegalArgumentException if it is not an http(s) origin
+     * <p>The checking moved to {@link DeviceLoginApproval} when the window needed the same link. What stays
+     * here is the WORDING: the shared class cannot know which option carried the value, and a refusal that
+     * does not name the flag you typed is a refusal you have to go and look up.
      */
     static String approvalOrigin(String raw) {
-        if (raw == null || raw.isBlank())
-            return null;
-        String text = raw.trim();
-        URI uri;
         try {
-            uri = new URI(text);
-        } catch (Exception e) {
-            throw new IllegalArgumentException("--approval-origin is not a URL: " + text);
+            return DeviceLoginApproval.origin(raw);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException(
+                String.valueOf(e.getMessage()).replace("The approval origin", "--approval-origin"));
         }
-        String scheme = uri.getScheme();
-        if (scheme == null || !(scheme.equalsIgnoreCase("http") || scheme.equalsIgnoreCase("https")))
-            throw new IllegalArgumentException(
-                "--approval-origin must start with http:// or https://, and this does not: " + text);
-        if (uri.getHost() == null || uri.getHost().isBlank())
-            throw new IllegalArgumentException("--approval-origin names no host: " + text);
-        if (uri.getQuery() != null || uri.getFragment() != null || uri.getUserInfo() != null)
-            throw new IllegalArgumentException(
-                "--approval-origin is an origin, not a link - drop the query, fragment or credentials: "
-                + text);
-        String path = uri.getPath();
-        if (path != null && !path.isEmpty() && !path.equals("/"))
-            throw new IllegalArgumentException(
-                "--approval-origin is an origin, not a page - " + APPROVAL_PATH + " is added to it: " + text);
-        return text.endsWith("/") ? text.substring(0, text.length() - 1) : text;
     }
 
     /**
@@ -797,6 +744,120 @@ public final class KbsCli {
         return EXIT_OK;
     }
 
+    /**
+     * What the model holds: the classes a statement may name, and what a class's fields are called.
+     *
+     * <h3>It asks nothing of a server, which is the point</h3>
+     *
+     * <p>The model is a snapshot resource in this build, decoded at boot because statements are compiled
+     * against it anyway. So this answers with no session, no connection and no network — it is the one
+     * command that works before you have signed in to anything, which is exactly when somebody needs to
+     * know what a field is called.
+     *
+     * <h3>Spelled by the same code as the window</h3>
+     *
+     * <p>The four columns are {@link DomainModelDescription}'s, and the window's browser draws those same
+     * four from the same method. Two renderings of one model drift: one learns that a type can throw and
+     * the other does not, and from then on a field reads differently depending on which tool was opened.
+     *
+     * <h3>Model, not database — and an absence here looks like a table that does not exist</h3>
+     *
+     * <p>A table with no entity class does not appear at all, so "it is not in describe" and "it is not in
+     * the database" are indistinguishable from the output. That is why the listing and the no-match
+     * refusal both name {@code scripts/kbs-database-structure.sql}, which is the authority for tables,
+     * rather than leaving it to a help text nobody re-reads.
+     */
+    private static int describe(String[] args) {
+        CliArgs parsed = specFor("describe").parse(args);
+        refuseStrayWords(parsed, "describe", 1);
+        List<DomainClass> all = DomainModelDescription.classes(DATA_SOURCE_ID);
+        if (all.isEmpty())
+            throw new IllegalStateException("The domain model is not loaded, so there is nothing to"
+                + " describe — which is a fault in this build, not something you did: the snapshot is a"
+                + " resource in it and needs no connection.");
+
+        String wanted = parsed.positional(0, null);
+        if (wanted == null) {
+            printClassNames(all);
+            System.out.println();
+            System.out.println(all.size() + " classes. 'describe <name>' for one; 'describe <text>' for"
+                               + " every class whose name contains it.");
+            System.out.println(MODEL_NOT_DATABASE);
+            return EXIT_OK;
+        }
+
+        DomainClass exact = DomainModelDescription.exactly(DATA_SOURCE_ID, wanted);
+        List<DomainClass> matches = exact != null ? List.of(exact)
+                                                  : DomainModelDescription.matching(DATA_SOURCE_ID, wanted);
+        if (matches.isEmpty())
+            throw new IllegalArgumentException("No class is named '" + wanted + "', and none contains it."
+                + " 'describe' with no name lists all " + all.size() + ". " + MODEL_NOT_DATABASE);
+        if (matches.size() > 1) {
+            printClassNames(matches);
+            System.out.println();
+            System.out.println(matches.size() + " classes contain '" + wanted + "'. Name one for its fields.");
+            return EXIT_OK;
+        }
+
+        DomainClass domainClass = matches.get(0);
+        List<String[]> rows = DomainModelDescription.describeFields(domainClass);
+        System.out.println(domainClass.getName()
+            + (domainClass.getSqlTableName() == null ? "" : "  (table " + domainClass.getSqlTableName() + ")")
+            + (exact == null ? "  — the only class containing '" + wanted + "'" : ""));
+        ResultPrinter.printGrid(System.out, DomainModelDescription.FIELD_HEADERS, rows);
+        System.out.println("(" + rows.size() + " field" + (rows.size() == 1 ? "" : "s")
+            + ". 'expr' is a field the model computes rather than stores, which is also why its column is"
+            + " blank. A column the model does not know is absent here, not from the table.)");
+        return EXIT_OK;
+    }
+
+    /**
+     * Class names across the width, because 140 of them one per line is a screenful nobody reads.
+     *
+     * <p>Each column is as wide as the longest name IN THAT COLUMN, not the longest in the list. With one
+     * shared width, {@code AuthorizationOrganizationUserAccess} alone sets 36 characters for all of them
+     * and 140 classes print in two columns down seventy lines; per-column it is four or five, and the
+     * short names stay packed where they fall. Tried at six columns first and narrowed until the widest
+     * line fits, which is also why a search returning three names prints them tidily rather than in a
+     * grid sized for a class it did not return.
+     */
+    private static void printClassNames(List<DomainClass> classes) {
+        List<String> names = classes.stream().map(DomainClass::getName).toList();
+        for (int perLine = 6; perLine >= 1; perLine--) {
+            int[] widths = columnWidths(names, perLine);
+            int total = 0;
+            for (int width : widths)
+                total += width + 2;
+            if (total <= 102 || perLine == 1) {
+                StringBuilder line = new StringBuilder();
+                for (int i = 0; i < names.size(); i++) {
+                    int column = i % perLine;
+                    line.append(column == 0 ? "" : "  ")
+                        .append(String.format("%-" + widths[column] + "s", names.get(i)));
+                    if (column == perLine - 1 || i == names.size() - 1) {
+                        System.out.println("  " + line.toString().stripTrailing());
+                        line.setLength(0);
+                    }
+                }
+                return;
+            }
+        }
+    }
+
+    /** How wide each column has to be when a list is dealt across {@code perLine} of them. */
+    private static int[] columnWidths(List<String> names, int perLine) {
+        int[] widths = new int[perLine];
+        for (int i = 0; i < names.size(); i++)
+            widths[i % perLine] = Math.max(widths[i % perLine], names.get(i).length());
+        return widths;
+    }
+
+    /** Said wherever an absence could be read as the database's rather than the model's. */
+    private static final String MODEL_NOT_DATABASE =
+        "This is the MODEL, not the database: a table with no entity class (series, mate_invite_token,"
+        + " webauthn_credential, bo_device) is absent here entirely. For the tables themselves see"
+        + " scripts/kbs-database-structure.sql.";
+
     private static int probe(String[] args) throws Exception {
         CliArgs.Spec spec = specFor("probe");
         // Every probe's parameter names become options, so --eventId works for the probes that take one and
@@ -847,6 +908,7 @@ public final class KbsCli {
                 + " and this run is the most restricted one there is.");
 
         boolean entityTable = entityTableAsked(parsed);   // Read here so a bad --table refuses the run.
+        String format = exportFormat(parsed);            // ... and so an ungated export refuses before it.
         // READ BEFORE THE TERNARY, which is the whole point: as a ternary argument it is never evaluated on
         // an anonymous run, so `--as org-1 --anonymous` was accepted in silence and ran as nobody. An
         // option that is quietly ignored is worse than one that is refused.
@@ -958,7 +1020,7 @@ public final class KbsCli {
                 int offset = parsed.intValue("offset", 0);
                 DqlResult rows = runner.runPaged(probe.rowsDql(), parameters, limit, offset);
                 runLog.append(callerName, audience, probe.name() + " (rows)", probe.rowsDql(), rows.rowCount());
-                printResult(rows, probe.rowsDql(), entityTable, parsed.flag("no-ids"), offset);
+                printResult(rows, probe.rowsDql(), entityTable, parsed.flag("no-ids"), offset, format);
             }
 
             BaselineStore.Baseline baseline = baselines.load(baselineKey);
@@ -1052,25 +1114,14 @@ public final class KbsCli {
      * Naming the host is the honest version and is just as unmistakable beside {@code staging}.
      */
     static String hostLabel(String server) {
-        if (server == null)
-            return "?";
-        ServerEndpoint endpoint = ServerEndpoint.parse(server);
-        String host = endpoint == null ? server : endpoint.host();
-        if (host == null)
-            return "?";
-        String lower = host.toLowerCase();
-        if (lower.equals("localhost") || lower.equals("127.0.0.1") || lower.equals("::1")
-            || lower.endsWith(".localhost") || lower.endsWith(".test"))
-            return "local";
-        if (lower.contains("staging"))
-            return "staging";
-        return host;
+        // Moved to ServerEndpoint when the window needed the same answer: see the note there on why two
+        // copies of "is this production" is the one duplication this tool cannot afford.
+        return ServerEndpoint.hostLabel(server);
     }
 
     /** Whether this host is one of the two recognisable kinds — used to mark the others in a listing. */
     static boolean isRecognisedEnvironment(String server) {
-        String label = hostLabel(server);
-        return "staging".equals(label) || "local".equals(label);
+        return ServerEndpoint.isRecognisedEnvironment(server);
     }
 
     /**
@@ -1086,6 +1137,11 @@ public final class KbsCli {
      * a prompt that goes on naming it would be the same mistake in a smaller place. A cache that cannot be
      * read at all still gets a prompt: refusing to print one would end the session over a file the operator
      * may be about to fix.
+     *
+     * <p><b>The slot AND who is in it</b>, since the naming convention made the slot mean something:
+     * {@code bo:alice@staging>}. The slot alone said which drawer and not which person, which was tolerable
+     * while every drawer was called {@code default} and is not now that a drawer claims an arm — a {@code bo}
+     * holding the wrong colleague is precisely the confusion this prompt exists to prevent.
      */
     private static String replPrompt(SessionCache cache, boolean anonymous, String sessionServer) {
         if (anonymous)
@@ -1096,10 +1152,37 @@ public final class KbsCli {
                 return "nobody@" + hostLabel(sessionServer) + "> ";
             // The SLOT's own server, not the session's: they agree inside a repl, and when they somehow do
             // not, the one that matters is where this identity's token will be presented.
-            return cache.currentSlot() + "@" + hostLabel(entry.server()) + "> ";
+            return promptCaller(cache.currentSlot(), entry.username())
+                   + "@" + hostLabel(entry.server()) + "> ";
         } catch (Exception e) {
             return "?@" + hostLabel(sessionServer) + "> ";
         }
+    }
+
+    /** How much of a caller a prompt carries before clipping it. Fits "(approved in a browser)" whole. */
+    private static final int PROMPT_CALLER_MAX = 24;
+
+    /**
+     * The {@code slot:who} half of a prompt.
+     *
+     * <h3>The local part, not the whole username</h3>
+     *
+     * <p>Usernames here are email addresses, so the whole one gives {@code bo:alice@kadampa.net@staging>} —
+     * two {@code @} in a prompt, and the one that matters least is the one in the middle. The local part
+     * reads as intended and loses nothing that distinguishes one prompt line from another: a slot holds one
+     * session, so the slot in front of it has already done the disambiguating.
+     *
+     * <p>Clipped rather than allowed to run: a device login's label is free text an operator can make as long
+     * as they like, and a prompt is not the place to find that out.
+     */
+    static String promptCaller(String slot, String username) {
+        String who = username == null || username.isBlank() ? "?" : username;
+        int at = who.indexOf('@');
+        if (at > 0)
+            who = who.substring(0, at);
+        if (who.length() > PROMPT_CALLER_MAX)
+            who = who.substring(0, PROMPT_CALLER_MAX - 1) + "…";
+        return slot + ":" + who;
     }
 
     /** One line at a time: from a terminal that can edit and remember, or from a plain stream. */
@@ -1326,16 +1409,20 @@ public final class KbsCli {
         int forgotten = 0;
         if (Files.isDirectory(confDirectory))
             try (var entries = Files.list(confDirectory)) {
-                for (Path file : entries.filter(f -> f.getFileName().toString().startsWith(HISTORY_FILE_NAME))
+                // The window's saved statements go too. They are the same thing by another route -- a
+                // statement written down as typed, which can hold an address, a name or a cart uuid --
+                // and somebody asking to forget what they typed should not have to know that one front
+                // end calls it a history and the other a pad.
+                for (Path file : entries.filter(f -> f.getFileName().toString().startsWith(HISTORY_FILE_NAME)
+                                                     || f.getFileName().toString().startsWith(Scratchpad.FILE_NAME))
                                         .toList())
                     if (Files.deleteIfExists(file)) {
                         System.out.println("  forgotten  " + file);
                         forgotten++;
                     }
             }
-        System.out.println(forgotten == 0 ? "There was no history to forget (" + confDirectory + ")."
-                                          : forgotten + " history file" + (forgotten == 1 ? "" : "s")
-                                            + " gone.");
+        System.out.println(forgotten == 0 ? "There was nothing typed to forget (" + confDirectory + ")."
+                                          : forgotten + " file" + (forgotten == 1 ? "" : "s") + " gone.");
         return EXIT_OK;
     }
 
@@ -1490,7 +1577,7 @@ public final class KbsCli {
      */
     static final List<String> REPL_COMMANDS =
         List.of("help", "probes", "rehearsal", "signin", "device-login", "guest", "signout", "status",
-                "as", "probe", "query", "forget-history", "table", "quit", "exit");
+                "as", "describe", "probe", "query", "analyze", "forget-history", "table", "quit", "exit");
 
     /** The options a bare statement would swallow, in the order a reader would try them. */
     private static final List<String> QUERY_OPTIONS =
@@ -1569,15 +1656,71 @@ public final class KbsCli {
     }
 
     /**
+     * {@code grid} (the default), {@code csv} or {@code tsv} — and, for the last two, permission.
+     *
+     * <h3>An export is not another way of printing</h3>
+     *
+     * <p>The grid is read and scrolls away. CSV and TSV exist to be redirected into a file, and a file of
+     * members' details on somebody's laptop is personal data OUTSIDE the database: {@code
+     * scripts/gdpr-anonymise} never touches it, {@code erase_past_event} never reaches it, and an erasure
+     * request can never find it. That is the whole difference, and it is why the format is gated and the
+     * grid is not.
+     *
+     * <h3>A flag rather than a question</h3>
+     *
+     * <p>The obvious design is to ask. But the whole point of CSV here is {@code kbs query … --format csv
+     * > file.csv}, and a prompt on that either lands in the file or hangs a script waiting for an answer
+     * nobody is there to give. So the acknowledgement is {@code --confirm-export}, typed once, in the
+     * command, where it is visible in shell history and in a script review.
+     *
+     * <h3>It gates on the host being UNRECOGNISED, not on it being production</h3>
+     *
+     * <p>{@link ServerEndpoint#hostLabel} knows {@code local} and {@code staging} and nothing else, so
+     * anything unfamiliar — production today, a second environment tomorrow — needs the flag. Wrong in
+     * the direction of asking too often, which is the only direction worth being wrong in here.
+     */
+    private static String exportFormat(CliArgs parsed) {
+        String format = parsed.value("format", "grid");
+        if (!List.of("grid", "csv", "tsv").contains(format))
+            throw new IllegalArgumentException("--format takes 'grid', 'csv' or 'tsv', not '" + format
+                + "'. grid is the table you read; csv and tsv are for redirecting into a file.");
+        if ("grid".equals(format))
+            return format;
+        ServerEndpoint endpoint = RunServer.endpoint();
+        String server = endpoint == null ? null : endpoint.describe();
+        if (!ServerEndpoint.isRecognisedEnvironment(server) && !parsed.flag("confirm-export"))
+            throw new IllegalStateException("--format " + format + " writes rows meant to be kept, and this"
+                + " session is on " + (server == null ? "an unnamed server" : hostLabel(server))
+                + ", which is neither staging nor local. A file of this is personal data outside the"
+                + " database: the anonymiser never touches it and an erasure request can never reach it."
+                + " Add --confirm-export if that is what you mean to do.");
+        return format;
+    }
+
+    /**
      * Prints a result the way the command line asked for, falling back rather than failing.
      *
      * <p>The fallback is said out loud. A table silently printed in the other mode would answer a question
      * nobody asked, and the two do not look different enough for that to be noticed.
      */
     private static void printResult(DqlResult result, String statement, boolean entities, boolean hideIds,
-                                    int offset) {
+                                    int offset, String format) {
+        DqlEntityTable.Table table = entities
+            ? DqlEntityTable.from(DATA_SOURCE_ID, statement, result) : null;
+        if (!"grid".equals(format)) {
+            // Exported from the same extraction the grid prints, entity table or raw, so a file can never
+            // hold a column the screen did not. Nothing but the rows goes to stdout: no heading, no count,
+            // no note, because all of those would land in the file somebody redirects this into.
+            char separator = "csv".equals(format) ? DelimitedText.COMMA : DelimitedText.TAB;
+            if (table != null)
+                System.out.print(DelimitedText.render(table.headers(), List.of(table.cells()), separator));
+            else {
+                ResultPrinter.Grid grid = ResultPrinter.asGrid(result, hideIds);
+                System.out.print(DelimitedText.render(grid.headers(), grid.rows(), separator));
+            }
+            return;
+        }
         if (entities) {
-            DqlEntityTable.Table table = DqlEntityTable.of(DATA_SOURCE_ID, statement, result.queryResult());
             if (table != null) {
                 ResultPrinter.printEntityTable(System.out, table, result.rowCount());
                 return;
@@ -2017,6 +2160,159 @@ public final class KbsCli {
         return out.toArray(new String[0]);
     }
 
+    /**
+     * The plan of the SQL a statement becomes <b>for another caller</b>, read scope included.
+     *
+     * <h3>Three steps, two identities, one connection</h3>
+     *
+     * <p>Arm as the administrator, run as the caller under test, collect as the administrator. The plan of
+     * a scoped read IS the scope predicate, and the callers whose plans are worth seeing — a guest, a
+     * member, a signed-out visitor — are exactly the ones who must not be shown it. So the measurement is
+     * taken under their scope and the answer is delivered to somebody entitled to read it; the caller under
+     * test runs an ordinary read it was already allowed to run, and needs no new permission at all.
+     *
+     * <p>It works because all three steps happen on ONE connection from ONE process, so the server sees one
+     * run id throughout — which is what the capture is keyed on, and what stops a stranger running the same
+     * statement from being captured instead. A repl holds that connection and runs one line at a time, so
+     * nothing can interleave; a one-shot run opens it and closes it around the three steps.
+     *
+     * <p><b>It refuses rather than falling back.</b> No administrator slot, or one on a different server
+     * from the caller under test, and it says so. Analysing as the caller instead is the one thing that
+     * must not happen: it would answer a different question under the name of the one that was asked.
+     */
+    private static int analyzeStatement(String[] args) throws Exception {
+        CliArgs parsed = specFor("analyze").parse(args);
+        refuseStrayWords(parsed, "analyze", 0);
+        String statement = parsed.value("c", null);
+        String file = parsed.value("f", null);
+        if (statement == null && file == null)
+            throw new IllegalArgumentException("Give a statement with -c \"...\" or a file with -f <path>.");
+        if (statement != null && file != null)
+            throw new IllegalArgumentException("Give -c or -f, not both.");
+        List<Object> parameterValues = new ArrayList<>();
+        for (String value : parsed.values("param"))
+            parameterValues.add(asParameter(value));
+        Object[] parameters = parameterValues.toArray();
+
+        Path confDirectory = confDirectory(parsed);
+        if (file != null)
+            statement = readStatementFile(confDirectory, file);
+        boolean anonymous = parsed.flag("anonymous");
+        String adminSlot = parsed.value("admin", SlotNames.SUPER);
+        SessionCache cache = new SessionCache(confDirectory);
+        long now = System.currentTimeMillis();
+
+        SessionCache.Entry admin = cache.load(now, adminSlot);
+        if (admin == null)
+            throw new IllegalStateException(
+                "Analyze needs an administrator session in slot '" + adminSlot + "', and there is none."
+                + " Sign in to it (signin --as " + adminSlot + "), or name another with --admin <slot>. A"
+                + " plan of a scoped read contains the scope itself, so the server hands one only to a"
+                + " platform super administrator — which is why this cannot simply analyse as the caller.");
+        SessionCache.Entry under = anonymous ? null : requireSession(cache, slotOf(parsed));
+        ServerEndpoint server = ServerEndpoint.parse(admin.server());
+        if (server == null)
+            throw new IllegalStateException("Slot '" + adminSlot + "' records no usable server.");
+        // Both identities on ONE server, or the arm and the run never meet.
+        if (!anonymous && !server.describe().equals(admin.server() == null ? null : ServerEndpoint.parse(under.server()).describe()))
+            throw new IllegalStateException(
+                "Slot '" + adminSlot + "' is on " + hostLabel(admin.server()) + " and the caller to analyse"
+                + " is on " + hostLabel(under.server()) + ". An analysis arms and runs on one connection, so"
+                + " both must be on one server.");
+        String askedServer = parsed.value("server", null);
+        if (askedServer != null && !server.describe().equals(ServerEndpoint.parse(askedServer) == null
+                                                             ? askedServer : ServerEndpoint.parse(askedServer).describe()))
+            throw new IllegalStateException(
+                "--server names " + hostLabel(askedServer) + " but slot '" + adminSlot + "' is on "
+                + hostLabel(admin.server()) + ". The administrator's session decides where this runs.");
+
+        String callerName = anonymous ? ANONYMOUS_CALLER : under.username();
+        System.out.println("caller   " + callerName + (anonymous ? " (no session: what a signed-out visitor may read)" : ""));
+        System.out.println("admin    " + admin.username() + " in slot '" + adminSlot + "'");
+        System.out.println("server   " + hostLabel(admin.server()));
+        System.out.println("dql      " + statement);
+        if (parameters.length > 0)
+            System.out.println("with     " + Arrays.toString(parameters));
+
+        try (ClientRuntime runtime = ClientRuntime.connect(server, DATA_SOURCE_ID, timeout(parsed))) {
+            // 1 — as the administrator
+            CallerSession.restore(admin, timeout(parsed));
+            DqlAnalyze.arm(statement, timeout(parsed));
+            // 2 — as the caller under test: an ordinary read, refusals included
+            if (anonymous)
+                CallerSession.forgetInheritedSession();
+            else
+                CallerSession.restore(under, timeout(parsed));
+            String ran = null;
+            boolean refused = false;
+            DqlResult read = null;
+            // ONLY THE CALL IS IN HERE. Reading the result afterwards is this tool's own business, and a
+            // failure at that point is a bug here rather than an answer from the server — reporting it as
+            // "refused as <caller>" said the server had turned the caller away when it had not. It cost
+            // one confusing line on the first real run: rowCount() is the number of rows, count() is for
+            // 'select count(1) as n' statements, and the wrong one threw AFTER a perfectly good read.
+            try {
+                read = new DqlRunner(DATA_SOURCE_ID, timeout(parsed)).run(statement, parameters);
+            } catch (RuntimeException refusal) {
+                // A refusal is an answer: the statement never became SQL, so no plan exists or ever will.
+                refused = true;
+                ran = refusal.getMessage();
+            }
+            if (!refused)
+                ran = read.rowCount() + " rows read as " + callerName;
+            // 3 — as the administrator again
+            CallerSession.restore(admin, timeout(parsed));
+            if (refused) {
+                System.out.println();
+                System.out.println("✖ refused as " + callerName + ": " + ran);
+                System.out.println("  The statement never became SQL, so there is no plan. For a scoped read"
+                                   + " that is an answer in itself.");
+                return EXIT_OK;
+            }
+            DqlAnalyze.Capture captured = awaitCapture(statement, timeout(parsed));
+            System.out.println();
+            System.out.println(ran);
+            if (captured == null || !captured.ready()) {
+                System.out.println("✖ no plan was captured ("
+                                   + (captured == null ? "nothing came back" : captured.status()) + ")."
+                                   + " An arm is claimed by one occurrence on this connection and expires"
+                                   + " after a minute; run it again to ask for another.");
+                return EXIT_OK;
+            }
+            System.out.println();
+            System.out.println("captured for  " + (captured.caller() == null ? callerName : captured.caller())
+                               + (captured.parameters() == null ? "" : "   ·   " + captured.parameters()));
+            System.out.println();
+            System.out.println("-- SQL the server produced, read scope included");
+            System.out.println(captured.sql());
+            System.out.println();
+            // Said once, because a plan is not the harmless-looking thing it resembles: EXPLAIN prints the
+            // values a query was run with, and the scope arrays of the caller it was captured for.
+            System.out.println("-- EXPLAIN (ANALYZE, BUFFERS) — prints the bound values and this caller's scope");
+            System.out.println(captured.plan());
+            return EXIT_OK;
+        }
+    }
+
+    /** Collects the capture, giving the EXPLAIN time to finish — it is fired off, not awaited, server-side. */
+    private static DqlAnalyze.Capture awaitCapture(String statement, long timeoutMillis) {
+        long giveUpAt = System.currentTimeMillis() + ANALYZE_WAIT_MILLIS;
+        DqlAnalyze.Capture result = DqlAnalyze.read(statement, timeoutMillis);
+        while (DqlAnalyze.stillComing(result) && System.currentTimeMillis() < giveUpAt) {
+            try {
+                Thread.sleep(400);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+            result = DqlAnalyze.read(statement, timeoutMillis);
+        }
+        return result;
+    }
+
+    /** How long to wait for a capture after the caller under test has run. */
+    private static final long ANALYZE_WAIT_MILLIS = 25_000;
+
     private static int query(String[] args) throws Exception {
         CliArgs parsed = specFor("query").parse(args);
         refuseStrayWords(parsed, "query", 0);
@@ -2025,6 +2321,7 @@ public final class KbsCli {
         // reported before the gates about what the answer may contain.
         String slot = slotOf(parsed);
         boolean entityTable = entityTableAsked(parsed);   // Read here so a bad --table refuses the run.
+        String format = exportFormat(parsed);            // ... and so an ungated export refuses before it.
         String statement = parsed.value("c", null);
         String file = parsed.value("f", null);
         if (statement == null && file == null)
@@ -2121,7 +2418,7 @@ public final class KbsCli {
                                        + " they hold anything personal. They are not logged; the screen is yours"
                                        + " to clear.");
                 }
-                printResult(result, statement, entityTable, parsed.flag("no-ids"), offset);
+                printResult(result, statement, entityTable, parsed.flag("no-ids"), offset, format);
             }
             // No invariant: an arbitrary statement is a probe record with none, exactly as the design note
             // intended. Nothing was asserted, and the exit code says so rather than implying a pass.
@@ -2216,6 +2513,9 @@ public final class KbsCli {
         Map.entry("help", Map.of()),
         Map.entry("probes", Map.of()),
         Map.entry("rehearsal", Map.of()),
+        // No options, not even the common ones: it reads a resource in this build, so there is no
+        // server to name, no session to pick and no timeout to wait for.
+        Map.entry("describe", Map.of()),
         Map.entry("signin", common(Map.of("username", Arity.OPTION, "with-code", Arity.FLAG))),
         Map.entry("device-login", common(Map.of("label", Arity.OPTION, "approval-origin", Arity.OPTION))),
         Map.entry("guest", common(Map.of())),
@@ -2228,13 +2528,19 @@ public final class KbsCli {
             Map.entry("offset", Arity.OPTION), Map.entry("table", Arity.OPTION),
             Map.entry("as-baseline", Arity.FLAG), Map.entry("rows", Arity.FLAG),
             Map.entry("confirm-personal-data", Arity.FLAG), Map.entry("anonymous", Arity.FLAG),
-            Map.entry("no-ids", Arity.FLAG)))),
+            Map.entry("no-ids", Arity.FLAG), Map.entry("format", Arity.OPTION),
+            Map.entry("confirm-export", Arity.FLAG)))),
+        Map.entry("analyze", common(Map.ofEntries(
+            Map.entry("c", Arity.OPTION), Map.entry("f", Arity.OPTION),
+            Map.entry("param", Arity.REPEATABLE), Map.entry("anonymous", Arity.FLAG),
+            Map.entry("admin", Arity.OPTION)))),
         Map.entry("query", common(Map.ofEntries(
             Map.entry("c", Arity.OPTION), Map.entry("f", Arity.OPTION),
             Map.entry("limit", Arity.OPTION), Map.entry("offset", Arity.OPTION),
             Map.entry("table", Arity.OPTION), Map.entry("param", Arity.REPEATABLE),
             Map.entry("count", Arity.FLAG), Map.entry("anonymous", Arity.FLAG),
-            Map.entry("confirm-personal-data", Arity.FLAG), Map.entry("no-ids", Arity.FLAG)))),
+            Map.entry("confirm-personal-data", Arity.FLAG), Map.entry("no-ids", Arity.FLAG),
+            Map.entry("format", Arity.OPTION), Map.entry("confirm-export", Arity.FLAG)))),
         // 'table' here is the one that was missing: the help said `repl --table entities` and the parser
         // refused it, which is the shape of fault this map exists to make impossible.
         Map.entry("repl", common(Map.ofEntries(
@@ -2306,9 +2612,35 @@ public final class KbsCli {
      * and the tool is for holding several at once. {@code default} is also what a single-identity user
      * silently uses for ever without learning that slots exist.
      */
-    private static String slotFor(CliArgs parsed) {
-        String slot = slotOf(parsed);
-        return slot == null ? SessionCache.DEFAULT_SLOT : slot;
+    /**
+     * Which slot a sign-in writes: the one named, or the one the arm implies — refused when that would
+     * replace somebody.
+     *
+     * <h3>Why the refusal applies to the DERIVED name only</h3>
+     *
+     * <p>The guarantee in the help is that an unqualified signin cannot overwrite an identity you did not
+     * name. {@code --as bo} NAMES it, so an operator who types that has consented and gets what they asked
+     * for. Without it the tool picks the drawer itself, which is the case the guarantee is about: a derived
+     * {@code bo} reaching into a named drawer and quietly ending alice's session is exactly what writing
+     * only {@code default} used to make impossible. So the derived name is taken when the slot is free or
+     * holds the same identity, and otherwise this refuses before any network call and says who is in there.
+     *
+     * <p>{@code username} is the label that will be CACHED, which for a device login is the operator's
+     * {@code --label} and not whoever ends up approving: the comparison has to be against what the slot
+     * will say afterwards, or a slot would refuse itself on the next run.
+     */
+    private static String slotToWrite(CliArgs parsed, SessionCache cache, String username, Audience arm,
+                                      SlotNames.Purpose purpose, ServerEndpoint endpoint) throws IOException {
+        String named = slotOf(parsed);
+        if (named != null)
+            return named;
+        String slot = SlotNames.suggested(arm, purpose);
+        String problem = SlotNames.occupantProblem(slot, cache.load(System.currentTimeMillis(), slot),
+                                                   username, arm, endpoint.describe());
+        if (problem != null)
+            throw new IllegalStateException(
+                problem + ". '--as <name>' caches this session beside it; '--as " + slot + "' replaces it.");
+        return slot;
     }
 
     /**
@@ -2467,16 +2799,9 @@ public final class KbsCli {
      * nothing: an id sent as a string fails server-side rather than matching.
      */
     static Object asParameter(String value) {
-        String trimmed = value.strip();
-        try {
-            return Integer.valueOf(trimmed);
-        } catch (NumberFormatException notAnInt) {
-            try {
-                return Long.valueOf(trimmed);
-            } catch (NumberFormatException notALong) {
-                return value;
-            }
-        }
+        // SHARED WITH THE WINDOW, which fills the same placeholders from a dialog. Two copies of this rule
+        // would be two tools that answer the same statement differently.
+        return QueryParameters.asValue(value);
     }
 
     private static SessionCache.Entry requireSession(SessionCache cache) throws Exception {
@@ -2722,6 +3047,12 @@ public final class KbsCli {
               help                     this
               probes                   the probe catalogue, with each statement
               rehearsal                the rehearsal matrix and the order of runs
+              describe [<name>]        the classes a statement may name, or one class's fields: name,
+                                       column, type and what a foreign key points at. Reads the model
+                                       snapshot in this build, so it needs NO session and NO server -
+                                       it works before you have signed in to anything. A name that
+                                       matches nothing exactly lists the classes containing it. It is
+                                       the MODEL: a table with no entity class is absent from it
 
               signin   --server <url> --audience <front-office|back-office> [--username <u>] [--with-code]
                                        prompts for a password - or, with --with-code, asks the server to mail
@@ -2729,7 +3060,9 @@ public final class KbsCli {
                                        audience the server actually granted, and caches the session for 30
                                        minutes (mode 600, in conf/)
               status                   every identity cached, the current one marked - never a token
-              forget-history           deletes the typed history. The repl keeps the last 100 lines in
+              forget-history           deletes everything this tool wrote down that you typed: the repl's
+                                       history AND the window's saved statements. The repl keeps the last
+                                       100 lines in
                                        conf/kbs-cli-history (mode 600, and named in the repository's deny
                                        rules), so the up arrow reaches earlier sessions. A line carrying a
                                        cart uuid or a query parameter is recallable while the repl is open
@@ -2743,8 +3076,13 @@ public final class KbsCli {
                                        rather than promoting whichever slot is left
 
               --as <slot>              on signin, device-login and guest: which slot to cache the session
-                                       in ('default' when not said, never 'whichever is current', so an
-                                       unqualified signin cannot overwrite an identity you did not name).
+                                       in. Not said, the ARM names it — 'fo', 'bo', or 'g' for a guest —
+                                       never 'whichever is current', and a slot already holding somebody
+                                       else REFUSES rather than replaces, so an unqualified signin still
+                                       cannot overwrite an identity you did not name. Naming one is
+                                       consent: '--as bo' replaces what is in 'bo'. By convention 'super'
+                                       holds a super administrator — a hint for the operator and for the
+                                       tool, and a claim the server never takes on trust.
                                        On probe and query: which identity to ask as, for one command,
                                        without changing the current one. On repl: which to start in.
                                        (status lists them all, so it takes none.) Slot names are
@@ -2797,6 +3135,23 @@ public final class KbsCli {
                            uuid or a person's details. Ctrl-C abandons the line, Ctrl-D or
                            'quit' leaves.
 
+              analyze -c "<dql>" | -f <file> [--param <value>]... [--as <slot> | --anonymous]
+                      [--admin <slot>]
+                                       the EXPLAIN plan of the SQL a statement becomes FOR ANOTHER CALLER,
+                                       read scope included. Three steps on one connection: arm as the
+                                       administrator, run as the caller under test, collect as the
+                                       administrator. The plan of a scoped read IS the scope, so the server
+                                       hands one only to a platform super administrator — which is why the
+                                       measurement is taken under the other caller's scope and the answer
+                                       delivered here. The caller under test runs an ordinary read and
+                                       needs no new permission. --admin names the administrator's slot
+                                       ('super' by convention). With no such slot it REFUSES rather than
+                                       analysing as the caller, which would answer a different question
+                                       under the name of the one asked. A statement the caller is refused
+                                       reports the refusal: no SQL was produced, so there is no plan, and
+                                       that is itself the answer. The plan prints the bound VALUES and the
+                                       caller's scope arrays.
+
               query  -c "<dql>" | -f <file> [--param <value>]... [--count]
                            [--limit <n>] [--offset <n>] [--anonymous --server <url>]
                            [--confirm-personal-data]
@@ -2837,6 +3192,17 @@ public final class KbsCli {
                                   the ones written down and an id appears only where one was asked for.
                                   In a repl, 'table entities' switches for the session, which is the only
                                   way to get it on a bare statement.
+              --format <kind>     'grid' (the default) is the table you read. 'csv' and 'tsv' print the
+                                  rows and NOTHING else - no heading, no count, no note - so that
+                                  `kbs query -c "..." --format csv > centres.csv` is a file a spreadsheet
+                                  reads. Values are quoted by RFC 4180 rules, so a name holding a comma,
+                                  a quote or a newline stays in its own column.
+              --confirm-export    required by --format csv/tsv when the session is on a host that is
+                                  neither staging nor local. A file of rows is personal data OUTSIDE the
+                                  database: the anonymiser never touches it, the erasure routines never
+                                  reach it, and an erasure request can never find it. The flag is typed
+                                  rather than prompted for, because a prompt would land in the file or
+                                  hang a script.
               --no-ids            in raw mode, drop the id columns DQL added. Needs the columns to have
                                   been named, which they are whenever the statement compiles here.
               --limit <n>         rows per page, default %d.

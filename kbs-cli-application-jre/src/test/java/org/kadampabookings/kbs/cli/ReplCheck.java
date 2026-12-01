@@ -195,6 +195,32 @@ public final class ReplCheck {
         check("and a bare domain is not, so a listing can mark it",
               !KbsCli.isRecognisedEnvironment("wss://kadampabookings.org"));
 
+        section("The prompt says WHICH DRAWER and WHO is in it");
+        // The slot alone was enough while every slot was called 'default'. Now that a slot claims an arm,
+        // 'bo@staging>' reads as a fact about the session and says nothing about the person holding it --
+        // and a 'bo' holding the wrong colleague is exactly the confusion this prompt exists to prevent.
+        check("slot and caller, in that order", "bo:alice".equals(KbsCli.promptCaller("bo", "alice")));
+        // Usernames here are email addresses. The whole one gives two '@' in a prompt whose format is
+        // caller@where, and the one in the middle is the one that carries least.
+        check("an email is cut to its local part",
+              "bo:alice".equals(KbsCli.promptCaller("bo", "alice@kadampa.net")));
+        check("so a prompt has exactly one '@' once the host is added",
+              (KbsCli.promptCaller("bo", "alice@kadampa.net") + "@staging> ").indexOf('@')
+              == (KbsCli.promptCaller("bo", "alice@kadampa.net") + "@staging> ").lastIndexOf('@'));
+        check("a guest reads g:guest", "g:guest".equals(KbsCli.promptCaller("g", "guest")));
+        // A device login's label is free text. The default one fits whole; something longer is clipped,
+        // because a prompt is not where an operator should discover how long their label was.
+        check("the default device-login label survives intact",
+              "bo:(approved in a browser)".equals(KbsCli.promptCaller("bo", "(approved in a browser)")));
+        check("a longer one is clipped",
+              KbsCli.promptCaller("bo", "a label considerably longer than any prompt wants").endsWith("…"));
+        check("and clipped SHORT, not merely marked",
+              KbsCli.promptCaller("bo", "a label considerably longer than any prompt wants").length() < 30);
+        check("nothing known is said to be nothing known, here too",
+              "bo:?".equals(KbsCli.promptCaller("bo", null)));
+        check("and a blank username is not printed as emptiness",
+              "bo:?".equals(KbsCli.promptCaller("bo", "  ")));
+
         section("The session's table mode reaches the lines that take one");
         // The ONLY way a bare statement reaches it: the shorthand sends the whole line as the DQL, so
         // there is nowhere to put an option, and a trailing one is refused rather than swallowed. Which is
@@ -270,8 +296,26 @@ public final class ReplCheck {
         // findable by the person it will surprise.
         check("help describes 'as'", KbsCli.help().contains("as <slot>"));
         check("and --as", KbsCli.help().contains("--as <slot>"));
-        check("it says an unqualified signin uses 'default', not whichever slot is current",
-              KbsCli.help().contains("'default' when not said"));
+        // This used to read "'default' when not said". The default is derived now, which changes what an
+        // operator has to be told: not which drawer, but that the tool picking one cannot cost them a
+        // session. All three halves of that are pinned, because dropping any one of them would leave a
+        // help text that describes a safer tool than the one shipped.
+        check("it says the ARM names the slot when none is given", KbsCli.help().contains("the ARM names it"));
+        check("and names the three it derives",
+              KbsCli.help().contains("'fo', 'bo', or 'g' for a guest"));
+        check("it still says never 'whichever is current'",
+              KbsCli.help().contains("never 'whichever is current'"));
+        check("it says an occupied slot REFUSES rather than being replaced",
+              KbsCli.help().contains("REFUSES rather than replaces"));
+        check("so the guarantee is still stated in the operator's words",
+              KbsCli.help().contains("cannot overwrite an identity you did not name"));
+        check("and that naming one is how you consent to replacing it",
+              KbsCli.help().contains("Naming one is"));
+        // 'super' is the only name in the convention the server does not derive, so the help has to say
+        // both that the tool looks for it and that nothing is trusted because of it.
+        check("it names the 'super' convention", KbsCli.help().contains("'super'"));
+        check("and says the server never takes the name on trust",
+              KbsCli.help().contains("never takes on trust"));
         check("it says signout ends EVERY session unless one is named",
               KbsCli.help().contains("ends EVERY cached session"));
         check("and that signing out leaves NOBODY current rather than promoting another slot",
@@ -362,11 +406,16 @@ public final class ReplCheck {
         // A repl stops being anonymous when a sign-in succeeds, which means the loop needs a list of the
         // commands that end with a session current -- and a hand-written list of those is exactly the kind
         // that goes stale the day somebody adds a fourth way to sign in. So the list is counted against
-        // the source: a command that caches a session calls store(slotFor(parsed), ...), and there must be
-        // one such call per name in the list. A new sign-in path fails this until it is listed, which is
-        // the moment to remember that a repl in anonymous mode would otherwise stay anonymous through it.
+        // the source: a command that caches a session calls slotToWrite(parsed, ...) to find out where,
+        // and there must be one such call per name in the list. A new sign-in path fails this until it is
+        // listed, which is the moment to remember that a repl in anonymous mode would otherwise stay
+        // anonymous through it.
+        //
+        // IT USED TO COUNT store(slotFor(parsed), ...). slotToWrite is the better anchor: it is not merely
+        // where the slot comes from but where the naming convention and its refusal live, so a sign-in path
+        // that does not call it has skipped the guarantee as well as the list.
         if (Files.isReadable(source)) {
-            long cachingCalls = Pattern.compile("cache\\.store\\(slotFor\\(parsed\\)")
+            long cachingCalls = Pattern.compile("slotToWrite\\(parsed")
                                        .matcher(Files.readString(source)).results().count();
             check("one sign-in command per command that caches a session (" + cachingCalls + ")",
                   cachingCalls == KbsCli.SIGN_IN_COMMANDS.size());

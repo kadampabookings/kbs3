@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project executable="true">
+
+    <description>The OpenJFX executable module of the KBS command-line client: the same tool with a window.</description>
+
+    <!-- DELIBERATELY EMPTY BEYOND THIS, which is the shape every WebFX UI executable has: the application
+         and its javafx.application.Application provider live in the shared module next door, and this is
+         only the target wrapper. webfx-demo-colorfulcircles is the smallest example of that shape, and
+         modality-base-backoffice-application does the same for the back office.
+
+         Declaring the provider HERE instead is what broke the first two attempts. It made this module a
+         provider candidate for the other OpenJFX executables in this repository, so a `webfx update` added
+         `requires kbs.cli.application.openjfx` to both of them and rewrote the front office's i18n
+         bundles, silently dropping a block of modality-crm-shared-authn strings from all seven languages.
+         Removing the 'cli' name tag made no difference, which ruled out the explanation that looked
+         obvious — the rule is simpler than the theory: an executable provides nothing.
+
+         The name still matters, as it does for the -jre sibling: 'openjfx' is what makes this a desktop UI
+         executable and brings in the JavaFX kit, its UiScheduler and the launcher that starts the toolkit.
+         The terminal sibling carries a HEADLESS UiScheduler for want of a kit; the two must not meet. -->
+
+    <exported-packages>
+        <source-packages/>
+    </exported-packages>
+
+    <dependencies>
+        <used-by-source-modules/>
+    </dependencies>
+
+    <providers>
+        <!-- The entry point WebFxKitLauncherModuleBooter looks for at APPLICATION_LAUNCH_LEVEL.
+             Declared HERE, in the executable, which webfx-cli refused to allow until 2026-11-30: an
+             executable that provided an interface was in the provider search scope of every other
+             target-compatible executable, so this line used to add `requires kbs.cli.application.openjfx`
+             to the back-office and front-office executables and rewrite the front office's i18n bundles.
+             JavaSourceRootAnalyzer now excludes executables from that scope, on the grounds that nothing
+             can depend on an executable and so one is never a correct answer there. -->
+        <provider interface="javafx.application.Application">org.kadampabookings.kbs.cli.ui.KbsCliUiApplication</provider>
+        <!-- Without this, NOTHING resolves BUS_SERVER_HOST and its two companions in this executable: the
+             configuration falls back to localhost:80 and the window's first query refuses itself against
+             the host it was actually asked for. The terminal declares its own, from the main arguments and
+             the current slot; this one answers from the slot the window's picker holds, which is not the
+             same question. See KbsCliUiVariablesResolver for why they are not one class. -->
+        <provider interface="dev.webfx.platform.substitution.var.spi.VariablesResolver">org.kadampabookings.kbs.cli.ui.KbsCliUiVariablesResolver</provider>
+    </providers>
+
+</project>

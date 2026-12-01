@@ -7,7 +7,6 @@ module kbs.server.securitywatch.plugin {
     requires modality.base.server.mail;
     requires modality.base.shared.context;
     requires modality.crm.server.authn.gateway.shared;
-    requires modality.crm.shared.authn;
     requires webfx.platform.ast;
     requires webfx.platform.async;
     requires webfx.platform.boot;
@@ -22,7 +21,6 @@ module kbs.server.securitywatch.plugin {
     requires webfx.stack.db.submit;
     requires webfx.stack.mail;
     requires webfx.stack.orm.datasourcemodel.service;
-    requires webfx.stack.orm.entity;
     requires webfx.stack.session.state;
 
     // Exported packages
