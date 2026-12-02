@@ -387,6 +387,22 @@ final class SignInDialog {
         Label secretLabel = new Label("Password");
         boolean[] usingCode = {false};
 
+        // Enter submits, because this is a form with a password in it and reaching for the mouse after
+        // typing one is the thing nobody does.
+        //
+        // Plainly true and worth writing down, because the obvious worry is the other tab: a default
+        // button is a SCENE accelerator, so the fear is that Enter on "Approve in a browser" would fire
+        // this hidden button and ask for a password that is not there. It cannot. ButtonSkin's runnable
+        // fires only when the button is in a scene, is not disabled, and NodeHelper.isTreeVisible, and
+        // TabPaneSkin's content region does setVisible(tab.isSelected()) -- so a tab that is not showing
+        // takes its default button out of play. Checked in the OpenJFX 25 sources rather than assumed,
+        // which is why there is no binding to the tab's selectedProperty here: it would be a second
+        // mechanism doing what the first already does.
+        //
+        // The disabled check is the other half, and it is load-bearing: the handler below disables this
+        // while a sign-in is in flight, so a second Enter cannot submit the same password twice.
+        signIn.setDefaultButton(true);
+
         sendCode.setOnAction(e -> {
             ServerEndpoint endpoint = endpoint();
             if (endpoint == null || username.getText().isBlank()) {
@@ -459,6 +475,23 @@ final class SignInDialog {
     private VBox guestBox() {
         PasswordField cart = new PasswordField();
         Button signIn = new Button("Redeem the cart link");
+
+        // Enter submits here too -- one field, one button, and no reason for this to be the one form in
+        // the window where the key does nothing.
+        //
+        // TWO DEFAULT BUTTONS IN ONE SCENE, which is worth a word because ENTER is a single accelerator
+        // slot. They are never in the scene together: the picker swaps this box and the TabPane in and out
+        // of methodArea, so exactly one of them has a scene at any moment, and ButtonSkin registers and
+        // deregisters on that scene change. The swap order cannot matter either -- deregistering removes
+        // the accelerator only when it is still the removing skin's OWN runnable, so whichever goes second
+        // cannot take the other's registration away.
+        //
+        // AND THIS ONE CAN WRITE, unlike anything else in this tool -- see the warning under the field.
+        // What stops a stray Enter from redeeming anything is the blank check in the handler, not the
+        // button machinery: with the field empty it refuses locally and nothing leaves the process. That
+        // check is now load-bearing for the keyboard as well as for the mouse.
+        signIn.setDefaultButton(true);
+
         signIn.setOnAction(e -> {
             ServerEndpoint endpoint = endpoint();
             if (endpoint == null)
