@@ -38,6 +38,20 @@ import javafx.scene.shape.StrokeLineJoin;
  */
 final class Icons {
 
+    /**
+     * lucide-react v0.474.0 "pin" — the marker on a result tab that Run must not overwrite.
+     *
+     * <p>Copied from {@code kbs3-react/node_modules/lucide-react/dist/esm/icons/pin.js}, the same
+     * package and the same version the rest of this set came from, so this one needs no hand-conversion
+     * and WILL diff against lucide character for character — unlike the constants above that began as a
+     * {@code <rect>} or a {@code <polygon>}.
+     */
+    private static final String[] PIN = {
+        "M12 17v5",
+        "M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2"
+        + " 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1"
+        + " 1 0 0 1 1 1z"};
+
     /** lucide-react v0.474.0 "play" — a polygon there ("6 3 20 12 6 21 6 3"), closed into a path here. */
     private static final String[] PLAY = {"M6 3 L20 12 L6 21 Z"};
 
@@ -204,6 +218,11 @@ final class Icons {
     /** The Domain tool, in the vertical bar on the left. */
     static Node domain(double size) {
         return icon(size, false, COMPONENT);
+    }
+
+    /** A result tab that Run and Analyze must leave alone. */
+    static Node pin(double size) {
+        return icon(size, false, PIN);
     }
 
     /** Put the left panel away — the arrow points into the panel's own edge, as it does in an IDE. */

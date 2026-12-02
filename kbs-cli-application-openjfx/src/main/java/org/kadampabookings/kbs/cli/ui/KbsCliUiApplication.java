@@ -122,7 +122,6 @@ public final class KbsCliUiApplication extends Application {
 
     private final DqlEditor statementBox = new DqlEditor(KbsDataSource.ID,
         "select name,country.name from Organization order by name limit 20");
-    private final TableView<String[]> table = new TableView<>();
     private final ComboBox<Caller> slotPicker = new ComboBox<>();
     private final Button signOut = new Button("Sign out");
 
@@ -282,36 +281,184 @@ public final class KbsCliUiApplication extends Application {
     private final Label status = new Label();
     private final Button run = new Button("Run");
     private final Button copy = new Button("Copy");
+
+    /**
+     * Pins the result in front, so the next Run opens a tab beside it instead of overwriting it.
+     *
+     * <p>A toggle on the RESULT and not an option in Settings, and not a second Run button either. The
+     * decision belongs to the moment you have an answer in front of you: running as one caller and then
+     * realising it is worth comparing is the ordinary way this goes, and a preference set weeks earlier
+     * or a button pressed before the first result both ask for foresight nobody has. It is also the one
+     * shape that leaves the tool exactly as it was when nobody touches it — one tab, no clutter.
+     *
+     * <p><b>"Pin" and not "Keep"</b>, which is what it said first. It is the word this audience already
+     * owns — DBeaver pins result tabs, IntelliJ pins editor tabs — and this tool exists to replace the
+     * first of those. The state is called {@code pinned} everywhere in the code, so only the label was
+     * out of step. And once the glyph beside it is a pin, a label reading "Keep" is two metaphors on one
+     * control: the reader has to learn that the word and the picture mean the same thing.
+     */
+    private final ToggleButton pin = new ToggleButton("Pin");
     private final Button analyze = new Button("Analyze");
 
     /**
-     * Where a captured plan is shown, in place of the rows.
+     * The answers on screen, one per tab.
      *
-     * <p>Read-only and monospaced, because a plan's indentation is its structure. It takes the table's
-     * place rather than sitting beside it: the answer to "what does this become" is not a second opinion
-     * about the rows, it is a different question, and the next Run puts the rows back.
+     * <p>There is always at least one, and a run lands in the current one unless it is {@link
+     * ResultView#pinned pinned} — see {@link #targetView}. Closing the last tab leaves an empty one
+     * rather than an empty pane, so the window never has nowhere to put the next answer.
      */
-    private final javafx.scene.control.TextArea planView = new javafx.scene.control.TextArea();
+    private final javafx.scene.control.TabPane results = new javafx.scene.control.TabPane();
 
     /**
-     * The SQL, in an area of its own — <b>wrapped</b>, unlike the plan below it.
+     * One answer: its own grid, its own captured plan, and what produced it.
      *
-     * <p>They are different kinds of text and want opposite treatment. A plan's indentation IS its tree:
-     * {@code -> Nested Loop}, {@code -> Seq Scan}, {@code SubPlan 1} nest by column, so wrapping re-flows
-     * the structure into nonsense. The SQL is one long line and is the headline of the whole feature —
-     * "what does this statement become" — so leaving it behind a horizontal scrollbar hides the answer.
-     * One area could serve either, not both.
+     * <h3>Why every one of these fields had to leave the window</h3>
+     *
+     * <p>All of it used to be one set of fields — one table, one plan, one {@code shown}, one
+     * {@code capturedText} — which is exactly right while the window holds one answer. The moment it
+     * holds several, a field shared between them is a field describing the wrong tab: Copy would send
+     * the rows of whichever result ran last rather than the one being looked at, which is this tool's
+     * one unforgivable bug in a different costume.
+     *
+     * <p>{@code message} is here for the same reason. The status bar says "20 rows · as super", and a bar
+     * saying that under a grid fetched as somebody else is the plausible-number-from-the-wrong-caller
+     * failure the whole window is arranged against. So the bar follows the tab rather than the clock.
      */
-    private final javafx.scene.control.TextArea sqlView = new javafx.scene.control.TextArea();
+    private static final class ResultView {
 
-    /** Who the capture was for, above both: the first thing to read, and never scrolled away. */
-    private final Label captureHeader = new Label();
+        final javafx.scene.control.Tab tab = new javafx.scene.control.Tab();
+        final TableView<String[]> table = new TableView<>();
 
-    /** The whole capture as one block, for Copy — the split is how it is shown, not how it is kept. */
-    private String capturedText = "";
+        /**
+         * Where a captured plan is shown, in place of the rows.
+         *
+         * <p>Read-only and monospaced, because a plan's indentation is its structure. It takes the
+         * table's place within this tab rather than sitting beside it: the answer to "what does this
+         * become" is not a second opinion about the rows, it is a different question.
+         */
+        final javafx.scene.control.TextArea planView = new javafx.scene.control.TextArea();
 
-    /** The result on screen, kept so that Copy sends exactly what is being looked at. */
-    private Result shown;
+        /**
+         * The SQL, in an area of its own — <b>wrapped</b>, unlike the plan below it.
+         *
+         * <p>They are different kinds of text and want opposite treatment. A plan's indentation IS its
+         * tree: {@code -> Nested Loop}, {@code -> Seq Scan}, {@code SubPlan 1} nest by column, so
+         * wrapping re-flows the structure into nonsense. The SQL is one long line and is the headline of
+         * the whole feature — "what does this statement become" — so leaving it behind a horizontal
+         * scrollbar hides the answer. One area could serve either, not both.
+         */
+        final javafx.scene.control.TextArea sqlView = new javafx.scene.control.TextArea();
+
+        /** Who the capture was for, above both: the first thing to read, and never scrolled away. */
+        final Label captureHeader = new Label();
+
+        private final BorderPane planPane;
+        private final BorderPane holder = new BorderPane();
+
+        /** The whole capture as one block, for Copy — the split is how it is shown, not how it is kept. */
+        String capturedText = "";
+
+        /** The rows on screen, kept so that Copy sends exactly what is being looked at. */
+        Result shown;
+
+        /** Whether this tab is showing a plan rather than rows, which decides what Copy means. */
+        boolean planShown;
+
+        /** What the status bar says while this tab is the one in front. */
+        String message = "";
+
+        /** Whether Run must leave this alone and open a new tab instead. */
+        boolean pinned;
+
+        /** What was asked, for the tab's tooltip — a title has room for the caller and little else. */
+        String statement = "";
+
+        /**
+         * Which host these rows came FROM, recorded when the run started.
+         *
+         * <p>On the tab and not read from the picker, and that is a correctness fix rather than tidiness.
+         * Copy asks {@code isRecognisedEnvironment} before it will put rows on a clipboard without a
+         * prompt, and it used to ask that of whichever slot the picker happened to be on. With one result
+         * those were the same thing. With a pinned tab they come apart: run against production, pin,
+         * switch the picker to a staging slot, and Copy would have weighed PRODUCTION rows against
+         * STAGING's reputation — skipping the prompt entirely, or at best naming the wrong host in it.
+         *
+         * <p>Null means "no host this tool recognises", which is what an anonymous read resolves to, and
+         * which makes Copy ask. That is the safe direction and is deliberately left as it was.
+         */
+        String host;
+
+        /** What the tab is called, kept apart so the pin can be re-applied without re-deriving them. */
+        String caller = "", outcome = "Nothing run yet";
+
+        /**
+         * Whether anything has finished landing in this tab — which is what decides if Pin is offered.
+         *
+         * <p>NOT {@link #hasSomethingToCopy()}, though the two controls sit side by side and it would be
+         * tidy if they agreed. Copy asks "is there anything to put on the clipboard", so it is rightly
+         * dark for a read that returned no rows and for one that was refused. Those are exactly the
+         * results most worth pinning here: "0 rows as anonymous" beside "20 rows as super" IS the
+         * finding, and "refused as fo" beside it is the same finding stated louder. A Pin that went dark
+         * on an empty answer would refuse to keep the evidence this tool exists to produce.
+         *
+         * <p>So it is set when a run or an analysis SETTLES, in any of its endings, and not while one is
+         * still in flight.
+         */
+        boolean answered;
+
+        ResultView() {
+            table.setPlaceholder(new Label("Nothing run yet."));
+            // Otherwise the columns keep their own widths and JavaFX fills what is left with a blank
+            // region under a header, which reads as a column the query returned and did not.
+            // ALL_COLUMNS rather than FLEX_LAST_COLUMN: the flex policy gives the slack to ONE column,
+            // and with no preferred widths set that left `name` filling the table and `country.name` at
+            // its 80px default, every value truncated to "Unit...". Here each column asks for what its
+            // content needs and the policy scales them together to fill the width.
+            table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_ALL_COLUMNS);
+            table.getSelectionModel().setSelectionMode(SelectionMode.MULTIPLE);
+            planView.setEditable(false);
+            planView.setStyle("-fx-font-family: monospace");
+            sqlView.setEditable(false);
+            sqlView.setWrapText(true);
+            sqlView.setStyle("-fx-font-family: monospace");
+            captureHeader.setWrapText(true);
+            captureHeader.setPadding(new Insets(6, 8, 0, 8));
+            // A SplitPane rather than fixed heights: how much SQL there is varies by two orders of
+            // magnitude between a one-table read and a scoped one with subselects, and only the reader
+            // knows which half they are studying.
+            javafx.scene.control.SplitPane capturePane =
+                new javafx.scene.control.SplitPane(sqlView, planView);
+            capturePane.setOrientation(javafx.geometry.Orientation.VERTICAL);
+            capturePane.setDividerPositions(0.28);
+            planPane = new BorderPane(capturePane);
+            planPane.setTop(captureHeader);
+            holder.setCenter(table);
+            tab.setContent(holder);
+            tab.setUserData(this);
+        }
+
+        void showRows() {
+            holder.setCenter(table);
+            planShown = false;
+        }
+
+        void showPlan() {
+            holder.setCenter(planPane);
+            planShown = true;
+        }
+
+        /** Empties the grid, for a run that produced nothing to show. */
+        void clearRows() {
+            table.getColumns().clear();
+            table.getItems().clear();
+            shown = null;
+        }
+
+        /** Whether Copy has anything to send from this tab. */
+        boolean hasSomethingToCopy() {
+            return planShown ? !capturedText.isBlank() : shown != null && !shown.rows.isEmpty();
+        }
+    }
 
     @Override
     public void start(Stage stage) {
@@ -342,18 +489,9 @@ public final class KbsCliUiApplication extends Application {
         // the bus is a process-wide singleton and a second host would otherwise be answered by the first.
         ClientRuntime.startReusingConnections();
         statementBox.setPrefHeight(96);   // about four lines of the 13pt monospaced font set in DqlEditor
-        table.setPlaceholder(new Label("Nothing run yet."));
-        // Otherwise the columns keep their own widths and JavaFX fills what is left with a blank region
-        // under a header, which reads as a column the query returned and did not.
-        // ALL_COLUMNS rather than FLEX_LAST_COLUMN: the flex policy gives the slack to ONE column, and
-        // with no preferred widths set that left `name` filling the table and `country.name` at its
-        // 80px default, every value truncated to "Unit...". Here each column asks for what its content
-        // needs and the policy scales them together to fill the width.
-        table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_ALL_COLUMNS);
         run.setOnAction(e -> runStatement());
         copy.setDisable(true);
         copy.setOnAction(e -> copyToClipboard());
-        table.getSelectionModel().setSelectionMode(SelectionMode.MULTIPLE);
         // Ctrl/Cmd+Enter, because a developer tool that makes you reach for the mouse to run a query is a
         // developer tool people stop using.
         statementBox.setOnKeyPressed(event -> {
@@ -488,28 +626,23 @@ public final class KbsCliUiApplication extends Application {
         // Two lines' worth. The bar can be dragged to the top, and an editor shrunk to nothing would have
         // no handle of its own to come back from -- unlike the browser, which has its own button.
         statementBox.setMinHeight(40);
-        planView.setEditable(false);
-        planView.setStyle("-fx-font-family: monospace");
-        sqlView.setEditable(false);
-        sqlView.setWrapText(true);
-        sqlView.setStyle("-fx-font-family: monospace");
-        captureHeader.setWrapText(true);
-        captureHeader.setPadding(new Insets(6, 8, 0, 8));
-        // A SplitPane rather than fixed heights: how much SQL there is varies by two orders of magnitude
-        // between a one-table read and a scoped one with subselects, and only the reader knows which half
-        // they are studying.
-        javafx.scene.control.SplitPane capturePane =
-            new javafx.scene.control.SplitPane(sqlView, planView);
-        capturePane.setOrientation(javafx.geometry.Orientation.VERTICAL);
-        capturePane.setDividerPositions(0.28);
-        BorderPane planPane = new BorderPane(capturePane);
-        planPane.setTop(captureHeader);
         // Copy and the status line, under whatever the answer currently is. They belong to the result,
         // and the status is the window's one line for saying what happened -- a row count, a refusal, a
         // sign-in -- which is what a status bar is and where people look for it.
         copy.setGraphic(Icons.copy(16));
         copy.setGraphicTextGap(6);
-        resultBar = new HBox(8, copy, status);
+        // WORDS, not a pin glyph. Icons here carry lucide's provenance by name and I have no lucide pin
+        // path I can vouch for -- and this window already decided, for the expired-caller row, that the
+        // difference between two states worth acting on is not one to carry in a picture. "Pinned" also
+        // says what it DID, which a pressed icon does not.
+        pin.setGraphic(Icons.pin(14));
+        pin.setGraphicTextGap(6);
+        pin.setOnAction(e -> pinCurrent(pin.isSelected()));
+        pin.setTooltip(new Tooltip("Pin this result: the next Run or Analyze opens a new tab instead of"
+                                   + " overwriting it."));
+        Region resultSlack = new Region();
+        HBox.setHgrow(resultSlack, Priority.ALWAYS);
+        resultBar = new HBox(8, copy, status, resultSlack, pin);
         resultBar.setAlignment(Pos.CENTER_LEFT);
         resultBar.setPadding(new Insets(6, 10, 6, 10));
         // NO Hgrow, which it used to have. A label that grows to fill the bar paints its background
@@ -533,6 +666,12 @@ public final class KbsCliUiApplication extends Application {
                 return;
             }
             styleStatus();
+            // REMEMBERED ON THE TAB, here rather than at the twenty-odd places that write a message, for
+            // the same reason the styling is. Switching tabs then restores what was said about THAT
+            // answer instead of leaving the last thing that happened sitting under somebody else's rows.
+            ResultView describing = currentView();
+            if (describing != null)
+                describing.message = is;
             // The line still ellipsises -- the Analyze refusal runs to two sentences -- so the whole
             // message is a hover away.
             Tooltip full = new Tooltip(is);
@@ -540,9 +679,12 @@ public final class KbsCliUiApplication extends Application {
             full.setMaxWidth(520);          // else a long refusal is one unreadable line across the screen
             status.setTooltip(full);
         });
-        // The bar sits OUTSIDE what gets swapped: the rows and a captured plan take turns in the centre
-        // while the status line stays put, so it keeps saying what happened while you read the plan.
-        BorderPane answerPane = new BorderPane(table);
+        // The bar sits OUTSIDE the tabs: rows and a captured plan take turns inside whichever tab is in
+        // front, while Copy, the status line and the pin stay put and describe the tab you are on.
+        results.setTabClosingPolicy(javafx.scene.control.TabPane.TabClosingPolicy.ALL_TABS);
+        results.getSelectionModel().selectedItemProperty().addListener((o, was, is) -> showCurrentView());
+        addView();
+        BorderPane answerPane = new BorderPane(results);
         answerPane.setBottom(resultBar);
         // A bar rather than a BorderPane's fixed top region: how long the statement is and how many rows
         // came back both vary enormously, and only the reader knows which of the two they are studying.
@@ -560,8 +702,6 @@ public final class KbsCliUiApplication extends Application {
         // window, an incoming pane of minimum height 500 moved it to 0.279 and left it there. Changing
         // what sits INSIDE an item that stays put does not: the same pane, the same bar, still 0.550.
         // That is why there is no divider-restoring dance here any more -- there is nothing to restore.
-        showRows = () -> answerPane.setCenter(table);
-        showPlan = () -> answerPane.setCenter(planPane);
         refreshSlots();
         // Coming back from the terminal is exactly when the answer on screen has gone stale.
         stage.focusedProperty().addListener((o, was, focused) -> {
@@ -1603,11 +1743,145 @@ public final class KbsCliUiApplication extends Application {
      */
     private final java.util.Map<String, String[]> lastParameters = new java.util.HashMap<>();
 
-    /** Swaps the result pane between rows and a captured plan. Set when the pane is built. */
-    private Runnable showRows = () -> {}, showPlan = () -> {};
 
-    /** Whether the result pane is holding a plan rather than rows — which decides what Copy means. */
-    private boolean planShown;
+    /**
+     * The tab a run should land in: the one in front, unless it has been kept.
+     *
+     * <p>Called on the FX thread BEFORE the query starts, never when it comes back. A run that chose its
+     * tab on arrival would be choosing after the operator had had time to switch tabs, pin one, or start
+     * another run — and would then write an answer into whatever happened to be in front. Choosing first
+     * also means "Running…" appears on the tab that will hold the answer.
+     */
+    private ResultView targetView() {
+        ResultView current = currentView();
+        return current == null || current.pinned ? addView() : current;
+    }
+
+    /** The tab in front, or null before the first one exists. */
+    private ResultView currentView() {
+        javafx.scene.control.Tab tab = results.getSelectionModel().getSelectedItem();
+        return tab == null ? null : (ResultView) tab.getUserData();
+    }
+
+    /**
+     * Opens a tab and puts it in front.
+     *
+     * <p>Closing is allowed on every tab, including the last — and closing the last opens a fresh one, so
+     * the window always has somewhere to put the next answer. A policy that protected the last tab would
+     * be a rule to explain; an empty tab explains itself.
+     */
+    private ResultView addView() {
+        ResultView view = new ResultView();
+        retitle(view);
+        // Dark until something lands, as Copy is. Set here as well as in showCurrentView, because the
+        // select() below fires that listener before this method returns and a later caller could
+        // reasonably expect the tab to be fully dressed on the way out.
+        pin.setDisable(true);
+        view.tab.setOnClosed(e -> {
+            if (results.getTabs().isEmpty())
+                addView();
+        });
+        results.getTabs().add(view.tab);
+        results.getSelectionModel().select(view.tab);
+        return view;
+    }
+
+    /**
+     * Points Copy, the status line and the pin at whichever tab is now in front.
+     *
+     * <p>The status bar is the part that matters. It says things like "20 rows · as super", and leaving
+     * that under a grid fetched as somebody else is the plausible-number-from-the-wrong-caller failure
+     * this whole window is arranged against — so the bar follows the tab rather than the clock.
+     */
+    private void showCurrentView() {
+        ResultView view = currentView();
+        if (view == null)
+            return;
+        syncPin(view);   // which disables it too, so there is one place that decides that
+        copy.setDisable(!view.hasSomethingToCopy());
+        status.setText(view.message);
+    }
+
+    /** Keeps or releases the tab in front, and says so on the tab itself. */
+    private void pinCurrent(boolean pinned) {
+        ResultView view = currentView();
+        if (view == null)
+            return;
+        view.pinned = pinned;
+        pin.setText(pinned ? "Pinned" : "Pin");
+        retitle(view);
+    }
+
+    /**
+     * Why the toggle changes its WORD rather than only its shade.
+     *
+     * <p>Modena derives a pressed ToggleButton from {@code -fx-base}, which in the dark theme lands
+     * within a few percent of the bar behind it — this window has already been caught by that once, on
+     * the tool bar, where a chosen tool looked exactly like an unchosen one. Overriding the background
+     * here would work and would cost the focus ring, which is the trade that had to be unpicked there.
+     * A word costs nothing and cannot be themed away.
+     */
+    private void syncPin(ResultView view) {
+        pin.setSelected(view.pinned);
+        pin.setText(view.pinned ? "Pinned" : "Pin");
+        pin.setDisable(!view.answered);
+    }
+
+    /**
+     * Names a tab after what is in it: who asked, and what came back.
+     *
+     * <p>The caller is not decoration. Two grids side by side with nothing to tell them apart is worse
+     * than one grid, because the comparison this feature exists for is between CALLERS — and a tab
+     * reading "Result 2" invites exactly the reading error the tool is built to prevent.
+     */
+    private void retitle(ResultView view, String caller, String what) {
+        view.caller = caller;
+        view.outcome = what;
+        retitle(view);
+    }
+
+    /**
+     * Names a tab that has finished, and lets it be pinned.
+     *
+     * <p>Every ending comes through here — rows, no rows, a refusal, a plan, a capture that never
+     * arrived, rows withheld from an anonymous read — so none of them can leave Pin disabled over an
+     * answer. The two IN-PROGRESS titles ("running…", "analyzing…") deliberately do not: there is
+     * nothing to keep yet.
+     */
+    private void settled(ResultView view, String caller, String what) {
+        view.answered = true;
+        retitle(view, caller, what);
+        if (view == currentView())
+            pin.setDisable(false);
+    }
+
+    /**
+     * Draws the tab: its name, the pin when it is kept, and a tooltip carrying what a title has no room
+     * for.
+     *
+     * <p>A PIN rather than the word it replaced. The stakes here are small — a pinned tab only
+     * means the next Run opens beside it — so the compact, conventional signal wins, which is the
+     * opposite call from the expired-caller row, where the difference decides whether clicking answers a
+     * query or asks for a password. The word has not gone: the toggle below still reads "Pinned", and
+     * so does the tooltip, so nothing rests on seeing a twelve-pixel picture.
+     *
+     * <p>A NEW icon node each time, never one kept and re-used. A JavaFX node has a single parent, so
+     * handing the same graphic to two tabs silently moves it from the first to the second.
+     */
+    private void retitle(ResultView view) {
+        view.tab.setText(view.caller.isBlank() ? view.outcome : view.caller + " · " + view.outcome);
+        view.tab.setGraphic(view.pinned ? Icons.pin(12) : null);
+        Tooltip full = new Tooltip(view.tab.getText() + (view.pinned ? "  (pinned)" : "")
+                                   + (view.statement.isBlank() ? "" : "\n\n" + view.statement));
+        full.setWrapText(true);
+        full.setMaxWidth(520);
+        view.tab.setTooltip(full);
+    }
+
+    /** What a tab calls the caller it ran as. */
+    private String callerLabel() {
+        return anonymousCaller ? "anonymous" : selectedSlot == null ? "?" : selectedSlot;
+    }
 
     /** How long to wait for a capture after the caller under test has run. */
     private static final long ANALYZE_WAIT_MILLIS = 25_000;
@@ -1691,10 +1965,21 @@ public final class KbsCliUiApplication extends Application {
 
         String callerName = anonymous ? "anonymous" : under.username();
         setBusy(true);
+        // THE TAB IS CHOSEN BEFORE ANYTHING IS WRITTEN, so "Analyzing as…" and the plan that replaces it
+        // land in the same place, and a kept tab is not quietly overwritten by an analysis -- Analyze
+        // obeys the pin exactly as Run does, or keeping a comparison would last only until you asked
+        // what one half of it costs.
+        ResultView view = targetView();
+        view.statement = statement;
+        // The capture comes off the administrator's connection, and the check above has already refused
+        // the case where the two identities are on different servers -- so this IS the host the plan was
+        // taken from, named rather than inferred from the picker later.
+        view.host = endpoint.describe();
+        retitle(view, callerLabel(), "analyzing…");
         status.setText("Analyzing as " + callerName + "…");
         // CLEAR THE PREVIOUS ANSWER FIRST. An analysis takes seconds, and for those seconds the pane would
         // otherwise show the plan of whoever was analysed last — under a status line naming somebody else.
-        showInPlanPane("Analyzing as " + callerName + "…",
+        showInPlanPane(view, "Analyzing as " + callerName + "…",
                        "Arming as '" + SlotNames.SUPER + "', running as " + callerName
                        + ", then collecting the plan.", null);
         copy.setDisable(true);
@@ -1732,7 +2017,7 @@ public final class KbsCliUiApplication extends Application {
                 String note = ran;
                 boolean wasRefused = refused;
                 Platform.runLater(() -> {
-                    showCapture(captured, note, callerName, wasRefused);
+                    showCapture(view, captured, note, callerName, wasRefused);
                     setBusy(false);
                 });
             } catch (Exception e) {
@@ -1771,22 +2056,29 @@ public final class KbsCliUiApplication extends Application {
      * line below a message about a different one. That is the exact confusion this whole design exists to
      * prevent, arriving through the window rather than through the arm.
      */
-    private void showCapture(DqlAnalyze.Capture captured, String ran, String callerName, boolean refused) {
+    private void showCapture(ResultView view, DqlAnalyze.Capture captured, String ran, String callerName,
+                             boolean refused) {
+        // The answer is brought to the front before anything is said about it. The operator may have
+        // switched tabs while the analysis ran, and writing the plan into one tab while the status line
+        // describes another is the same mismatch in miniature.
+        results.getSelectionModel().select(view.tab);
         if (refused) {
-            showInPlanPane("Refused as " + callerName, ran,
+            showInPlanPane(view, "Refused as " + callerName, ran,
                 "The statement never became SQL, so there is no plan to show. For a scoped read that is an"
                 + " answer in itself: this caller is turned away before the question reaches the database.");
             copy.setDisable(false);
+            settled(view, callerLabel(), "refused");
             status.setText("✖ refused as " + callerName);
             return;
         }
         if (captured == null || !captured.ready()) {
             String why = captured == null ? "nothing came back" : captured.status();
-            showInPlanPane("No plan was captured for " + callerName + " (" + why + ")", ran,
+            showInPlanPane(view, "No plan was captured for " + callerName + " (" + why + ")", ran,
                 "The read happened, so the server produced SQL for it — but the capture did not arrive. An"
                 + " arm is claimed by one occurrence on this connection and expires after a minute; running"
                 + " the statement again is the way to ask for another.");
             copy.setDisable(false);
+            settled(view, callerLabel(), "no plan");
             status.setText("✖ " + ran + " — no plan captured (" + why + ")");
             return;
         }
@@ -1796,10 +2088,11 @@ public final class KbsCliUiApplication extends Application {
         String header = "Captured for: "
             + (captured.caller() == null ? callerName : captured.caller())
             + (captured.parameters() == null ? "" : "   ·   Parameters: " + captured.parameters());
-        showInPlanPane(header,
+        showInPlanPane(view, header,
             "-- SQL the server produced, read scope included\n" + captured.sql(),
             "-- EXPLAIN (ANALYZE, BUFFERS)\n" + captured.plan());
         copy.setDisable(false);
+        settled(view, callerLabel(), "plan");
         status.setText(ran + " · plan captured");
     }
 
@@ -1809,13 +2102,13 @@ public final class KbsCliUiApplication extends Application {
      * <p>Every path through an analysis comes here — a plan, a refusal, a capture that never arrived — so
      * none of them can leave the previous caller's answer behind.
      */
-    private void showInPlanPane(String header, String sql, String plan) {
-        captureHeader.setText(header);
-        sqlView.setText(sql == null ? "" : sql);
-        planView.setText(plan == null ? "" : plan);
-        capturedText = header + (sql == null ? "" : "\n\n" + sql) + (plan == null ? "" : "\n\n" + plan);
-        showPlan.run();
-        planShown = true;
+    private void showInPlanPane(ResultView view, String header, String sql, String plan) {
+        view.captureHeader.setText(header);
+        view.sqlView.setText(sql == null ? "" : sql);
+        view.planView.setText(plan == null ? "" : plan);
+        view.capturedText =
+            header + (sql == null ? "" : "\n\n" + sql) + (plan == null ? "" : "\n\n" + plan);
+        view.showPlan();
     }
 
     /** Both buttons, so an analysis and a run cannot interleave on one connection. */
@@ -1858,24 +2151,39 @@ public final class KbsCliUiApplication extends Application {
         String boundNote = bound;
         String[] boundNames = names;
         run.setDisable(true);
+        // Chosen before the query starts, so "Running…" and the answer land in the same tab -- and so a
+        // kept tab is never the one that gets overwritten, however long the read takes.
+        ResultView view = targetView();
+        view.statement = statement;
+        // NOW, not when Copy is pressed: this is the one moment the picker is guaranteed to name the
+        // caller this result comes from.
+        view.host = hostOfChosenSlot();
+        String ranAs = callerLabel();
+        retitle(view, ranAs, "running…");
         status.setText("Running…");
         new Thread(() -> {
             try {
                 Result result = execute(statement, parameters, boundNames);
                 boolean anonymous = anonymousCaller;
                 Platform.runLater(() -> {
+                    // Front first: the operator may have switched tabs while this ran, and an answer
+                    // written into one tab under a status line describing another is this window's one
+                    // unforgivable bug wearing a different hat.
+                    results.getSelectionModel().select(view.tab);
                     if (anonymous && !result.rows.isEmpty() && !allowAnonymousRows(result.rows.size())) {
-                        table.getColumns().clear();
-                        table.getItems().clear();
+                        view.clearRows();
+                        view.showRows();
                         copy.setDisable(true);
+                        settled(view, ranAs, "not shown");
                         status.setText(result.rows.size() + " rows were readable with NO session"
                                        + " — which is the finding. Run it again to see them.");
                         run.setDisable(false);
                         return;
                     }
-                    showRows.run();
-                    planShown = false;
-                    show(result);
+                    view.showRows();
+                    show(view, result);
+                    settled(view, ranAs,
+                            result.rows.size() + (result.rows.size() == 1 ? " row" : " rows"));
                     // The values are echoed because the whole point of this window is that what is on
                     // screen says what produced it: a plausible number from $1=1963 looks exactly like a
                     // plausible number from $1=1964. Clipped, so one pasted paragraph cannot take the bar.
@@ -1884,8 +2192,11 @@ public final class KbsCliUiApplication extends Application {
                 });
             } catch (Exception e) {
                 Platform.runLater(() -> {
-                    table.getColumns().clear();
-                    table.getItems().clear();
+                    results.getSelectionModel().select(view.tab);
+                    view.clearRows();
+                    view.showRows();
+                    copy.setDisable(true);
+                    settled(view, ranAs, "refused");
                     status.setText("✖ " + e.getMessage());
                     run.setDisable(false);
                 });
@@ -1974,13 +2285,21 @@ public final class KbsCliUiApplication extends Application {
      * a prompt there would land in the file somebody redirected into.
      */
     private void copyToClipboard() {
+        // THE TAB IN FRONT, not the last thing that ran. Copy sends what is being looked at or it is
+        // worse than useless: handing over another caller's rows under the heading of these ones would
+        // also run the personal-data question about the wrong result.
+        ResultView view = currentView();
+        if (view == null)
+            return;
+        boolean planShown = view.planShown;
+        String capturedText = view.capturedText;
         // A PLAN IS WHAT IS ON SCREEN, so a plan is what Copy means. Copying the previous rows here would
         // hand the operator a stale answer under the heading of the one they are looking at — and would
         // run the personal-data question about the wrong thing.
         if (planShown) {
             // A plan carries bound VALUES in clear — Index Cond: (lower(email) = '...') — so it is personal
             // data leaving the database by the same door the rows use, and it asks the same question.
-            String host = hostOfChosenSlot();
+            String host = view.host;
             if (!ServerEndpoint.isRecognisedEnvironment(host) && !confirmCopyPlan(host))
                 return;
             javafx.scene.input.ClipboardContent content = new javafx.scene.input.ClipboardContent();
@@ -1989,12 +2308,13 @@ public final class KbsCliUiApplication extends Application {
             status.setText("Plan copied.");
             return;
         }
-        Result result = shown;
+        Result result = view.shown;
         if (result == null || result.rows.isEmpty())
             return;
-        List<String[]> selected = new java.util.ArrayList<>(table.getSelectionModel().getSelectedItems());
+        List<String[]> selected =
+            new java.util.ArrayList<>(view.table.getSelectionModel().getSelectedItems());
         List<String[]> rows = selected.isEmpty() ? result.rows : selected;
-        String host = hostOfChosenSlot();
+        String host = view.host;
         if (!ServerEndpoint.isRecognisedEnvironment(host) && !confirmCopy(rows.size(), host))
             return;
         ClipboardContent content = new ClipboardContent();
@@ -2027,7 +2347,14 @@ public final class KbsCliUiApplication extends Application {
         return alert.showAndWait().filter(ButtonType.OK::equals).isPresent();
     }
 
-    /** The server of the slot the picker holds, or null when there is none. */
+    /**
+     * The server of the slot the picker holds right now, or null when there is none.
+     *
+     * <p><b>Read when a run STARTS and recorded on the tab</b> — see {@link ResultView#host}. Asking it
+     * later, at the moment Copy is pressed, is what it used to do and is wrong once results can be
+     * pinned: the picker has moved on by then, and the answer describes a caller the rows did not come
+     * from.
+     */
     private String hostOfChosenSlot() {
         try {
             SessionCache cache = new SessionCache(Path.of("conf"));
@@ -2087,7 +2414,8 @@ public final class KbsCliUiApplication extends Application {
         }
     }
 
-    private void show(Result result) {
+    private void show(ResultView view, Result result) {
+        TableView<String[]> table = view.table;
         table.getColumns().clear();
         table.getItems().clear();
         List<TableColumn<String[], String>> columns = new java.util.ArrayList<>();
@@ -2106,8 +2434,8 @@ public final class KbsCliUiApplication extends Application {
         // the width in the ratio the columns asked for — 614 and 220. Measured both ways.
         table.getColumns().addAll(columns);
         table.getItems().addAll(result.rows);
-        shown = result;
-        copy.setDisable(result.rows.isEmpty());
+        view.shown = result;
+        copy.setDisable(!view.hasSomethingToCopy());
     }
 
     /**

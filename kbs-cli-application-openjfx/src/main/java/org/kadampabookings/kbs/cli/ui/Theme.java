@@ -191,6 +191,22 @@ final class Theme {
         // makes the selection itself vanish -- the two pull against each other and this is the balance.
         "  -fx-fill: #264F78;",
         "}",
+        // THE SELECTED TAB, which this theme had made invisible. Modena tells a selected tab from an
+        // unselected one by ONE substitution: the unselected gets -fx-body-color (derived from -fx-base)
+        // and the selected gets -fx-background. Stock Modena has those two a shade apart -- #ececec and
+        // #f4f4f4 -- so the swap reads. Setting both to #3c3f41 above, which is what makes the rest of
+        // the window dark, collapsed the difference to nothing and left the tab strip a flat row.
+        //
+        // Stated as the CONTENT's colour rather than as some third grey: a selected tab opening into the
+        // pane below it is exactly the metaphor Modena is drawing in light mode, and it comes out darker
+        // than its neighbours here rather than lighter, which is what every dark IDE does.
+        ".tab-pane > .tab-header-area > .headers-region > .tab:selected {",
+        "  -fx-background-color: -fx-outer-border, -fx-inner-border, #2b2b2b;",
+        "}",
+        // And the label brightened, because the fill alone is a subtle cue on a strip of small text.
+        ".tab-pane > .tab-header-area > .headers-region > .tab:selected > .tab-container > .tab-label {",
+        "  -fx-text-fill: #FFFFFF;",
+        "}",
         ".code-area .caret-line {",
         // Not switched on today (highlightCurrentParagraph is left at its default), but the Path exists
         // and is painted #e7f6fb -- so without this, turning it on would lay a near-white band across
