@@ -45,6 +45,23 @@ final class Theme {
      */
     static final ObjectProperty<Color> INK = new SimpleObjectProperty<>(Color.web("#333333"));
 
+    /**
+     * The caller picker's two session colours: a slot holding a live session, and one only remembered.
+     *
+     * <p>Properties for the same reason {@link #INK} is one — an icon is built once and has to follow the
+     * theme — and a pair rather than one plus {@link #INK}, because the question they answer is "is there
+     * a session here", and an answer where one state is "the ordinary colour" reads as no answer at all.
+     *
+     * <p><b>The colour is not the only signal.</b> Green and grey are a reminder for somebody who already
+     * knows the convention; the row also says "(expired)" in words, because a picker that distinguishes a
+     * usable identity from an unusable one by hue alone is one that excludes the people most likely to
+     * pick the wrong row. Both greens clear 5:1 on their own background and both greys clear 4.5:1, so
+     * neither is merely a tint of the other.
+     */
+    static final ObjectProperty<Color> LIVE = new SimpleObjectProperty<>(Color.web("#15803D"));
+
+    static final ObjectProperty<Color> EXPIRED = new SimpleObjectProperty<>(Color.web("#767676"));
+
     /** The four syntax colours, as a set, so a palette cannot be half-changed. */
     record Syntax(Color keyword, Color entity, Color field, Color parameter) {
     }
@@ -195,6 +212,10 @@ final class Theme {
     private static void dress(Scene scene, boolean dark) {
         stylesheet(scene, dark);
         INK.set(Color.web(dark ? "#C8C8C8" : "#333333"));
+        // Re-picked for the dark background rather than lightened, for the reason the syntax palette is:
+        // #15803D on #3c3f41 is 1.9:1, which is a smudge where a green was meant to be.
+        LIVE.set(Color.web(dark ? "#4ADE80" : "#15803D"));
+        EXPIRED.set(Color.web(dark ? "#949494" : "#767676"));
     }
 
     private static void stylesheet(Scene scene, boolean dark) {

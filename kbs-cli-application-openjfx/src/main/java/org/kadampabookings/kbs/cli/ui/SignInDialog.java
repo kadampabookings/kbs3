@@ -145,6 +145,26 @@ final class SignInDialog {
      * on both front ends.
      */
     private boolean slotTyped;
+
+    /**
+     * Whether the slot name was PUT there by {@link #resume}, rather than typed.
+     *
+     * <p>{@link #slotTyped} fuses two things that a resumed sign-in has to separate: "stop filling this
+     * field for me", which a resume does want, and "I chose this name, so taking the slot is my business",
+     * which it must not claim. A resumed name came from the cache, so the occupancy check still has to
+     * run — otherwise a slot that went grey here and was signed into from the terminal in the meantime
+     * would be overwritten without a word, which is exactly what that check exists to stop.
+     */
+    private boolean slotRemembered;
+
+    /**
+     * The password tab's username, held here so {@link #resume} can fill it.
+     *
+     * <p>A field rather than a local for one reason, and it is worth stating because the rest of the tab
+     * is built locally: the dialog is constructed before the caller knows whether it is resuming, so the
+     * fill happens afterwards and needs something to reach.
+     */
+    private final TextField username = new TextField();
     private final Label message = new Label();
     private final Consumer<String> onSignedIn;
 
@@ -193,7 +213,12 @@ final class SignInDialog {
 
         // The slot follows the picker — 'super', 'bo', 'fo', 'g' — until somebody types, and then it is
         // theirs. Registered before the first fill so that fill clears the flag its own setText raises.
-        slot.textProperty().addListener((o, was, now) -> slotTyped = true);
+        slot.textProperty().addListener((o, was, now) -> {
+            slotTyped = true;
+            // A keystroke in the field makes the name theirs, whatever put it there first. resume() sets
+            // the mark back AFTER its own setText, so the two cannot fight.
+            slotRemembered = false;
+        });
         Runnable followPicker = () -> {
             fillSlot(SlotNames.suggested(arm(), purpose()));
             methodArea.getChildren().setAll(purpose() == SlotNames.Purpose.GUEST_SESSION ? guest : methods);
@@ -218,6 +243,41 @@ final class SignInDialog {
 
     void show() {
         stage.show();
+    }
+
+    /**
+     * Fills the dialog in from a slot whose token has expired, so signing in again is one secret rather
+     * than a form.
+     *
+     * <p>Three things the cache already knows, and not one of them a credential: the arm, the slot name
+     * and the username. The password, the emailed code and the browser approval are untouched — the whole
+     * value of this is that it removes typing and removes nothing else.
+     *
+     * <p>Called between construction and {@link #show}, because the arm has to be set before the slot
+     * name: changing the picker fills the slot field with its own suggestion, so a name put there first
+     * would be overwritten by the listener a moment later.
+     */
+    void resume(String slotName, SessionCache.Identity identity) {
+        if (identity == null)
+            return;
+        // The arm is stored; the PURPOSE is not, and the slot name is the only trace of it. Matching the
+        // name recovers 'super' as a super-administrator sign-in and 'g' as a guest; a name the operator
+        // invented matches nothing and falls back to the first entry on the right arm, which is the same
+        // default a fresh dialog offers.
+        audience.getItems().stream()
+            .filter(choice -> choice.audience() == identity.audience()
+                              && SlotNames.suggested(choice.audience(), choice.purpose()).equals(slotName))
+            .findFirst()
+            .or(() -> audience.getItems().stream()
+                .filter(choice -> choice.audience() == identity.audience()).findFirst())
+            .ifPresent(audience::setValue);
+        slot.setText(slotName);
+        slotTyped = true;        // so switching the arm does not rename the slot being resumed
+        slotRemembered = true;   // but the occupancy check still runs -- see the field
+        if (identity.username() != null)
+            username.setText(identity.username());
+        message.setText("Signing back in as " + identity.username() + " in '" + slotName
+                        + "'. Its session expired; nothing but the name was kept.");
     }
 
     // ------------------------------------------------------------------ the three ways in
@@ -321,7 +381,6 @@ final class SignInDialog {
     }
 
     private Tab passwordTab() {
-        TextField username = new TextField();
         PasswordField secret = new PasswordField();
         Button sendCode = new Button("Email a code instead");
         Button signIn = new Button("Sign in");
@@ -480,6 +539,7 @@ final class SignInDialog {
             return;
         slot.setText(suggestion);
         slotTyped = false;   // the text listener fired on that setText; this undoes it
+        slotRemembered = false;
     }
 
     /**
@@ -495,7 +555,7 @@ final class SignInDialog {
         String problem = SessionCache.slotNameProblem(slotName);
         if (problem != null)
             return problem;
-        if (slotTyped)
+        if (slotTyped && !slotRemembered)
             return null;
         try {
             SessionCache.Entry held =
@@ -522,7 +582,7 @@ final class SignInDialog {
      * beside it already says, and the picker would read {@code bo · bo}.
      */
     private String deviceLabel(String slotName) {
-        return slotTyped ? slotName : "(approved in a browser)";
+        return slotTyped && !slotRemembered ? slotName : "(approved in a browser)";
     }
 
     // ------------------------------------------------------------------ the shared ending

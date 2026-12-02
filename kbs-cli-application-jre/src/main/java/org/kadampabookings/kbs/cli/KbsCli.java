@@ -530,9 +530,22 @@ public final class KbsCli {
             slots = slots.stream().filter(slot -> slot.name().equals(only)).toList();
         if (slots.isEmpty()) {
             if (only != null) {
-                System.out.println("No cached session in slot '" + only + "'.");
+                // A named slot with no session may still be REMEMBERED -- the token expired, and the name,
+                // username, arm and server were kept so a window could offer signing in again. Asking to
+                // sign that slot out is asking for it to be forgotten, so it is, and the line says which
+                // of the two happened rather than reporting "no session" over data that is still there.
+                boolean remembered = cache.allSlots(System.currentTimeMillis()).stream()
+                    .anyMatch(slot -> slot.name().equals(only));
+                if (remembered) {
+                    cache.clear(only);
+                    System.out.println("'" + only + "' had no session left; its remembered sign-in is"
+                                       + " forgotten.");
+                } else {
+                    System.out.println("No cached session in slot '" + only + "'.");
+                }
                 return EXIT_OK;
             }
+            // Everything, which includes any remembered sign-in left in the file: signout means all of it.
             cache.clear();
             System.out.println("No cached session.");
             return EXIT_OK;

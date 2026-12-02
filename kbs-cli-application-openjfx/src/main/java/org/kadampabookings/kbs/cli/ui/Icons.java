@@ -176,9 +176,14 @@ final class Icons {
         return icon(size, false, LOG_OUT);
     }
 
-    /** A slot holding a live session. */
-    static Node user(double size) {
-        return icon(size, false, USER);
+    /** A slot holding a live session, in the colour that says so. */
+    static Node userLive(double size) {
+        return icon(size, false, Theme.LIVE, USER);
+    }
+
+    /** A slot that is only remembered: the same figure, quietened, with no session behind it. */
+    static Node userExpired(double size) {
+        return icon(size, false, Theme.EXPIRED, USER);
     }
 
     /** The visitor with no session at all. */
@@ -214,11 +219,19 @@ final class Icons {
      * label pushed away from a picture that no longer reaches it. The holder is pinned to the drawn size
      * and centres the group inside it.
      *
-     * <p>No colour parameter. A disabled JavaFX control fades its whole graphic with it, so one ink that
-     * matches the button text is right in both states, and a second colour would only be a second thing
-     * to keep in step with the theme — which is now a real theme, in {@link Theme}.
+     * <p>Ink defaults to {@link Theme#INK}, and almost everything takes the default. A disabled JavaFX
+     * control fades its whole graphic with it, so one ink matching the button text is right in both
+     * states, and a colour chosen per icon is one more thing to keep in step with the theme. The
+     * exception is an icon whose COLOUR IS THE INFORMATION — the picker's live and expired callers —
+     * where the ink is the point and is passed in; it is still a {@link Theme} property, so it follows a
+     * flip like every other colour here.
      */
     private static Node icon(double size, boolean filled, String... paths) {
+        return icon(size, filled, Theme.INK, paths);
+    }
+
+    private static Node icon(double size, boolean filled,
+                             javafx.beans.value.ObservableValue<Color> ink, String... paths) {
         Group group = new Group();
         for (String data : paths) {
             SVGPath path = new SVGPath();
@@ -228,10 +241,10 @@ final class Icons {
             // thinner icons hid. Dark mode hid it too, a black fill on #3c3f41 reading as an outline,
             // so this was visible in exactly one of the two themes.
             if (filled)
-                path.fillProperty().bind(Theme.INK);
+                path.fillProperty().bind(ink);
             else
                 path.setFill(null);
-            path.strokeProperty().bind(Theme.INK);
+            path.strokeProperty().bind(ink);
             path.setStrokeWidth(2);
             path.setStrokeLineCap(StrokeLineCap.ROUND);     // lucide's own round caps and joins; without
             path.setStrokeLineJoin(StrokeLineJoin.ROUND);   // them the flask's neck ends in hard corners

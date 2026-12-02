@@ -137,11 +137,26 @@ public final class KbsCliUiApplication extends Application {
      * <p>Signing in is an ENTRY here rather than a button beside it. The picker already answers "who is
      * asking"; adding a caller is the same question, and the row had run out of width for a third control.
      *
-     * @param entry null for anything that is not a cached slot
+     * <p>A slot caller may be LIVE or only REMEMBERED. The cached slot is carried whole rather than its
+     * entry, because a remembered slot has no entry and still has to be drawn, named and have its server
+     * read: {@code slot.identity()} answers all three whichever it is, while {@code slot.entry()} is the
+     * one thing that is null when there is no session left to present.
+     *
+     * @param slot null for anything that is not a cached slot
      */
-    private record Caller(String name, SessionCache.Entry entry, boolean current, Kind kind) {
+    private record Caller(String name, SessionCache.Slot slot, boolean current, Kind kind) {
         boolean anonymous() {
             return kind == Kind.ANONYMOUS;
+        }
+
+        /** Whether picking this would ask as somebody, as against offering to sign in as them. */
+        boolean live() {
+            return slot != null && slot.live();
+        }
+
+        /** Who the slot is, live or not. Null for anonymous and for the sign-in row. */
+        SessionCache.Identity identity() {
+            return slot == null ? null : slot.identity();
         }
     }
 
@@ -193,7 +208,7 @@ public final class KbsCliUiApplication extends Application {
 
     /** The chrome whose colours are decided in Java and so must be re-applied when the theme flips. */
     private HBox resultBar, toolBar;
-    private Label caveat, settingsNote, anonymousRowsState;
+    private Label caveat, settingsNote, anonymousRowsState, rememberedState;
 
     /** Where the divider was when the browser was last folded away, so it comes back the same width. */
     private double browserWidth = WindowLayout.DEFAULT_WIDTH;
@@ -336,10 +351,12 @@ public final class KbsCliUiApplication extends Application {
                     return "Sign in…";
                 if (caller.anonymous())
                     return "anonymous (no session)";
-                // The terminal's slot is marked rather than hidden: this window does not change it, and an
-                // operator who has both open should be able to see at a glance whether they agree.
-                return caller.name() + " · " + caller.entry().username()
-                       + (caller.current() ? "  (terminal's)" : "");
+                // Built by the SLOT, not here: this module has no test root, so a row's wording spelled
+                // out in a cell factory is wording nothing can check -- and "(expired)" is the word that
+                // decides whether picking the row answers a query or asks for a password. The terminal's
+                // slot is marked rather than hidden, for the same reason it always was: this window does
+                // not change it, and an operator with both open should see at a glance whether they agree.
+                return caller.slot().describe();
             }
             @Override
             public Caller fromString(String string) {
@@ -357,11 +374,30 @@ public final class KbsCliUiApplication extends Application {
         slotPicker.setOnShowing(event -> refreshSlots());
         slotPicker.setOnAction(event -> {
             Caller chosen = slotPicker.getValue();
-            if (chosen != null && chosen.kind() == Kind.SIGN_IN) {
-                // Not a caller: put the previous one back before opening, so the picker never sits on a
-                // row that nobody is asking as.
+            // An expired slot is not a caller -- there is no token behind it -- so it behaves as the
+            // "Sign in…" row does, except that it knows who it is and says so to the dialog. Choosing it
+            // IS the request to be that person again, and making it merely selectable would have left the
+            // operator on a row that disables Run with no indication of what to do next.
+            boolean opensSignIn = chosen != null
+                && (chosen.kind() == Kind.SIGN_IN || (chosen.kind() == Kind.SLOT && !chosen.live()));
+            if (opensSignIn) {
+                Caller resuming = chosen.kind() == Kind.SLOT ? chosen : null;
+                // THE HOST IS DECIDED BEFORE THE PICKER IS PUT BACK, and that order is the whole point.
+                // ComboBox fires its action handler SYNCHRONOUSLY from setValue, so the line below
+                // re-enters this method with the previous caller -- which points the header at ITS slot's
+                // server. Anything this branch writes to the header first is therefore undone before
+                // openSignIn can read it, and the sign-in went to the previous caller's host while
+                // carrying the resumed slot's name: a slot remembered on production would quietly become
+                // a staging slot, which is exactly what reading it off the header was supposed to stop.
+                // Found in review, after the first attempt at this fix did precisely that.
+                ServerEndpoint endpoint = signInEndpoint(resuming);
+                // Not a caller: the previous one goes back, so the picker never sits on a row that
+                // nobody is asking as.
                 slotPicker.setValue(previousCaller);
-                openSignIn(stage);
+                // AFTER the restore, so it survives it -- the header should agree with the dialog's title.
+                if (resuming != null && resuming.identity().server() != null)
+                    serverBox.setValue(resuming.identity().server());
+                openSignIn(stage, resuming, endpoint);
                 return;
             }
             if (chosen != null) {
@@ -371,7 +407,7 @@ public final class KbsCliUiApplication extends Application {
                 // A slot's session belongs to the server it was minted on, so picking one points the
                 // header there. Anonymous has no server of its own and keeps whatever is in the header.
                 if (!chosen.anonymous())
-                    serverBox.setValue(chosen.entry().server());
+                    serverBox.setValue(chosen.identity().server());
             }
             showCaller();
         });
@@ -754,7 +790,7 @@ public final class KbsCliUiApplication extends Application {
                 }
                 setText(slotPicker.getConverter().toString(caller));
                 setGraphic(switch (caller.kind()) {
-                    case SLOT -> Icons.user(14);
+                    case SLOT -> caller.live() ? Icons.userLive(14) : Icons.userExpired(14);
                     case ANONYMOUS -> Icons.anonymous(14);
                     case SIGN_IN -> Icons.signIn(14);
                 });
@@ -882,7 +918,8 @@ public final class KbsCliUiApplication extends Application {
 
         VBox box = new VBox(10, dark, labelled("Editor font size", font),
             labelled("Statement timeout (s)", timeout), settingsNote,
-            new javafx.scene.control.Separator(), buildAnonymousRowsSetting());
+            new javafx.scene.control.Separator(), buildAnonymousRowsSetting(),
+            new javafx.scene.control.Separator(), buildRememberedSetting());
         box.setPadding(new Insets(10));
         box.setMinWidth(0);
         return box;
@@ -934,6 +971,103 @@ public final class KbsCliUiApplication extends Application {
         return box;
     }
 
+    /**
+     * The remembered sign-ins: how many are held, and the one control that deletes them.
+     *
+     * <h3>Why this exists at all</h3>
+     *
+     * <p>A slot whose token expired keeps its name, username, arm and server so the picker can offer it
+     * again. None of that authorises anything — a username opens nothing — but it is <b>personal data at
+     * rest, and it outlives the credential it came with</b>. Data kept on somebody's behalf needs a way to
+     * remove it that does not require knowing which file it is in, and {@code signout} only reaches a slot
+     * you can still name. This is that way, and it is the reason the feature was acceptable rather than
+     * merely convenient.
+     *
+     * <p>Live slots are untouched. Forgetting an identity you are currently asking as would end a session
+     * from a control that says it is only deleting a name, which is the kind of surprise that teaches
+     * people not to press anything in a settings panel.
+     *
+     * <p>No confirmation dialog, deliberately: this deletes in the safe direction — the worst it costs is
+     * typing a username again — and a dialog in front of the one control that removes personal data makes
+     * removing it feel like the risky option, which is backwards.
+     */
+    private javafx.scene.Node buildRememberedSetting() {
+        Label state = new Label();
+        state.setWrapText(true);
+        state.setMinHeight(Region.USE_PREF_SIZE);
+        Button forget = new Button("Forget them");
+        forget.setOnAction(event -> forgetRemembered());
+        rememberedState = state;
+        rememberedForget = forget;
+        showRemembered();
+        VBox box = new VBox(6, new Label("Remembered sign-ins"), state, forget);
+        box.setMinWidth(0);
+        return box;
+    }
+
+    /** Kept so {@link #showRemembered} can disable it when there is nothing left to forget. */
+    private Button rememberedForget;
+
+    /** Re-reads the cache and says what is remembered. Called wherever the slot list is re-read. */
+    private void showRemembered() {
+        if (rememberedState == null)
+            return;
+        int count;
+        try {
+            count = (int) new SessionCache(Path.of("conf")).allSlots(System.currentTimeMillis())
+                .stream().filter(slot -> !slot.live()).count();
+        } catch (Exception e) {
+            rememberedState.setText("The session cache could not be read, so this cannot say what is"
+                                    + " remembered: " + e.getMessage());
+            rememberedForget.setDisable(true);
+            return;
+        }
+        rememberedState.setText(rememberedDescription(count));
+        rememberedForget.setDisable(count == 0);
+    }
+
+    /**
+     * What the Settings view says about remembered sign-ins.
+     *
+     * <p>Static and separate from the control, as {@link #anonymousRowsDescription} is, so the words can
+     * be checked without a toolkit — and these are words about personal data, which makes being wrong
+     * about what is kept worse than being wrong about a colour.
+     */
+    static String rememberedDescription(int count) {
+        if (count == 0)
+            return "Nothing is remembered. When a session expires, this window keeps the slot's name,"
+                   + " username, arm and server — never the token — so you can sign back in with one"
+                   + " click. Forgotten after "
+                   + SessionCache.REMEMBERED_MILLIS / 86400000 + " days, or when you sign the slot out.";
+        return count + " expired sign-in" + (count == 1 ? " is" : "s are") + " remembered: the slot name,"
+               + " username, arm and server, and no token. They are offered in the picker in grey, are"
+               + " forgotten after " + SessionCache.REMEMBERED_MILLIS / 86400000
+               + " days, and can be forgotten now. Live sessions are not touched.";
+    }
+
+    /** Deletes every remembered identity, leaving the live sessions alone. */
+    private void forgetRemembered() {
+        int forgotten = 0;
+        try {
+            SessionCache cache = new SessionCache(Path.of("conf"));
+            for (SessionCache.Slot slot : cache.allSlots(System.currentTimeMillis()))
+                if (!slot.live()) {
+                    cache.clear(slot.name());
+                    forgotten++;
+                }
+        } catch (Exception e) {
+            status.setText("✖ The remembered sign-ins could not be forgotten: " + e.getMessage());
+            showRemembered();
+            return;
+        }
+        status.setText(forgotten == 0 ? "There was nothing remembered to forget."
+                       : "Forgot " + forgotten + " remembered sign-in" + (forgotten == 1 ? "" : "s")
+                         + "; the live sessions are untouched.");
+        // The picker is showing those grey rows, so it has to be re-read rather than left holding names
+        // that are no longer in the file -- and refreshSlots says what is remembered afterwards.
+        refreshSlots();
+    }
+
     /** Re-applies every colour this window decides in Java rather than in CSS. */
     private void restyleChrome() {
         restyleResultBar();
@@ -941,7 +1075,7 @@ public final class KbsCliUiApplication extends Application {
         styleTools();
         if (caveat != null)
             caveat.setStyle("-fx-text-fill: " + Theme.muted() + ";");
-        for (Label quiet : new Label[]{settingsNote, anonymousRowsState})
+        for (Label quiet : new Label[]{settingsNote, anonymousRowsState, rememberedState})
             if (quiet != null)
                 quiet.setStyle("-fx-text-fill: " + Theme.muted() + ";");
         // A refusal already on screen keeps the colour it was written in, so it is re-stated here --
@@ -1055,22 +1189,24 @@ public final class KbsCliUiApplication extends Application {
     }
 
     /**
-     * The live slots, the chosen one kept if it is still among them.
+     * Every slot the cache knows, live or remembered, with the chosen one kept if it is still usable.
      *
-     * <p>Falls back to the terminal's current slot, then to the first live one, then to nothing at all. A
-     * slot that has expired since the last look simply is not offered: {@link SessionCache#slots} returns
-     * only live ones, and prunes the rest on the way past.
+     * <p><b>A remembered slot is offered but never rested on.</b> It is drawn grey and says "(expired)",
+     * and choosing it opens the sign-in dialog rather than becoming the caller — so this method must not
+     * leave the picker sitting on one either, which it would do every time a session timed out while the
+     * window was idle. The selection then falls to the visitor with no session, and the status line says
+     * so: dropping to anonymous in silence is the identity-changing-by-itself failure this window is
+     * arranged to prevent, and the fix for it is to say it out loud, not to hide the row.
      */
     private void refreshSlots() {
         List<SessionCache.Slot> found;
         try {
-            found = new SessionCache(Path.of("conf")).slots(System.currentTimeMillis());
+            found = new SessionCache(Path.of("conf")).allSlots(System.currentTimeMillis());
         } catch (Exception e) {
             found = List.of();
         }
-        List<SessionCache.Slot> live = found;
-        List<Caller> callers = new java.util.ArrayList<>(live.stream()
-            .map(slot -> new Caller(slot.name(), slot.entry(), slot.current(), Kind.SLOT)).toList());
+        List<Caller> callers = new java.util.ArrayList<>(found.stream()
+            .map(slot -> new Caller(slot.name(), slot, slot.current(), Kind.SLOT)).toList());
         // Always offered, even with nothing signed in anywhere: asking what a visitor can read is a
         // question that needs no identity, only a host.
         callers.add(ANONYMOUS);
@@ -1085,16 +1221,27 @@ public final class KbsCliUiApplication extends Application {
         slotPicker.getItems().setAll(callers);
         Caller keep = callers.stream()
             .filter(c -> wantedAnonymous ? c.anonymous()
-                                         : c.kind() == Kind.SLOT && c.name().equals(wanted))
+                                         : c.kind() == Kind.SLOT && c.live() && c.name().equals(wanted))
             .findFirst()
-            .orElseGet(() -> callers.stream().filter(Caller::current).findFirst()
+            .orElseGet(() -> callers.stream().filter(c -> c.current() && c.live()).findFirst()
                 .orElse(ANONYMOUS));
+        // Said only when the slot that WAS chosen is the one that ran out, so an ordinary refresh with
+        // nothing selected stays quiet.
+        if (!wantedAnonymous && wanted != null && keep.anonymous()
+            && callers.stream().anyMatch(c -> c.kind() == Kind.SLOT && !c.live() && c.name().equals(wanted)))
+            status.setText("'" + wanted + "' expired after " + SessionCache.TTL_MILLIS / 60000
+                           + " minutes. This window is a signed-out visitor until you pick it again and"
+                           + " sign in.");
         previousCaller = keep;
         slotPicker.setValue(keep);
         anonymousCaller = keep.anonymous();
         selectedSlot = keep.anonymous() ? null : keep.name();
         if (!keep.anonymous())
-            serverBox.setValue(keep.entry().server());
+            serverBox.setValue(keep.identity().server());
+        // The Settings view counts the same rows this method has just re-read, and it is built once and
+        // left open beside the picker -- so without this it would go on claiming a count from whenever it
+        // was last looked at.
+        showRemembered();
         showCaller();
     }
 
@@ -1141,7 +1288,13 @@ public final class KbsCliUiApplication extends Application {
                 ? cache.load(System.currentTimeMillis())
                 : cache.load(System.currentTimeMillis(), slot);
             if (entry == null) {
-                callerText.set("No session — sign in with: scripts/kbs signin");
+                // Reachable without a refresh: a slot can run out while this window sits on it, and the
+                // picker only re-reads as it drops down. So this names the slot and the way back in THIS
+                // window -- telling somebody to go to a terminal when the answer is one click away in
+                // front of them is the kind of help that reads as a shrug.
+                callerText.set(slot == null
+                    ? "No session — pick a caller above, or sign in with: scripts/kbs signin"
+                    : "'" + slot + "' has no session now — pick it in the picker above to sign back in.");
                 run.setDisable(true);
                 return;
             }
@@ -1256,8 +1409,12 @@ public final class KbsCliUiApplication extends Application {
         java.util.LinkedHashSet<String> servers =
             new java.util.LinkedHashSet<>(new ServerHistory(Path.of("conf")).load());
         try {
-            for (SessionCache.Slot slot : new SessionCache(Path.of("conf")).slots(System.currentTimeMillis()))
-                servers.add(slot.entry().server());
+            // allSlots, not slots: the host a remembered identity was minted on is exactly the host the
+            // operator is about to sign back in to, and dropping it when the token expired meant typing
+            // it again.
+            for (SessionCache.Slot slot : new SessionCache(Path.of("conf")).allSlots(System.currentTimeMillis()))
+                if (slot.identity().server() != null)
+                    servers.add(slot.identity().server());
         } catch (Exception e) {
             // The history alone is enough to offer; an unreadable cache is the caller picker's problem.
         }
@@ -1269,19 +1426,51 @@ public final class KbsCliUiApplication extends Application {
      *
      * <p>Fixed rather than refused afterwards: the bus is one per process, so a sign-in to another host
      * cannot work, and finding that out after typing a password is the wrong moment to learn it.
+     *
+     * <p>{@code remembered} is the expired slot being signed into again, or null for a sign-in that
+     * starts from nothing. It fills the dialog in: the arm, the slot name and the username are all things
+     * the cache already knows, and re-typing them was the whole friction that kept the operator signed in
+     * as one identity rather than comparing two. <b>Nothing secret is prefilled</b> — the password or the
+     * browser approval is still the step that has to happen, which is the point: this saves typing, not
+     * authentication.
      */
-    private void openSignIn(Stage owner) {
-        ServerEndpoint endpoint = windowServer();
+    /**
+     * Which host a sign-in should go to, decided from facts rather than from a control.
+     *
+     * <p>The pinned endpoint first, because the bus is one per process and a sign-in anywhere else cannot
+     * work. Then a resumed slot's OWN server, because that is the host the identity belongs to and the
+     * one the operator means by clicking its row. The header last, for a sign-in that starts from
+     * nothing.
+     *
+     * <p>Read BEFORE the picker is restored. See the handler: restoring it re-enters the handler and
+     * rewrites the header, so a host read afterwards is the previous caller's, not this one's.
+     */
+    private ServerEndpoint signInEndpoint(Caller resuming) {
+        ServerEndpoint pinned = ClientRuntime.pinnedEndpoint();
+        if (pinned != null)
+            return pinned;
+        if (resuming != null && resuming.identity() != null && resuming.identity().server() != null) {
+            ServerEndpoint slotServer = ServerEndpoint.parse(resuming.identity().server());
+            if (slotServer != null)
+                return slotServer;
+        }
+        return windowServer();
+    }
+
+    private void openSignIn(Stage owner, Caller remembered, ServerEndpoint endpoint) {
         if (endpoint == null) {
             status.setText("✖ Name a server in the header first — a sign-in has to happen somewhere.");
             return;
         }
-        new SignInDialog(owner, endpoint, slotName -> {
+        SignInDialog dialog = new SignInDialog(owner, endpoint, slotName -> {
             selectedSlot = slotName;
             anonymousCaller = false;
             refreshSlots();
             status.setText("Signed in; '" + slotName + "' is now this window's caller.");
-        }, this::openInBrowser).show();
+        }, this::openInBrowser);
+        if (remembered != null)
+            dialog.resume(remembered.name(), remembered.identity());
+        dialog.show();
     }
 
     /**
