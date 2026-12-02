@@ -64,6 +64,17 @@ final class Icons {
         "M16 18 L22 12 L16 6",
         "M8 6 L2 12 L8 18"};
 
+    /**
+     * lucide-react v0.474.0 "rotate-cw" — asks a tab's own statement again.
+     *
+     * <p>Path data in the original, so unlike {@link #PLAY} and {@link #CODE} there is nothing to
+     * convert and this will diff against lucide character for character. "rotate-cw" rather than
+     * "refresh-cw": one arrow is a repeat, two circling arrows read as a sync.
+     */
+    private static final String[] ROTATE_CW = {
+        "M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8",
+        "M21 3v5h-5"};
+
     /** lucide-react v0.474.0 "play" — a polygon there ("6 3 20 12 6 21 6 3"), closed into a path here. */
     private static final String[] PLAY = {"M6 3 L20 12 L6 21 Z"};
 
@@ -230,6 +241,11 @@ final class Icons {
     /** The Domain tool, in the vertical bar on the left. */
     static Node domain(double size) {
         return icon(size, false, COMPONENT);
+    }
+
+    /** Ask this tab's own statement again. */
+    static Node rerun(double size) {
+        return icon(size, false, ROTATE_CW);
     }
 
     /** Show or hide the statement that produced the result. */

@@ -283,6 +283,31 @@ public final class KbsCliUiApplication extends Application {
     private final Button copy = new Button("Copy");
 
     /**
+     * Asks this tab's own statement again, rather than whatever the editor now holds.
+     *
+     * <p>Beside Copy and not beside Run, and the existing rule decides it: Run and Analyze act on the
+     * EDITOR's statement, so they live under the editor; Copy and the status line are about what came
+     * back, so they live under the result. This acts on the result's own statement, so here.
+     *
+     * <p>It repeats EXACTLY — statement, bound values and session — which is why it can be refused: a
+     * repeat that quietly substituted today's values or today's caller would be a new question wearing
+     * the old one's label, and telling those apart is the entire job of this window.
+     */
+    private final Button rerun = new Button("Rerun");
+
+    /**
+     * The two things Settings can tell a repeat to do differently, held HERE and not read from
+     * {@link #layout} where they are wanted.
+     *
+     * <p>{@link #syncRerun} consults the second on every call, and it is called from Run's disabled
+     * state — which changes on every keystroke in the server box. Reading the preferences file there
+     * would open it under a cross-process lock per keystroke, which is the same trap
+     * {@link ResultView#originLive} exists to avoid. They change in one place, so they are cached in
+     * one place.
+     */
+    private boolean rerunOpensNewTab, rerunUsesCurrentSession;
+
+    /**
      * Pins the result in front, so the next Run opens a tab beside it instead of overwriting it.
      *
      * <p>A toggle on the RESULT and not an option in Settings, and not a second Run button either. The
@@ -428,6 +453,47 @@ public final class KbsCliUiApplication extends Application {
          */
         String origin = "";
 
+        /**
+         * The same identity again, in parts, because Rerun has to COMPARE it and not only print it.
+         *
+         * <p>{@link #origin} is for reading; these are for deciding. "Repeat exactly" means the session
+         * that produced this result is still the session in that slot — not merely that the slot still
+         * has one. A slot signed out and signed back in as somebody else holds a live session that
+         * would answer a different question, and a Rerun onto it would be the quiet substitution this
+         * window exists to prevent.
+         */
+        String slot;
+        boolean anonymous;
+        String username = "", arm = "";
+
+        /**
+         * Exactly what was bound, so a repeat binds it again without asking.
+         *
+         * <p>Not read back from {@code lastParameters}, which is keyed by statement and holds the MOST
+         * RECENT values for it — run the same statement twice with different values and that map
+         * answers for the second run while this tab holds the first. A tab that cannot say what IT was
+         * asked with cannot repeat itself.
+         *
+         * <p>These are values somebody pasted, and this tool asks about real people, so they live
+         * exactly as long as the tab and are written nowhere — the same rule the scratchpad already
+         * applies by refusing to save them at all.
+         */
+        String[] typedParameters;
+
+        /**
+         * Whether this tab's caller was still available when anybody last looked.
+         *
+         * <p>A remembered answer rather than one computed wherever it is needed, because
+         * {@link #syncRerun} runs off Run's disabled state — which changes on every keystroke in the
+         * server box — and the real check opens the session cache under a cross-process lock. A file
+         * lock per keystroke is not a price a button's shading should cost.
+         *
+         * <p>So it is refreshed where the answer can actually change — a tab switch, a window focus, a
+         * sign-in, a finished run — and the click itself checks again. The button may therefore be a
+         * few seconds optimistic, and never acts on it.
+         */
+        boolean originLive;
+
         /** What the tab is called, kept apart so the pin can be re-applied without re-deriving them. */
         String caller = "", outcome = "Nothing run yet";
 
@@ -524,6 +590,13 @@ public final class KbsCliUiApplication extends Application {
 
     @Override
     public void start(Stage stage) {
+        // FIRST, before any control is built from them. These were read inside buildRerunSetting(),
+        // which runs after the result bar -- so the button's tooltip was dressed from a default while
+        // the file said otherwise, and a window reopened in the other mode described the wrong one.
+        // The same shape as the dark-mode checkbox that came back unticked over a dark window: a view
+        // built before the remembered value was read, and nothing to correct it afterwards.
+        rerunOpensNewTab = layout.rerunOpensNewTab();
+        rerunUsesCurrentSession = layout.rerunUsesCurrentSession();
         this.stage = stage;
         // What was left here last time. The default statement is only for a pad that has never been used.
         String kept = new Scratchpad(Path.of("conf")).load();
@@ -697,6 +770,13 @@ public final class KbsCliUiApplication extends Application {
         // path I can vouch for -- and this window already decided, for the expired-caller row, that the
         // difference between two states worth acting on is not one to carry in a picture. "Pinned" also
         // says what it DID, which a pressed icon does not.
+        rerun.setGraphic(Icons.rerun(15));
+        rerun.setGraphicTextGap(6);
+        rerun.setDisable(true);
+        // Every reason Run goes dark is a reason this does too, so it listens rather than being told.
+        run.disabledProperty().addListener((o, was, disabled) -> syncRerun());
+        rerun.setOnAction(e -> rerunStatement());
+        describeRerun();
         showStatement.setGraphic(Icons.code(14));
         showStatement.setGraphicTextGap(6);
         showStatement.setSelected(layout.showStatement());
@@ -712,7 +792,9 @@ public final class KbsCliUiApplication extends Application {
                                    + " overwriting it."));
         Region resultSlack = new Region();
         HBox.setHgrow(resultSlack, Priority.ALWAYS);
-        resultBar = new HBox(8, copy, status, resultSlack, showStatement, pin);
+        // The two ACTIONS together on the left, the two toggles on the right, with the message between
+        // them: Copy and Rerun do something, Statement and Pin say how things are.
+        resultBar = new HBox(8, copy, rerun, status, resultSlack, showStatement, pin);
         resultBar.setAlignment(Pos.CENTER_LEFT);
         resultBar.setPadding(new Insets(6, 10, 6, 10));
         // NO Hgrow, which it used to have. A label that grows to fill the bar paints its background
@@ -1185,7 +1267,8 @@ public final class KbsCliUiApplication extends Application {
         VBox box = new VBox(10, dark, labelled("Editor font size", font),
             labelled("Statement timeout (s)", timeout), settingsNote,
             new javafx.scene.control.Separator(), buildAnonymousRowsSetting(),
-            new javafx.scene.control.Separator(), buildRememberedSetting());
+            new javafx.scene.control.Separator(), buildRememberedSetting(),
+            new javafx.scene.control.Separator(), buildRerunSetting());
         box.setPadding(new Insets(10));
         box.setMinWidth(0);
         return box;
@@ -1334,6 +1417,88 @@ public final class KbsCliUiApplication extends Application {
         refreshSlots();
     }
 
+    /**
+     * What Rerun does: where the answer lands, and who asks it.
+     *
+     * <h3>Why these two are preferences and Pin is not</h3>
+     *
+     * <p>Pin is a decision about ONE result, taken with it in front of you, which is why it is a toggle
+     * on the bar. These are decisions about how the button behaves every time — the sort you make once,
+     * from how you work. Nothing here depends on what is on screen.
+     *
+     * <p><b>Both default to off, and both defaults are the ones that cannot surprise.</b> A repeat that
+     * lands on the result it repeats is one answer, not two, and anything worth keeping beside its
+     * repeat can be pinned — which says so out loud. A repeat that asks as the caller that produced it
+     * is what the word means; turning it on makes the button do the other useful thing, which is to put
+     * the same question to somebody else, and that is the comparison this window is for. Both are
+     * wanted. Only one can be the default.
+     *
+     * <p>Turning the second ON also stops Rerun ever being refused: nothing is then needed from the
+     * session that produced the tab, so {@link #syncRerun} is told to look again as it flips.
+     */
+    private javafx.scene.Node buildRerunSetting() {
+        // Read from the FIELDS, which start() filled from the file before anything was built -- not
+        // from the file again here, which is what let the two disagree.
+        CheckBox newTab = new CheckBox("Rerun opens a new tab");
+        newTab.setSelected(rerunOpensNewTab);
+        newTab.selectedProperty().addListener((o, was, is) -> {
+            rerunOpensNewTab = is;
+            layout.saveRerunOpensNewTab(is);
+        });
+
+        CheckBox currentSession = new CheckBox("Rerun uses the current session");
+        currentSession.setSelected(rerunUsesCurrentSession);
+        rerunNote = new Label(rerunDescription());
+        rerunNote.setWrapText(true);
+        rerunNote.setMinHeight(Region.USE_PREF_SIZE);
+
+        // ONE listener, not one per thing that has to follow: the field, the file, the button's rule,
+        // its tooltip and this note are five consequences of a single flip, and splitting them is how
+        // a sixth gets added next to four of them.
+        currentSession.selectedProperty().addListener((o, was, is) -> {
+            rerunUsesCurrentSession = is;
+            layout.saveRerunUsesCurrentSession(is);
+            // The button's rule just changed in both directions: a tab whose caller has gone becomes
+            // repeatable, and stops being so again when this goes back off.
+            syncRerun();
+            describeRerun();
+            rerunNote.setText(rerunDescription());
+        });
+
+        VBox box = new VBox(6, new Label("Rerun"), newTab, currentSession, rerunNote);
+        box.setMinWidth(0);
+        return box;
+    }
+
+    /** Kept so the note under the Rerun settings can be re-worded when the mode changes. */
+    private Label rerunNote;
+
+    /**
+     * What the Settings view says Rerun will do — the consequence, not the setting.
+     *
+     * <p>Static and toolkit-free for the reason {@link #anonymousRowsDescription} is: these are words
+     * about whether a result can be trusted to be the same question, and being wrong about that matters
+     * more than being wrong about a colour.
+     */
+    static String rerunDescription(boolean usesCurrentSession) {
+        return usesCurrentSession
+            ? "Rerun asks as the caller selected in the picker, with the statement and the values the"
+              + " result was produced with. The same question put to somebody else — never refused,"
+              + " and the strip above each result says which caller answered it."
+            : "Rerun repeats exactly: the same statement, the same values, and the session that"
+              + " produced the result, with the picker moved to that caller. It is disabled when that"
+              + " session is no longer available, rather than quietly asking as somebody else.";
+    }
+
+    private String rerunDescription() {
+        return rerunDescription(rerunUsesCurrentSession);
+    }
+
+    /** Re-words the Rerun button's tooltip for the mode it is in. */
+    private void describeRerun() {
+        rerun.setTooltip(new Tooltip(rerunDescription()));
+    }
+
     /** Re-applies every colour this window decides in Java rather than in CSS. */
     private void restyleChrome() {
         restyleResultBar();
@@ -1341,7 +1506,8 @@ public final class KbsCliUiApplication extends Application {
         styleTools();
         if (caveat != null)
             caveat.setStyle("-fx-text-fill: " + Theme.muted() + ";");
-        for (Label quiet : new Label[]{settingsNote, anonymousRowsState, rememberedState, caretPosition})
+        for (Label quiet : new Label[]{settingsNote, anonymousRowsState, rememberedState, caretPosition,
+                                       rerunNote})
             if (quiet != null)
                 quiet.setStyle("-fx-text-fill: " + Theme.muted() + ";");
         // A refusal already on screen keeps the colours it was drawn in, so it is re-stated here --
@@ -1503,6 +1669,9 @@ public final class KbsCliUiApplication extends Application {
         selectedSlot = keep.anonymous() ? null : keep.name();
         if (!keep.anonymous())
             serverBox.setValue(keep.identity().server());
+        // A slot may have lapsed since the last look, which is what this method exists to notice -- so
+        // the tab in front is asked whether it can still repeat itself.
+        refreshRerunable();
         // The Settings view counts the same rows this method has just re-read, and it is built once and
         // left open beside the picker -- so without this it would go on claiming a count from whenever it
         // was last looked at.
@@ -1870,6 +2039,7 @@ public final class KbsCliUiApplication extends Application {
             return;
         syncPin(view);   // which disables it too, so there is one place that decides that
         copy.setDisable(!view.hasSomethingToCopy());
+        refreshRerunable();
         status.setText(view.message);
     }
 
@@ -1937,9 +2107,14 @@ public final class KbsCliUiApplication extends Application {
      */
     private void settled(ResultView view, String caller, String what) {
         view.answered = true;
+        // The session that just answered is live by definition; asking the cache again here would only
+        // be a chance to disagree with what the run itself proved.
+        view.originLive = true;
         retitle(view, caller, what);
-        if (view == currentView())
+        if (view == currentView()) {
             pin.setDisable(false);
+            syncRerun();
+        }
     }
 
     /**
@@ -2207,6 +2382,36 @@ public final class KbsCliUiApplication extends Application {
         view.showPlan();
     }
 
+    /** A run is in flight, or is not. Rerun follows through {@link #syncRerun}. */
+    private void setRunning(boolean running) {
+        run.setDisable(running);
+    }
+
+    /**
+     * Rerun is offered when Run is AND the tab in front has a statement to re-ask.
+     *
+     * <p>Derived from Run's own state rather than re-decided here, and that is deliberate: Run is
+     * disabled from six places — no server, no session, a session on the wrong host, a run in flight,
+     * an analysis in flight — and every one of those is a reason Rerun cannot work either. Spelling the
+     * conditions out a second time would mean six chances to forget one, and the symptom would be a
+     * live-looking button that fails when pressed.
+     */
+    private void syncRerun() {
+        ResultView view = currentView();
+        rerun.setDisable(run.isDisabled() || view == null || view.statement.isBlank()
+                         // Only an EXACT repeat can be refused for a lapsed session; asking as whoever
+                         // is selected now needs nothing from the caller that produced the tab.
+                         || (!rerunUsesCurrentSession && !view.originLive));
+    }
+
+    /** Asks the cache whether the tab in front can still be repeated, then redraws the button. */
+    private void refreshRerunable() {
+        ResultView view = currentView();
+        if (view != null)
+            view.originLive = originStillLive(view);
+        syncRerun();
+    }
+
     /** Both buttons, so an analysis and a run cannot interleave on one connection. */
     private void setBusy(boolean busy) {
         run.setDisable(busy);
@@ -2218,6 +2423,101 @@ public final class KbsCliUiApplication extends Application {
         Chosen chosen = chooseStatement();
         if (chosen == null)
             return;
+        runChosen(chosen, null, false);
+    }
+
+    /**
+     * Asks again exactly what THIS TAB asked: the same statement, the same values, the same session.
+     *
+     * <p>The editor is a scratchpad and is expected to move on, so without this, re-asking a pinned
+     * result's question means finding it again by hand in a box that no longer holds it. Repeating it
+     * with today's values or today's caller would not be a repeat — it would be a new question wearing
+     * the old one's label, which is the one thing a comparison tool must not produce.
+     *
+     * <p><b>It moves the picker to the tab's own caller before it runs</b>, rather than running behind
+     * it. This window's load-bearing invariant is that the picker says who is asking; a button that
+     * asked as somebody the picker was not showing would be the precise failure the whole design is
+     * arranged against, even while doing exactly what its label promises. Moving the picker keeps both
+     * true at once — and it is also why {@link #syncRerun} refuses when that caller is no longer
+     * available, since the alternative would be to ask as whoever happens to be selected and call it a
+     * repeat.
+     */
+    private void rerunStatement() {
+        ResultView view = currentView();
+        if (view == null || view.statement.isBlank())
+            return;
+        if (!rerunUsesCurrentSession) {
+            // Checked AGAIN here, not merely when the button was last drawn. A session can lapse
+            // between the two, and the window re-reads the cache on focus rather than on a timer, so
+            // the button may be a few seconds out of date at the moment it is pressed.
+            if (!originStillLive(view)) {
+                status.setText("✖ " + view.origin + " is not available any more, so this result cannot"
+                               + " be repeated as it was. Sign that caller back in, or let Settings"
+                               + " repeat it as the caller selected now.");
+                syncRerun();
+                return;
+            }
+            if (!selectOrigin(view)) {
+                status.setText("✖ The picker could not be moved to " + view.origin
+                               + ", so this was not repeated — it would have run as somebody else.");
+                syncRerun();
+                return;
+            }
+        }
+        // The VALUES are repeated in BOTH modes, and that is not an oversight. Which session asks is a
+        // question about whose reach is being measured; what was bound is part of the question itself,
+        // and re-opening the dialog would put a different question under the old one's label whichever
+        // caller asked it.
+        runChosen(new Chosen(view.statement, " · rerun"), view.typedParameters, rerunOpensNewTab);
+    }
+
+    /**
+     * Whether the session a tab was filled by is still the one in that slot.
+     *
+     * <p>Three parts and not just "is there a session" — the username, the arm and the server are what
+     * decide what a read returns, and a slot is only a name over them. The anonymous case has no
+     * session to lapse, so it asks a different question: is the window still pointed at the host those
+     * rows came from.
+     */
+    private boolean originStillLive(ResultView view) {
+        if (view == null)
+            return false;
+        if (view.anonymous) {
+            ServerEndpoint endpoint = windowServer();
+            return endpoint != null && endpoint.describe().equals(view.host);
+        }
+        if (view.slot == null)
+            return false;
+        try {
+            SessionCache.Entry entry =
+                new SessionCache(Path.of("conf")).load(System.currentTimeMillis(), view.slot);
+            return entry != null
+                   && String.valueOf(entry.username()).equals(view.username)
+                   && (entry.audience() == null ? "" : entry.audience().optionValue()).equals(view.arm)
+                   && String.valueOf(entry.server()).equals(String.valueOf(view.host));
+        } catch (Exception e) {
+            return false;   // unreadable means unavailable, which means the button stays dark
+        }
+    }
+
+    /** Points the picker at the caller a tab came from, so the window never asks behind its own back. */
+    private boolean selectOrigin(ResultView view) {
+        if (view.host != null)
+            serverBox.setValue(view.host);
+        refreshSlots();
+        for (Caller caller : slotPicker.getItems()) {
+            boolean match = view.anonymous
+                ? caller.anonymous()
+                : caller.kind() == Kind.SLOT && caller.live() && caller.name().equals(view.slot);
+            if (match) {
+                slotPicker.setValue(caller);   // fires the picker's own handler, which does the rest
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void runChosen(Chosen chosen, String[] preset, boolean intoNewTab) {
         String statement = chosen.statement();
         // Read from the compiler the server itself runs, so what is asked for here is what will be bound
         // there -- and refused before anything is sent when it cannot be: a gap in the numbering binds
@@ -2232,8 +2532,17 @@ public final class KbsCliUiApplication extends Application {
         Object[] parameters = new Object[needed];
         String[] names = found.isNamed() ? found.names().toArray(new String[0]) : null;
         String bound = "";
+        String[] typed = null;
         if (needed > 0) {
-            String[] typed = ParameterDialog.ask(stage, statement, found, lastParameters.get(statement));
+            // A REPEAT DOES NOT ASK. The values are the question as much as the statement is -- a
+            // plausible number from $1=1963 looks exactly like a plausible number from $1=1964 -- so a
+            // Rerun that re-opened the dialog would be inviting a different question under the old
+            // one's label. The length is checked because the statement is captured with its values and
+            // the two must still agree; if they do not, this falls back to asking rather than binding
+            // something it cannot account for.
+            typed = preset != null && preset.length == needed
+                ? preset
+                : ParameterDialog.ask(stage, statement, found, lastParameters.get(statement));
             if (typed == null)
                 return;   // cancelled: nothing ran, nothing changed
             lastParameters.put(statement, typed);
@@ -2246,14 +2555,17 @@ public final class KbsCliUiApplication extends Application {
         }
         String boundNote = bound;
         String[] boundNames = names;
-        run.setDisable(true);
+        setRunning(true);
         // Chosen before the query starts, so "Running…" and the answer land in the same tab -- and so a
         // kept tab is never the one that gets overwritten, however long the read takes.
-        ResultView view = targetView();
+        // A forced new tab is the Settings answer to "beside it or on top of it"; targetView() still
+        // decides the ordinary case, so a pinned tab is never overwritten either way.
+        ResultView view = intoNewTab ? addView() : targetView();
         view.statement = statement;
         // NOW, not when Copy is pressed: this is the one moment the picker is guaranteed to name the
         // caller this result comes from.
         captureOrigin(view);
+        view.typedParameters = typed;
         view.showStatement(showStatement.isSelected());
         String ranAs = callerLabel();
         retitle(view, ranAs, "running…");
@@ -2274,7 +2586,7 @@ public final class KbsCliUiApplication extends Application {
                         settled(view, ranAs, "not shown");
                         status.setText(result.rows.size() + " rows were readable with NO session"
                                        + " — which is the finding. Run it again to see them.");
-                        run.setDisable(false);
+                        setRunning(false);
                         return;
                     }
                     view.showRows();
@@ -2285,7 +2597,7 @@ public final class KbsCliUiApplication extends Application {
                     // screen says what produced it: a plausible number from $1=1963 looks exactly like a
                     // plausible number from $1=1964. Clipped, so one pasted paragraph cannot take the bar.
                     status.setText(result.note + chosen.which() + boundNote);
-                    run.setDisable(false);
+                    setRunning(false);
                 });
             } catch (Exception e) {
                 Platform.runLater(() -> {
@@ -2295,7 +2607,7 @@ public final class KbsCliUiApplication extends Application {
                     copy.setDisable(true);
                     settled(view, ranAs, "refused");
                     status.setText("✖ " + e.getMessage());
-                    run.setDisable(false);
+                    setRunning(false);
                 });
             }
         }, "kbs-ui-query").start();
@@ -2477,15 +2789,21 @@ public final class KbsCliUiApplication extends Application {
      * now asked directly, and a header naming nothing leaves the host null, which makes Copy ask.
      */
     private void captureOrigin(ResultView view) {
+        view.anonymous = anonymousCaller;
+        view.slot = anonymousCaller ? null : selectedSlot;
         if (anonymousCaller) {
             ServerEndpoint endpoint = windowServer();
             view.host = endpoint == null ? null : endpoint.describe();
+            view.username = "";
+            view.arm = "";
             view.origin = "anonymous — a signed-out visitor"
                           + (view.host == null ? "" : " · " + view.host);
             return;
         }
         SessionCache.Entry entry = chosenEntry();
         view.host = entry == null ? null : entry.server();
+        view.username = entry == null ? "" : String.valueOf(entry.username());
+        view.arm = entry == null || entry.audience() == null ? "" : entry.audience().optionValue();
         // Spelled the way the window title spells it, so the two cannot be read as different facts.
         view.origin = entry == null
             ? callerLabel() + " — no session this window can read"
