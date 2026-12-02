@@ -62,18 +62,24 @@ final class Theme {
 
     static final ObjectProperty<Color> EXPIRED = new SimpleObjectProperty<>(Color.web("#767676"));
 
-    /** The four syntax colours, as a set, so a palette cannot be half-changed. */
-    record Syntax(Color keyword, Color entity, Color field, Color parameter) {
+    /** The syntax colours, as a set, so a palette cannot be half-changed. */
+    record Syntax(Color keyword, Color entity, Color field, Color parameter, Color comment) {
     }
 
-    // On white: measured at 4.9:1 and better, as they were when they went in.
+    // On white: measured at 4.9:1 and better, as they were when they went in. The comment is the one
+    // meant to RECEDE — it is the only span here saying nothing about the query — so it is the quietest
+    // thing that still clears 4.5:1, rather than a fifth hue competing with the four.
     private static final Syntax LIGHT = new Syntax(
-        Color.web("#0033B3"), Color.web("#008060"), Color.web("#9C5100"), Color.web("#6D28D9"));
+        Color.web("#0033B3"), Color.web("#008060"), Color.web("#9C5100"), Color.web("#6D28D9"),
+        Color.web("#6A737D"));
 
-    // On the dark editor's #2b2b2b: the same four ROLES, re-picked for the background rather than
-    // lightened mechanically — #0033B3 on #2b2b2b is 1.3:1, which is not a colour, it is a smudge.
+    // On the dark editor's #2b2b2b: the same ROLES, re-picked for the background rather than lightened
+    // mechanically — #0033B3 on #2b2b2b is 1.3:1, which is not a colour, it is a smudge. The comment is
+    // green here and grey there deliberately: each is what a reader of THAT theme already reads as a
+    // comment, and matching the convention beats matching the other theme's hue.
     private static final Syntax NIGHT = new Syntax(
-        Color.web("#569CD6"), Color.web("#4EC9B0"), Color.web("#DCB67A"), Color.web("#C586C0"));
+        Color.web("#569CD6"), Color.web("#4EC9B0"), Color.web("#DCB67A"), Color.web("#C586C0"),
+        Color.web("#6A9955"));
 
     private Theme() {
     }

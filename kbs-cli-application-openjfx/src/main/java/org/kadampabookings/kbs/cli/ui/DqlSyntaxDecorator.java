@@ -1,6 +1,7 @@
 package org.kadampabookings.kbs.cli.ui;
 
 import dev.webfx.stack.db.query.cli.DqlColouring;
+import dev.webfx.stack.db.query.cli.DqlComments;
 import javafx.scene.paint.Color;
 import jfx.incubator.scene.control.richtext.SyntaxDecorator;
 import jfx.incubator.scene.control.richtext.TextPos;
@@ -51,6 +52,7 @@ final class DqlSyntaxDecorator implements SyntaxDecorator {
             case CLASS -> palette.entity();
             case FIELD -> palette.field();
             case PARAMETER -> palette.parameter();
+            case COMMENT -> palette.comment();
         };
         // Bold for the two that are not part of the schema: the language's own words, and the holes a
         // caller fills in. The names of things stay regular weight so a statement does not shout.
@@ -86,7 +88,8 @@ final class DqlSyntaxDecorator implements SyntaxDecorator {
         if (line == null || line.isEmpty())
             return paragraph.build();
         int at = 0;
-        for (DqlColouring.Span span : DqlColouring.spans(line, vocabulary())) {
+        for (DqlColouring.Span span :
+                DqlColouring.spans(line, vocabulary(), startsInsideBlockComment(model, index))) {
             if (span.start() > at)
                 paragraph.addSegment(line.substring(at, span.start()), plainStyle());
             paragraph.addSegment(line.substring(span.start(), span.end()), styleOf(span.kind()));
@@ -98,9 +101,39 @@ final class DqlSyntaxDecorator implements SyntaxDecorator {
     }
 
     /**
-     * Nothing to do: every paragraph is lexed on its own, so a change to one cannot alter the colouring of
-     * another and there is no cross-paragraph state to repair. A decorator that tracked, say, an open
-     * block comment would need this.
+     * Whether this paragraph opens in the middle of a {@code /* *}{@code /} left open above it.
+     *
+     * <p>Worked out by reading the paragraphs above, every time. That is O(n) per paragraph and so
+     * O(n²) for the document, which would be indefensible in a code editor and is nothing here: this is
+     * a scratchpad holding a handful of short statements, and the alternative — caching the state per
+     * line and keeping it right across edits — is the kind of bookkeeping that is wrong for a week
+     * before anybody notices a line is the wrong colour.
+     */
+    private static boolean startsInsideBlockComment(CodeTextModel model, int index) {
+        if (index <= 0)
+            return false;
+        StringBuilder above = new StringBuilder();
+        for (int i = 0; i < index; i++) {
+            String text = model.getPlainText(i);
+            if (text != null)
+                above.append(text);
+            above.append('\n');
+        }
+        return DqlComments.endsInsideBlockComment(above.toString());
+    }
+
+    /**
+     * Nothing to do, even now that a paragraph's colour can depend on the ones above it.
+     *
+     * <p>{@code CodeTextModel.getParagraph} caches nothing — it calls the decorator afresh every time —
+     * so a paragraph re-rendered for any reason picks the new state up by itself, and a pad opened with
+     * a block comment already in it is right from the first frame.
+     *
+     * <p>What this cannot promise is that the control re-asks for a paragraph the operator did NOT
+     * touch. Typing {@code /*} on one line may therefore leave the lines below it coloured as code
+     * until something causes them to be drawn again. The cure, if it ever grates, is the refresh the
+     * {@code SyntaxDecorator} contract offers — {@code fireChangeEvent} from here, behind a guard
+     * against re-entering itself — and it is not worth that until somebody says it grates.
      */
     @Override
     public void handleChange(CodeTextModel model, TextPos start, TextPos end, int top, int added, int bottom) {

@@ -3,6 +3,7 @@ package org.kadampabookings.kbs.cli.ui;
 import dev.webfx.stack.db.query.cli.CallerSession;
 import dev.webfx.stack.db.query.cli.ClientRuntime;
 import dev.webfx.stack.db.query.cli.DelimitedText;
+import dev.webfx.stack.db.query.cli.DqlComments;
 import dev.webfx.stack.db.query.cli.SlotNames;
 import dev.webfx.stack.db.query.cli.DqlEntityTable;
 import dev.webfx.stack.db.query.cli.DqlResult;
@@ -2245,7 +2246,11 @@ public final class KbsCliUiApplication extends Application {
         if (selection.size() > 1)
             status.setText("Analyzing the first of " + selection.size() + " selected statements.");
         String statement = chosen.statement();
-        QueryParameters.Found found = QueryParameters.of(KbsDataSource.ID, statement);
+        // ONE blanked copy, used for the arm, the read and the capture key alike. The capture is matched
+        // on the statement text, so arming with one spelling and running with another would collect
+        // nothing and report it as a plan that never arrived.
+        String sent = DqlComments.blank(statement);
+        QueryParameters.Found found = QueryParameters.of(KbsDataSource.ID, sent);
         if (found.problem() != null) {
             status.setText("✖ " + found.problem());
             return;
@@ -2330,7 +2335,7 @@ public final class KbsCliUiApplication extends Application {
             try (ClientRuntime runtime = KbsCliUiVariablesResolver.connect(server, timeoutMillis)) {
                 // 1 — as the administrator
                 CallerSession.restore(adminEntry, timeoutMillis);
-                DqlAnalyze.arm(statement, timeoutMillis);
+                DqlAnalyze.arm(sent, timeoutMillis);
                 // 2 — as the caller under test: an ordinary read, refusals included
                 String ran = null;
                 boolean refused = false;
@@ -2343,7 +2348,7 @@ public final class KbsCliUiApplication extends Application {
                 // not the server turning the caller away, and reporting it as a refusal would say so.
                 try {
                     read = new DqlRunner(KbsDataSource.ID, timeoutMillis)
-                        .run(statement, parameters, names);
+                        .run(sent, parameters, names);
                 } catch (Exception refusal) {
                     // A refusal is an answer, and a useful one: the statement never became SQL, so there
                     // is no plan and never will be. Waiting for one would be waiting for the arm to expire.
@@ -2354,7 +2359,7 @@ public final class KbsCliUiApplication extends Application {
                     ran = read.rowCount() + " rows read as " + callerName;
                 // 3 — as the administrator again
                 CallerSession.restore(adminEntry, timeoutMillis);
-                DqlAnalyze.Capture captured = refused ? null : awaitCapture(statement);
+                DqlAnalyze.Capture captured = refused ? null : awaitCapture(sent);
                 String note = ran;
                 boolean wasRefused = refused;
                 Platform.runLater(() -> {
@@ -2597,11 +2602,17 @@ public final class KbsCliUiApplication extends Application {
      */
     private Bound bind(Chosen chosen, String[] preset) {
         String statement = chosen.statement();
+        // BLANKED ONCE, and used for the parameter scan as well as for the send. DQL would ignore a
+        // comment itself -- every position was measured -- but the server LOGS the statement it is
+        // given, and a comment is free text somebody writes while looking at member records. And the
+        // scan needs it too: a ":" in "// TODO: check this" reads as a named parameter and opens a
+        // dialog asking for one.
+        String sent = DqlComments.blank(statement);
         // Read from the compiler the server itself runs, so what is asked for here is what will be bound
         // there -- and refused before anything is sent when it cannot be: a gap in the numbering binds
         // every later value to the wrong placeholder, which is a query that runs and answers about
         // something else.
-        QueryParameters.Found found = QueryParameters.of(KbsDataSource.ID, statement);
+        QueryParameters.Found found = QueryParameters.of(KbsDataSource.ID, sent);
         if (found.problem() != null) {
             status.setText("✖ " + found.problem() + chosen.which());
             return null;
@@ -2631,12 +2642,18 @@ public final class KbsCliUiApplication extends Application {
             }
             bound = shown.toString();
         }
-        return new Bound(statement, parameters, names, typed, bound, chosen.which());
+        return new Bound(statement, sent, parameters, names, typed, bound, chosen.which());
     }
 
-    /** One statement with its values settled, waiting for a tab and a turn. */
-    private record Bound(String statement, Object[] parameters, String[] names, String[] typed,
-                         String boundNote, String which) {
+    /**
+     * One statement with its values settled, waiting for a tab and a turn.
+     *
+     * @param statement what the operator wrote, comments and all — shown on the strip, and what a Rerun
+     *                  repeats, so the tab says what was asked rather than what was transmitted
+     * @param sent      the same thing with its comments blanked, which is what reaches the server
+     */
+    private record Bound(String statement, String sent, Object[] parameters, String[] names,
+                         String[] typed, String boundNote, String which) {
     }
 
     /**
@@ -2721,7 +2738,7 @@ public final class KbsCliUiApplication extends Application {
                 // asking for the next, which is microseconds against a network read.
                 java.util.concurrent.CountDownLatch applied = new java.util.concurrent.CountDownLatch(1);
                 try {
-                    Result result = execute(one.statement(), one.parameters(), one.names());
+                    Result result = execute(one.sent(), one.parameters(), one.names());
                     boolean anonymous = anonymousCaller;
                     Platform.runLater(() -> {
                         // Front first: the operator may have switched tabs while this ran, and an answer
