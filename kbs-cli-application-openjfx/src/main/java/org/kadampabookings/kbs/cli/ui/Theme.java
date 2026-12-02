@@ -122,6 +122,51 @@ final class Theme {
         return "#FFFFFF";
     }
 
+    /**
+     * The fill behind a run that held — the same badge as a refusal, in the other direction.
+     *
+     * <p>Symmetrical on purpose. A result that is only ever marked when it is BAD teaches people to read
+     * the absence of red as success, and the absence of red is also what a run that measured nothing
+     * looks like. Both carry white above 5:1.
+     */
+    static String successBackground() {
+        return DARK.get() ? "#3B8A47" : "#2E7D32";
+    }
+
+    /**
+     * What an invariant that could not be judged is drawn in.
+     *
+     * <p>BLUE, and it was amber first, which was wrong twice over. A violation is a wrong answer and
+     * this is no answer, so red was never right — but amber says "something is off", and most of the
+     * time nothing is: the commonest unjudged verdict in a run is the BASELINE's own row, which cannot
+     * compare itself against a baseline because it IS one. Warning somebody about the yardstick is how
+     * a report trains them to ignore it.
+     *
+     * <p>The loudness the catalogue asks for — {@code Verdict.describe} prints {@code ??} as loudly as
+     * {@code FAIL} — belongs to the RUN, not the row. A run that judged nothing is the instrument this
+     * arc was misled by, and that is marked red in the status bar. One row saying "not this one" among
+     * a column of ticks is information, and blue is what information looks like.
+     */
+    static Color unjudged() {
+        return DARK.get() ? Color.web("#7AA7E0") : Color.web("#1D4ED8");
+    }
+
+    /** A verdict that held, in the table. The same green the picker uses for a live session. */
+    static Color goodMark() {
+        return LIVE.get();
+    }
+
+    /**
+     * A verdict that was violated, as TEXT in a table cell.
+     *
+     * <p>Not {@link #problemBackground}, which is a badge fill meant to carry white. These sit on the
+     * table's own background — white, or #2b2b2b in the dark — so they are picked against that instead,
+     * and clear 6:1 on each.
+     */
+    static Color badMark() {
+        return DARK.get() ? Color.web("#F87171") : Color.web("#B3261E");
+    }
+
     /** The hairline above the result bar and down the side of the tool bar. */
     static String hairline() {
         return DARK.get() ? "#282828" : "#d0d0d0";

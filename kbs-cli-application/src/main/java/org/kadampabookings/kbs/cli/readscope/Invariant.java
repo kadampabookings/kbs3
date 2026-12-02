@@ -269,6 +269,24 @@ public enum Invariant {
     public record Measurement(String probeName, String callerLabel, long scopedCount, Long unscopedCount,
                               Boolean reachable, boolean refused) {
 
+        /**
+         * A refusal carries no count and no baseline, and this refuses to build one that says otherwise.
+         *
+         * <p>Checked here rather than left to each caller because only three of the seven relations look
+         * at {@link #refused()} — the four that compare numbers do not, and they cannot: a relation
+         * handed a count has no way to know it was invented. {@link ScenarioRunner} built exactly that,
+         * passing a count of 0 with the baseline still attached, so NEVER_WIDER answered "0 <= 1204,
+         * holds" for a read that never ran and UNCHANGED_FOR_EVERY_CALLER raised a scope alarm over a
+         * refusal. Making the shape impossible is the only version of this fix that a later edit cannot
+         * quietly undo.
+         */
+        public Measurement {
+            if (refused && (unscopedCount != null || scopedCount >= 0))
+                throw new IllegalArgumentException(
+                    "a refused read has no count to compare and no baseline to compare it against —"
+                    + " build it with Measurement.refused(probeName, callerLabel)");
+        }
+
         /** A measurement of an answer, which is what every probe before the no-session pair produced. */
         public Measurement(String probeName, String callerLabel, long scopedCount, Long unscopedCount,
                            Boolean reachable) {

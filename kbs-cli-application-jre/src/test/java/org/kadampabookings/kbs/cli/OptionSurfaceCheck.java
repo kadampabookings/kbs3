@@ -147,6 +147,26 @@ public final class OptionSurfaceCheck {
         }
 
         System.out.println();
+        System.out.println();
+        System.out.println("A scenario names its own callers, so it must REFUSE the options that choose one");
+        // The declaration's comment said this while common() injected --as anyway, so
+        // `scenario enforced --as fo` parsed, was discarded, and ran as bo, fo AND a platform super
+        // administrator -- and the "Accepted here:" error message advertised the option. Pinned here so
+        // the comment and the map cannot drift apart a second time.
+        Map<String, KbsCli.Arity> scenario = KbsCli.ACCEPTED_ARGUMENTS.get("scenario");
+        check("scenario is declared at all", scenario != null);
+        check("it refuses --as — the callers come from the catalogue, not the command line",
+              !scenario.containsKey("as"));
+        check("and --audience, for the same reason", !scenario.containsKey("audience"));
+        check("and --anonymous, which it never declared", !scenario.containsKey("anonymous"));
+        check("while the options it genuinely needs are still there",
+              scenario.containsKey("server") && scenario.containsKey("conf-dir")
+              && scenario.containsKey("timeout") && scenario.containsKey("dry-run")
+              && scenario.containsKey("confirm-personal-data"));
+        check("--as is still offered where a caller IS chosen on the command line",
+              KbsCli.ACCEPTED_ARGUMENTS.get("probe").containsKey("as")
+              && KbsCli.ACCEPTED_ARGUMENTS.get("query").containsKey("as"));
+
         System.out.println("OptionSurfaceCheck: " + pass + " passed, " + fail + " failed");
         System.exit(fail == 0 ? 0 : 1);
     }

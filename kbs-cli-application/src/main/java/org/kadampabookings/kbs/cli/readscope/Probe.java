@@ -38,6 +38,7 @@ import java.util.List;
  */
 public record Probe(String name,
                     String summary,
+                    Coverage coverage,
                     Audience audience,
                     boolean anonymous,
                     String dql,
@@ -49,6 +50,60 @@ public record Probe(String name,
     public Probe {
         parameters = parameters == null ? List.of() : List.copyOf(parameters);
         invariants = invariants == null ? List.of() : List.copyOf(invariants);
+        // REFUSED rather than defaulted. A probe with no coverage is one nobody has said anything about,
+        // and the harmless-looking default — "unknown" — is the one that would quietly accumulate: a
+        // catalogue where half the entries say nothing answers no question at all. Making it a property
+        // of the type means a probe added next year cannot skip it, which no check can promise.
+        if (coverage == null)
+            throw new IllegalArgumentException("Probe '" + name + "' must say what its coverage is");
+    }
+
+    /**
+     * Where the control this probe measures has got to.
+     *
+     * <h3>Four, and the fourth is the one that was nearly missed</h3>
+     *
+     * <p>Three were asked for — covered, being worked on, known gap — and two of the thirteen probes fit
+     * none of them. {@code unenforced-root} is deliberately OUTSIDE the enforced roots, and exists to
+     * catch enforcement leaking somewhere nobody reviewed; {@code cart-lookup-without-session} must stay
+     * ABOVE zero, and exists to catch a fix that went one notch too wide and stopped people paying.
+     * Filing either under "gap" would invert what it is for, and a reader skimming for gaps to close
+     * would find two entries whose correct state is the one they are in.
+     *
+     * <p>So {@link #BY_DESIGN} is not a fourth flavour of incomplete. It is the opposite: these answers
+     * are right, and the probe is the alarm that they changed.
+     */
+    public enum Coverage {
+
+        /** The control is in place, and this probe asserts it still holds. */
+        ENFORCED("enforced", "the control is in place and this asserts it"),
+
+        /** The control is being built, or is built and not yet proven by a run. */
+        IN_PROGRESS("in progress", "being secured — measured, not yet settled"),
+
+        /** Open, and known to be. The reason it is still open belongs in the probe's own comment. */
+        KNOWN_GAP("known gap", "open, and known to be"),
+
+        /** The answer is deliberate; this probe is the alarm for it changing. */
+        BY_DESIGN("by design", "deliberate — this watches for it changing");
+
+        private final String label;
+        private final String meaning;
+
+        Coverage(String label, String meaning) {
+            this.label = label;
+            this.meaning = meaning;
+        }
+
+        /** Two words for a heading or a column. */
+        public String label() {
+            return label;
+        }
+
+        /** What the label means, for the one place that has room to say. */
+        public String meaning() {
+            return meaning;
+        }
     }
 
     /** Whether this probe can show rows at all, as opposed to answering only with a count. */
@@ -96,6 +151,7 @@ public record Probe(String name,
     /** A one-line description for {@code probes} and the help text. */
     public String describe() {
         return name + "  [" + (anonymous ? "no session" : audience == null ? "either arm" : audience.optionValue()) + "]"
+               + "  (" + coverage.label() + ")"
                + (parameters.isEmpty() ? "" : " <" + String.join("> <", parameters) + ">")
                + (showsPersonalData ? "  (counts only unless --rows)" : "")
                + "\n    " + summary;

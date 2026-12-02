@@ -22,6 +22,12 @@ import dev.webfx.stack.db.query.cli.DomainModelDescription;
 import dev.webfx.stack.orm.domainmodel.DomainClass;
 import dev.webfx.stack.orm.domainmodel.DomainField;
 import org.kadampabookings.kbs.cli.analyze.DqlAnalyze;
+import org.kadampabookings.kbs.cli.readscope.Invariant;
+import org.kadampabookings.kbs.cli.readscope.Probe;
+import org.kadampabookings.kbs.cli.readscope.Probes;
+import org.kadampabookings.kbs.cli.readscope.Scenario;
+import org.kadampabookings.kbs.cli.readscope.ScenarioRunner;
+import org.kadampabookings.kbs.cli.readscope.Scenarios;
 import org.kadampabookings.kbs.cli.config.KbsDataSource;
 import javafx.animation.PauseTransition;
 import javafx.application.Application;
@@ -42,6 +48,7 @@ import javafx.scene.control.Spinner;
 import javafx.scene.control.ToggleButton;
 import javafx.scene.control.ListCell;
 import javafx.scene.control.ListView;
+import javafx.scene.control.TableCell;
 import javafx.scene.control.TableColumn;
 import javafx.scene.control.TableView;
 import javafx.scene.control.TextField;
@@ -125,6 +132,24 @@ public final class KbsCliUiApplication extends Application {
 
     private final DqlEditor statementBox = new DqlEditor(KbsDataSource.ID,
         "select name,country.name from Organization order by name limit 20");
+
+    /**
+     * The selected probe's statement, shown before anything is done with it.
+     *
+     * <p>The same control as the pad, read-only — not a Label, and not a TextArea. What a probe asks IS
+     * DQL, and the class and field names in it are the thing being judged: whether it reads
+     * {@code Conversation} or {@code ChatMessage}, whether the scope hangs off {@code event} or
+     * {@code conversation.event}. Those are exactly what the decorator colours, so a preview in plain
+     * text would be the one place in this window where a statement is shown without the colours that
+     * make it legible — and the operator's next move, "put it in the editor", is how they would have
+     * had to see it.
+     *
+     * <p>A field beside the pad rather than a local inside the panel, because the font-size spinner and
+     * the theme flip both have to reach it: a preview left in last week's palette after a flip is the
+     * kind of thing nobody reports and everybody squints at. Declared here so neither can run before it
+     * exists.
+     */
+    private final DqlEditor probePreview = new DqlEditor(KbsDataSource.ID, "");
     private final ComboBox<Caller> slotPicker = new ComboBox<>();
     private final Button signOut = new Button("Sign out");
 
@@ -187,6 +212,9 @@ public final class KbsCliUiApplication extends Application {
     /** The Settings tool, beside Domain. */
     private final ToggleButton settingsTool = new ToggleButton();
 
+    /** The read-scope tool: the probe catalogue, and the scenarios that run groups of it. */
+    private final ToggleButton probesTool = new ToggleButton();
+
     /** The panel's own way out, in its top bar. The tool button is how it comes back. */
     private final Button hideBrowser = new Button();
 
@@ -203,7 +231,7 @@ public final class KbsCliUiApplication extends Application {
     private final BorderPane panelHolder = new BorderPane();
 
     /** The two views, built once each and swapped in and out of the holder. */
-    private javafx.scene.Node domainPanel, settingsPanel;
+    private javafx.scene.Node domainPanel, settingsPanel, probesPanel;
 
     /** Read once, written at several different moments — see {@link WindowLayout#saveDarkMode}. */
     private final WindowLayout layout = new WindowLayout(Path.of("conf"));
@@ -272,6 +300,24 @@ public final class KbsCliUiApplication extends Application {
      * second flag to keep in step with the text.
      */
     private static final String PROBLEM_MARK = "\u2716";
+
+    /**
+     * What a run that held is marked with, and the twin of {@link #PROBLEM_MARK}.
+     *
+     * <p>A bar that is only ever marked when something is WRONG teaches people to read the absence of
+     * red as success — and the absence of red is also what a run that measured nothing looks like. So
+     * success says so in its own right.
+     */
+    private static final String SUCCESS_MARK = "\u2713";
+
+    /**
+     * A verdict nobody could reach — information, not a warning.
+     *
+     * <p>Most often it is the BASELINE's own row: it cannot compare itself against a baseline because
+     * it is one. The caller column says so, so the mark explains itself instead of having to be worked
+     * out from the detail.
+     */
+    private static final String UNJUDGED_MARK = "?";
 
     /**
      * The back office's own error text colour ({@code --color-error-700}, the {@code text-error-700} that
@@ -428,6 +474,19 @@ public final class KbsCliUiApplication extends Application {
         String statement = "";
 
         /**
+         * Whether {@link #statement} is something the server could be asked, or only a description.
+         *
+         * <p>A scenario fills a tab with its name and summary, so the result says what produced it.
+         * That is prose, and two things follow that the strip got wrong while this was only inferred
+         * from "is it blank": it must WRAP, because prose scrolled sideways one line at a time is prose
+         * nobody reads; and Rerun must not offer to repeat it, because repeating it would mean sending
+         * an English sentence to the server as DQL.
+         *
+         * <p>True by default, because every other way a tab gets filled is a statement.
+         */
+        boolean statementIsExecutable = true;
+
+        /**
          * Which host these rows came FROM, recorded when the run started.
          *
          * <p>On the tab and not read from the picker, and that is a correctness fix rather than tidiness.
@@ -529,8 +588,13 @@ public final class KbsCliUiApplication extends Application {
             planPane = new BorderPane(capturePane);
             planPane.setTop(captureHeader);
             statementView.setEditable(false);
-            statementView.setWrapText(false);
-            statementView.setStyle("-fx-font-family: monospace");
+            // Re-measured when the strip's width changes, because how many lines WRAPPED prose takes is
+            // a fact about the window, not about the text. A statement is not re-measured: its lines are
+            // its own and no width changes them.
+            statementView.widthProperty().addListener((o, was, is) -> {
+                if (!statementIsExecutable)
+                    sizeStatement();
+            });
             holder.setCenter(table);
             tab.setContent(holder);
             tab.setUserData(this);
@@ -552,8 +616,28 @@ public final class KbsCliUiApplication extends Application {
             String who = origin.describe();
             String text = who.isEmpty() ? statement : who + "\n" + statement;
             statementView.setText(text);
-            statementView.setPrefRowCount(Math.min(5, Math.max(1, text.split("\n", -1).length)));
+            // Monospace is for a statement, where column alignment carries meaning and a wrapped line is
+            // a lie about where the line ended. Prose wants neither.
+            statementView.setWrapText(!statementIsExecutable);
+            statementView.setStyle(statementIsExecutable ? "-fx-font-family: monospace" : "");
+            sizeStatement();
             holder.setTop(showing && !text.isBlank() ? statementView : null);
+        }
+
+        /**
+         * How tall the strip should be for what is in it, capped at five lines either way.
+         *
+         * <p>A statement's height is its line count; wrapped prose's is measured, because the number of
+         * lines depends on the width the window happens to have. Measured rather than estimated from a
+         * character count: "about ninety characters a line" is right for one font at one size and wrong
+         * after any change to either, and the symptom would be a strip that clips its last line.
+         */
+        private void sizeStatement() {
+            String text = statementView.getText();
+            int lines = statementIsExecutable
+                ? text.split("\n", -1).length
+                : wrappedLines(text, statementView.getWidth() - 24, statementView.getFont());
+            statementView.setPrefRowCount(Math.min(5, Math.max(1, lines)));
         }
 
         void showRows() {
@@ -866,6 +950,7 @@ public final class KbsCliUiApplication extends Application {
         // changes and the bar between panel and work never moves because a tool was chosen.
         domainPanel = buildModelBrowser();
         settingsPanel = scrollable(buildSettingsPanel());
+        probesPanel = scrollable(buildProbesPanel());
         hideBrowser.setGraphic(Icons.hidePanel(16));
         hideBrowser.setTooltip(new Tooltip("Hide the panel (the tool buttons on the left bring it back)"));
         // Flat: a full button here would read as an action on the content rather than on the furniture.
@@ -895,6 +980,7 @@ public final class KbsCliUiApplication extends Application {
         // The remembered preferences, applied before the window is shown so none of them is visibly
         // corrected a moment later.
         statementBox.setFontSize(layout.editorFontSize());
+        probePreview.setFontSize(layout.editorFontSize());
         timeoutMillis = layout.statementTimeoutSeconds() * 1000L;
         Theme.DARK.set(layout.darkMode());
         Theme.apply(scene);
@@ -909,6 +995,15 @@ public final class KbsCliUiApplication extends Application {
             layout.saveDarkMode(dark);
             restyleChrome();
             statementBox.refreshColours();
+            probePreview.refreshColours();
+            // The verdict marks are painted by the cell from Theme at RENDER time, so a table already on
+            // screen keeps the old theme's red and green over the new background until something causes
+            // it to redraw -- and a verdict left in the other theme's red is the one thing on screen that
+            // would be hardest to see. refresh() re-runs updateItem for every visible cell, which is the
+            // only thing that re-asks Theme.
+            for (javafx.scene.control.Tab each : results.getTabs())
+                if (each.getUserData() instanceof ResultView view)
+                    view.table.refresh();
         });
         stage.setScene(scene);
         stage.show();
@@ -1059,7 +1154,7 @@ public final class KbsCliUiApplication extends Application {
         browserWidth = layout.browserWidth();
         // Which view the panel opens on, before it is shown, so it never appears holding the wrong one.
         openPanel = layout.panel();
-        panelHolder.setCenter("settings".equals(openPanel) ? settingsPanel : domainPanel);
+        panelHolder.setCenter(panelFor(openPanel));
         double rememberedEditorHeight = layout.editorHeight();
         double rememberedClassesHeight = layout.classesHeight();
         showBrowser(root, browser, layout.browserShowing());
@@ -1076,7 +1171,8 @@ public final class KbsCliUiApplication extends Application {
         // Two ways in and one way out, both ending in the same call: the tool button switches the panel,
         // and the panel's own button only ever closes it.
         domainTool.setOnAction(event -> chooseTool(root, answerSplit, "domain"));
-        settingsTool.setOnAction(event -> chooseTool(root, answerSplit, "settings"));
+        probesTool.setOnAction(event -> chooseTool(root, answerSplit, PANEL_PROBES));
+        settingsTool.setOnAction(event -> chooseTool(root, answerSplit, PANEL_SETTINGS));
         hideBrowser.setOnAction(event ->
             setBrowserShowing(root, browser, answerSplit, layout, false));
         // The width is only known while the browser is open, and the operator drags it long after the
@@ -1173,13 +1269,16 @@ public final class KbsCliUiApplication extends Application {
      */
     private void styleStatus() {
         String text = status.getText();
-        status.setStyle(text != null && isProblem(text)
-            // The radius is not decoration: a hard-cornered fill in a bar of plain text reads as a
-            // rendering fault. The padding it needs is set once on the label, where swapping this
-            // string cannot move the text.
-            ? "-fx-background-color: " + Theme.problemBackground() + ";"
-              + " -fx-text-fill: " + Theme.problemInk() + "; -fx-background-radius: 3;"
-            : "");
+        // The radius is not decoration: a hard-cornered fill in a bar of plain text reads as a
+        // rendering fault. The padding it needs is set once on the label, where swapping this string
+        // cannot move the text.
+        String badge = " -fx-text-fill: " + Theme.problemInk() + "; -fx-background-radius: 3;";
+        if (text != null && isProblem(text))
+            status.setStyle("-fx-background-color: " + Theme.problemBackground() + ";" + badge);
+        else if (text != null && text.startsWith(SUCCESS_MARK))
+            status.setStyle("-fx-background-color: " + Theme.successBackground() + ";" + badge);
+        else
+            status.setStyle("");
     }
 
     /**
@@ -1264,6 +1363,7 @@ public final class KbsCliUiApplication extends Application {
         font.setPrefWidth(80);
         font.valueProperty().addListener((o, was, points) -> {
             statementBox.setFontSize(points);
+            probePreview.setFontSize(points);
             layout.saveEditorFontSize(points);
         });
 
@@ -1464,6 +1564,504 @@ public final class KbsCliUiApplication extends Application {
     }
 
     /**
+     * The read-scope panel: the scenarios, and the catalogue they are built from.
+     *
+     * <h3>Why a panel and not tabs in the editor</h3>
+     *
+     * <p>The catalogue is read, not edited. A tab you can type into but cannot save back is a trap — the
+     * name would go on claiming to be the catalogue's probe while holding something else — so these are
+     * shown here and copied INTO the pad when somebody wants to change one. The pad stays the one thing
+     * that is yours and is saved.
+     *
+     * <h3>A scenario answers in one tab, not one per probe</h3>
+     *
+     * <p>Thirty steps would be thirty tabs, and the comparison is between the ROWS: probe, caller,
+     * count, verdict. That is a table, which this window already knows how to show, copy and pin.
+     */
+    private javafx.scene.Node buildProbesPanel() {
+        ListView<Scenario> scenarioList = new ListView<>();
+        scenarioList.getItems().setAll(Scenarios.all());
+        scenarioList.setCellFactory(list -> new ListCell<>() {
+            @Override
+            protected void updateItem(Scenario scenario, boolean empty) {
+                super.updateItem(scenario, empty);
+                setText(empty || scenario == null ? null
+                        : scenario.name() + "  (" + scenario.kind().label() + ")");
+            }
+        });
+        scenarioList.setPrefHeight(130);
+        scenarioList.setMinHeight(90);
+
+        Label scenarioNote = new Label("Pick a scenario.");
+        scenarioNote.setWrapText(true);
+        scenarioNote.setMinHeight(Region.USE_PREF_SIZE);
+        scenarioNotes = scenarioNote;
+
+        VBox parameterFields = new VBox(4);
+        java.util.Map<String, TextField> parameterBoxes = new java.util.LinkedHashMap<>();
+        Button runScenario = new Button("Run scenario");
+        runScenario.setGraphic(Icons.play(14));
+        runScenario.setGraphicTextGap(6);
+        runScenario.setDisable(true);
+
+        scenarioList.getSelectionModel().selectedItemProperty().addListener((o, was, scenario) -> {
+            parameterFields.getChildren().clear();
+            parameterBoxes.clear();
+            if (scenario == null) {
+                scenarioNote.setText("Pick a scenario.");
+                scenarioBlocked = "no scenario is selected";
+                syncScenarioTrigger();
+                return;
+            }
+            // What it needs, BEFORE it is run. A scenario that fails its preconditions on probe seven
+            // has already measured six, and a verdict drawn from fewer callers than it names reads
+            // exactly like a pass.
+            String missing = ScenarioRunner.missingPreconditions(
+                scenario, Path.of("conf"), windowServer(), System.currentTimeMillis());
+            scenarioNote.setText(scenario.summary()
+                + "\n\n" + scenario.probes().size() + " probe"
+                + (scenario.probes().size() == 1 ? "" : "s")
+                + (scenario.callerSlots().isEmpty() ? ", asked with no session"
+                   : ", asked as " + String.join(", ", scenario.callerSlots()))
+                + (missing == null ? "\n\nReady." : "\n\n✖ " + missing)
+                // Said BEFORE it is run, not discovered afterwards: an analysing scenario takes three
+                // round trips per step with a minute's arm on each, and this panel has no column for
+                // the SQL and the plan those trips exist to collect. Running one here is minutes spent
+                // for counts that a plain run would have given in seconds.
+                + (scenario.analyses()
+                   ? "\n\nNote: this scenario collects the SQL and the query plan behind each read, and"
+                     + " this panel can only show counts. Run it from the terminal — kbs scenario "
+                     + scenario.name() + " — to see them."
+                   : ""));
+            for (Probe probe : scenario.probes())
+                for (String parameter : probe.parameters())
+                    parameterBoxes.computeIfAbsent(parameter, name -> {
+                        TextField field = new TextField();
+                        field.setPromptText(name);
+                        parameterFields.getChildren().add(labelled(name, field));
+                        return field;
+                    });
+            scenarioBlocked = missing;
+            syncScenarioTrigger();
+        });
+        scenarioTrigger = runScenario;
+        runScenario.setOnAction(e -> runScenario(scenarioList.getSelectionModel().getSelectedItem(),
+                                                 parameterBoxes, runScenario));
+
+        ListView<Probe> probeList = new ListView<>();
+        probeList.getItems().setAll(Probes.all());
+        probeList.setCellFactory(list -> new ListCell<>() {
+            @Override
+            protected void updateItem(Probe probe, boolean empty) {
+                super.updateItem(probe, empty);
+                setText(empty || probe == null ? null
+                        : probe.name() + "  (" + probe.coverage().label() + ")");
+            }
+        });
+        probeList.setPrefHeight(150);
+        probeList.setMinHeight(90);
+
+        Label probeNote = new Label("Pick a probe to read what it asks.");
+        probeNote.setWrapText(true);
+        probeNote.setMinHeight(Region.USE_PREF_SIZE);
+        probeNotes = probeNote;
+
+        probePreview.setEditable(false);
+        // No caret line and no line numbers: both say "you are typing here", and the whole point of this
+        // box is that you are not. It stays selectable, which is how a statement gets copied somewhere
+        // this window does not reach.
+        probePreview.setHighlightCurrentParagraph(false);
+        probePreview.setFocusTraversable(false);
+        // The control's own fit mode, rather than a height computed here. RichTextArea documents that
+        // wrapText hides the horizontal scroll bar and useContentHeight disables the vertical one and
+        // makes the preferred height the content's -- which is the whole problem in a panel this narrow,
+        // where two scroll bars over a one-line statement left a sliver of text between them. Letting
+        // the control measure itself also means the font-size spinner needs nothing here: the box grows
+        // with the text because that IS its preferred height.
+        probePreview.setWrapText(true);
+        probePreview.setUseContentHeight(true);
+
+        Button intoEditor = new Button("Put the statement in the editor");
+        intoEditor.setDisable(true);
+        probeList.getSelectionModel().selectedItemProperty().addListener((o, was, probe) -> {
+            intoEditor.setDisable(probe == null);
+            probeNote.setText(probe == null ? "Pick a probe to read what it asks."
+                : probe.coverage().meaning() + "\n\n" + probe.summary());
+            // Hidden rather than emptied when nothing is picked. An empty code box under "Pick a probe"
+            // reads as a control that failed, which is the same reason the result strip is taken away
+            // rather than shown blank.
+            probePreview.setText(probe == null ? "" : probe.dql());
+            probePreview.setVisible(probe != null);
+            probePreview.setManaged(probe != null);
+        });
+        probePreview.setVisible(false);
+        probePreview.setManaged(false);
+        intoEditor.setOnAction(e -> {
+            Probe probe = probeList.getSelectionModel().getSelectedItem();
+            if (probe == null)
+                return;
+            // Appended as a block of its own, never replacing the pad: the pad is the operator's and a
+            // control that overwrote it would lose whatever was being written.
+            statementBox.insertAtCaret((statementBox.getText().isBlank() ? "" : "\n\n")
+                                       + "// " + probe.name() + " — " + probe.coverage().label()
+                                       + "\n" + probe.dql());
+            status.setText("'" + probe.name() + "' added to the editor.");
+        });
+
+        VBox box = new VBox(10,
+            new Label("Scenarios"), scenarioList, scenarioNote, parameterFields, runScenario,
+            new javafx.scene.control.Separator(),
+            new Label("Probes"), probeList, probeNote, probePreview, intoEditor);
+        box.setPadding(new Insets(10));
+        box.setMinWidth(0);
+        return box;
+    }
+
+    /** The scenario Run button, and the two facts that decide whether it is live. */
+    private Button scenarioTrigger;
+    private boolean scenarioRunning;
+    private String scenarioBlocked = "no scenario is selected";
+
+    /**
+     * The ONE place that enables or disables the scenario Run button.
+     *
+     * <p>Two facts decide it and they changed in two different listeners, which is how it came to be
+     * re-enabled while a run was still in flight: picking a different scenario mid-run computed that
+     * scenario's preconditions and enabled the button over the top of a running one.
+     */
+    private void syncScenarioTrigger() {
+        if (scenarioTrigger != null)
+            scenarioTrigger.setDisable(scenarioRunning || scenarioBlocked != null);
+    }
+
+    /** Kept so a theme flip can repaint them, as it does every other quiet label. */
+    private Label scenarioNotes, probeNotes;
+
+    /**
+     * Runs a scenario off the FX thread and shows the whole run as ONE table.
+     *
+     * <p>A row per step — probe, caller, what came back, how long, and the verdicts — because the
+     * comparison this exists for is between the rows. Thirty tabs would be thirty places to look for a
+     * difference that is three columns wide.
+     */
+    private void runScenario(Scenario scenario, java.util.Map<String, TextField> parameterBoxes, Button trigger) {
+        if (scenario == null)
+            return;
+        java.util.Map<String, Object> values = new java.util.LinkedHashMap<>();
+        parameterBoxes.forEach((name, field) -> {
+            String typed = field.getText();
+            if (typed != null && !typed.isBlank())
+                values.put(name, QueryParameters.asValue(typed.trim()));
+        });
+        trigger.setDisable(true);
+        // The SAME mutex Run and Analyze take, not a button of its own. ClientRuntime wraps the process's
+        // single bus, so a statement started during a scenario is not a second connection: its
+        // try-with-resources closes the bus the scenario is still using, and both threads call
+        // CallerSession.restore on one session -- so a probe can be answered as the statement's caller
+        // while the table reports the scenario's. That is the identity leak this window is arranged
+        // against, and every other long path here takes this mutex.
+        scenarioRunning = true;
+        setBusy(true);
+        syncRerun();
+        ResultView view = targetView(false);
+        // WHICH HOST, on the strip, for the reason the terminal prints it before any count: this tool is
+        // pointed at production deliberately and legitimately, and what it must not do is look the same
+        // while doing it. The per-step callers are the table's own column -- a scenario has three -- but
+        // the host is one fact for the whole run, so the strip is where it belongs.
+        ServerEndpoint host = windowServer();
+        view.statement = scenario.name() + " — " + scenario.summary()
+                         + "\n\nasked on " + (host == null ? "(no server selected)" : host.describe());
+        view.statementIsExecutable = false;
+        // Cleared rather than left: targetView reuses the tab in front when it is not pinned, so a
+        // scenario run into a tab that last held a statement would otherwise keep THAT statement's
+        // caller on the strip — one name above a run that asked as three. The per-step callers are the
+        // table's own column, which is where a scenario's answer to "who asked" belongs.
+        view.origin = ResultOrigin.NONE;
+        view.originLive = false;
+        view.showStatement(showStatement.isSelected());
+        retitle(view, scenario.name(), "running…");
+        describe(view, "Running the '" + scenario.name() + "' scenario…");
+        List<String[]> rows = new java.util.ArrayList<>();
+        Tally tally = new Tally();
+        // Resolved on the FX thread above: the server box is a control and the worker must not touch it.
+        // It is also what lets a session-less scenario run at all -- no slot can say which host then.
+        ServerEndpoint windowEndpoint = host;
+        Thread worker = new Thread(() -> {
+            String failure = null;
+            try {
+                ScenarioRunner.run(scenario, Path.of("conf"), windowEndpoint, KbsDataSource.ID,
+                    timeoutMillis, values,
+                    endpoint -> KbsCliUiVariablesResolver.connect(endpoint, timeoutMillis),
+                    outcome -> {
+                        // An arm mismatch is the catalogue's own shape -- a front-office probe will be
+                        // skipped for every back-office caller, in every run, for ever -- so it is
+                        // counted rather than listed. Every other skip stays a row: "no value was given
+                        // for <eventId>" is a probe somebody MEANT to ask, and a table that swallowed
+                        // it would let a scenario report on half of itself.
+                        if (outcome.step().structural())
+                            tally.addNotApplicable();
+                        else {
+                            rows.add(rowOf(outcome));
+                            tally.add(outcome);
+                        }
+                    });
+            } catch (Exception e) {
+                failure = String.valueOf(e.getMessage());
+            }
+            String refusal = failure;
+            Platform.runLater(() -> {
+                results.getSelectionModel().select(view.tab);
+                view.showRows();
+                if (refusal != null && rows.isEmpty()) {
+                    view.clearRows();
+                    copy.setDisable(true);
+                    settled(view, scenario.name(), "refused");
+                    describe(view, "✖ " + refusal);
+                } else if (refusal != null) {
+                    // A run that BROKE PART WAY is not a short run. The rows collected before it stopped
+                    // are real, so they are shown -- but the tally below them would have read
+                    // "✓ 5 steps · 4 held" in green over a scenario that never reached step 6, with the
+                    // error printed nowhere. A scenario reporting on part of itself as though it were
+                    // the whole is the failure this panel hides arm mismatches carefully to avoid.
+                    Result partial = new Result(SCENARIO_COLUMNS, rows,
+                        rows.size() + " step" + (rows.size() == 1 ? "" : "s") + ", then it stopped",
+                        SCENARIO_COLUMNS.length - 1);
+                    show(view, partial);
+                    settled(view, scenario.name(), "stopped at " + rows.size());
+                    describe(view, PROBLEM_MARK + " The run stopped after " + rows.size() + " step"
+                             + (rows.size() == 1 ? "" : "s") + " of " + scenario.probes().size()
+                             + " probe" + (scenario.probes().size() == 1 ? "" : "s") + ": " + refusal
+                             + " — what is below is part of a run, not a result.");
+                } else {
+                    Result result = new Result(SCENARIO_COLUMNS, rows,
+                        rows.size() + " step" + (rows.size() == 1 ? "" : "s")
+                        + tally.notApplicableSuffix(),
+                        SCENARIO_COLUMNS.length - 1);
+                    show(view, result);
+                    settled(view, scenario.name(), tally.title());
+                    describe(view, tally.line(scenario.name(), rows.size()));
+                }
+                scenarioRunning = false;
+                setBusy(false);
+                syncRerun();
+                // Re-asked rather than assumed: the scenario selected NOW may not be the one that ran,
+                // and may hold no live session. Enabling it unconditionally offered a run that could only
+                // end in "refused", over a panel already saying "sign in first".
+                syncScenarioTrigger();
+            });
+        }, "kbs-ui-scenario");
+        // Daemon, like the query worker beside it. A window closed mid-scenario otherwise leaves the JVM
+        // alive while the thread goes on arming, reading and collecting plans against a real server for
+        // minutes, with nothing left on screen to show for any of it.
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    /**
+     * How many lines {@code text} takes when wrapped to {@code width}, in {@code font}.
+     *
+     * <p>Laid out by the toolkit's own text engine rather than guessed from a character count, so it is
+     * right for whatever font and size the theme is using. Returns 1 for a width nothing has laid out
+     * yet — the listener on the strip's width asks again the moment there is one.
+     */
+    private static int wrappedLines(String text, double width, javafx.scene.text.Font font) {
+        if (text == null || text.isEmpty() || width <= 0)
+            return 1;
+        javafx.scene.text.Text oneLine = new javafx.scene.text.Text("X");
+        oneLine.setFont(font);
+        double lineHeight = oneLine.getLayoutBounds().getHeight();
+        if (lineHeight <= 0)
+            return 1;
+        javafx.scene.text.Text whole = new javafx.scene.text.Text(text);
+        whole.setFont(font);
+        whole.setWrappingWidth(width);
+        return (int) Math.ceil(whole.getLayoutBounds().getHeight() / lineHeight);
+    }
+
+    private static final String[] SCENARIO_COLUMNS =
+        {"probe", "caller", "status", "count", "ms", "verdicts"};
+
+    /**
+     * What a scenario run amounts to — the thing a table of nine rows does not say.
+     *
+     * <h3>Why "nothing judged" is as loud as a violation</h3>
+     *
+     * <p>Not a style choice; it is the rule {@link Invariant.Verdict#describe} already sets, which
+     * prints {@code ??} as loudly as {@code FAIL} because "a rehearsal that quietly evaluated nothing
+     * and exited zero is exactly the shape of instrument this arc has already been misled by once". A
+     * window reporting nine green steps over nine invariants that all declined to judge would be that
+     * instrument again, in a nicer font.
+     *
+     * <p>The words are about the INVARIANTS, not about the project. "held" and "violated" say what the
+     * comparisons did; whether that is good news depends on the scenario, and each scenario's own
+     * summary — on the strip above the result — is where that is said. A violation in
+     * {@code in-progress} is work not finished; the same violation in {@code enforced} is a control
+     * that has slipped.
+     */
+    private static final class Tally {
+
+        private int held, violated, notEvaluated, notApplicable, failed;
+
+        void add(ScenarioRunner.Outcome outcome) {
+            // A step that BROKE carries no verdicts, so held/violated/notEvaluated would all stay as they
+            // were and a run where most steps threw still reported "✓ N held" in green.
+            if (outcome.status() == ScenarioRunner.Status.FAILED)
+                failed++;
+            for (Invariant.Verdict verdict : outcome.verdicts())
+                switch (verdict.outcome()) {
+                    case HOLDS -> held++;
+                    case VIOLATED -> violated++;
+                    case NOT_EVALUATED -> notEvaluated++;
+                }
+        }
+
+        /**
+         * One more step the catalogue never applies to this caller.
+         *
+         * <p>Counted rather than shown, and counted rather than dropped. The table leaves these out
+         * because they are the same four rows every run and reading past them is how somebody learns
+         * to read past the skips that matter; the count stays because "9 steps" turning into "5 steps"
+         * with nothing to say where the other four went is the kind of quiet subtraction this arc is
+         * supposed to be an instrument against.
+         */
+        void addNotApplicable() {
+            notApplicable++;
+        }
+
+        /** For a row count, when there is anything to add to it. */
+        String notApplicableSuffix() {
+            return notApplicable == 0 ? "" : " (+" + notApplicable + " n/a)";
+        }
+
+        private boolean judgedNothing() {
+            return held == 0 && violated == 0;
+        }
+
+        /** Short enough for a tab. */
+        String title() {
+            if (violated > 0)
+                return violated + " violated";
+            if (failed > 0)
+                return failed + " broke";
+            return judgedNothing() ? "nothing judged" : held + " held";
+        }
+
+        /**
+         * The whole count for the status bar, marked as a problem when it is one.
+         *
+         * <p>The mark is what turns the bar red, so it goes on a violation AND on a run that judged
+         * nothing — the second being the one somebody would otherwise read as a pass.
+         */
+        String line(String scenario, int steps) {
+            String counts = steps + " step" + (steps == 1 ? "" : "s") + " · " + scenario
+                            + " · " + held + " held, " + violated + " violated, "
+                            + notEvaluated + " not evaluated"
+                            + (notApplicable == 0 ? ""
+                               : " · " + notApplicable + " not applicable to this caller's arm")
+                            + (failed == 0 ? "" : " · " + failed + " broke");
+            if (violated > 0)
+                return PROBLEM_MARK + " " + counts;
+            if (failed > 0)
+                return PROBLEM_MARK + " " + counts + " · " + failed + " step"
+                       + (failed == 1 ? "" : "s") + " broke in this tool, so this run is incomplete";
+            if (judgedNothing())
+                return PROBLEM_MARK + " " + counts
+                       + " — nothing was judged, which is not a pass";
+            return SUCCESS_MARK + " " + counts;
+        }
+    }
+
+    /**
+     * A result cell that can be read even when the column is too narrow for it.
+     *
+     * <h3>The tooltip is the whole point</h3>
+     *
+     * <p>A table of results is mostly columns that do not fit: an e-mail, a refusal that runs to a
+     * sentence, a verdict carrying the two numbers it compared. The width is shared out by what the
+     * headers and the first rows ask for, so the interesting cell is frequently the truncated one — and
+     * a value you can see three characters of is a value you cannot check. Hovering gives the whole of
+     * it, wrapped, rather than making somebody widen a column to read one line.
+     *
+     * <p>One {@link Tooltip} per cell, re-texted as the cell is recycled, rather than a new one per
+     * update: a TableView builds a cell per visible row and reuses it for every row that scrolls
+     * through, so allocating there is allocating per scroll tick.
+     *
+     * <p>It shows what is already on screen, only in full — the rows themselves are what the anonymous
+     * speed bump gates, and it gates them before any of this.
+     *
+     * @param coloured whether this column carries verdict marks and should be drawn in their colours
+     */
+    private static TableCell<String[], String> readableCell(boolean coloured) {
+        Tooltip tooltip = new Tooltip();
+        tooltip.setWrapText(true);
+        tooltip.setMaxWidth(520);
+        return new TableCell<>() {
+            @Override
+            protected void updateItem(String value, boolean empty) {
+                super.updateItem(value, empty);
+                setText(empty ? null : value);
+                if (empty || value == null || value.isBlank()) {
+                    setTooltip(null);
+                } else {
+                    tooltip.setText(value);
+                    setTooltip(tooltip);
+                }
+                // Re-decided per cell rather than cached: a theme flip rebuilds nothing here, and a
+                // verdict left in the other theme's red is the one thing on screen that would be
+                // hardest to see. Untouched for every other column, so ordinary results keep the text
+                // colour the theme gives them.
+                if (coloured)
+                    setTextFill(empty || value == null ? Theme.plain() : markColour(value));
+            }
+        };
+    }
+
+    /** Green for held, red for violated, blue for a verdict nobody could reach. */
+    private static javafx.scene.paint.Color markColour(String cell) {
+        // CONTAINS, not startsWith, and the worst mark in the cell decides. One cell holds every verdict
+        // a probe carries: conversations-for-event has three, so a caller correctly bounded by
+        // NEVER_WIDER and over-restricted by EQUAL_WHERE_GRANTED produces "✓ … ✖ …". Keyed on the first
+        // mark, that whole cell -- the violation included -- was drawn green, and the row the eye lands
+        // on contradicted the red status bar above it.
+        if (cell.contains(PROBLEM_MARK))
+            return Theme.badMark();
+        if (cell.contains(UNJUDGED_MARK))
+            return Theme.unjudged();
+        if (cell.contains(SUCCESS_MARK))
+            return Theme.goodMark();
+        return Theme.plain();
+    }
+
+    private static String[] rowOf(ScenarioRunner.Outcome outcome) {
+        StringBuilder verdicts = new StringBuilder();
+        for (Invariant.Verdict verdict : outcome.verdicts()) {
+            if (verdicts.length() > 0)
+                verdicts.append("   ·   ");
+            // describe(), not the enum name: the DETAIL is the point. "14001 <= 59860" is the
+            // measurement; "HOLDS NEVER_WIDER" is a label for it, and a column of labels is a column
+            // somebody has to take on trust. Its own "ok"/"FAIL"/"??" is swapped for a mark the eye
+            // finds without reading, and the colour is applied by the cell -- see markColour.
+            String written = verdict.describe().strip();
+            String mark = switch (verdict.outcome()) {
+                case HOLDS -> SUCCESS_MARK;
+                case VIOLATED -> PROBLEM_MARK;
+                case NOT_EVALUATED -> UNJUDGED_MARK;
+            };
+            verdicts.append(mark).append(' ')
+                    .append(written.replaceFirst("^(ok|FAIL|\\?\\?)\\s*", ""));
+        }
+        return new String[]{
+            outcome.step().probe().name(),
+            // The baseline says so HERE rather than only in the verdict's detail: it is the row every
+            // other row is measured against, and the "?" beside it is explained by being one.
+            outcome.step().callerLabel() + (outcome.step().baseline() ? "  (baseline)" : ""),
+            outcome.status().name() + (outcome.note() == null ? "" : ": " + outcome.note()),
+            outcome.count() == null ? "" : String.valueOf(outcome.count()),
+            outcome.status() == ScenarioRunner.Status.SKIPPED ? "" : String.valueOf(outcome.millis()),
+            verdicts.toString()};
+    }
+
+    /**
      * What Rerun does: where the answer lands, and who asks it.
      *
      * <h3>Why these two are preferences and Pin is not</h3>
@@ -1553,7 +2151,7 @@ public final class KbsCliUiApplication extends Application {
         if (caveat != null)
             caveat.setStyle("-fx-text-fill: " + Theme.muted() + ";");
         for (Label quiet : new Label[]{settingsNote, anonymousRowsState, rememberedState, caretPosition,
-                                       rerunNote})
+                                       rerunNote, scenarioNotes, probeNotes})
             if (quiet != null)
                 quiet.setStyle("-fx-text-fill: " + Theme.muted() + ";");
         // A refusal already on screen keeps the colours it was drawn in, so it is re-stated here --
@@ -1592,7 +2190,7 @@ public final class KbsCliUiApplication extends Application {
         }
         openPanel = tool;
         layout.savePanel(tool);
-        panelHolder.setCenter("settings".equals(tool) ? settingsPanel : domainPanel);
+        panelHolder.setCenter(panelFor(tool));
         if (showing)
             syncTools(true);
         else
@@ -1606,13 +2204,39 @@ public final class KbsCliUiApplication extends Application {
      * handler that called it.
      */
     private void syncTools(boolean showing) {
-        boolean settings = "settings".equals(openPanel);
-        domainTool.setSelected(showing && !settings);
-        settingsTool.setSelected(showing && settings);
-        domainTool.setTooltip(new Tooltip(showing && !settings ? "Hide the Domain panel" : "Show the Domain panel"));
-        settingsTool.setTooltip(new Tooltip(showing && settings ? "Hide Settings" : "Show Settings"));
+        // Named, not a pair of booleans. With two tools "not settings" meant domain, and a third would
+        // silently have been domain as well -- a tool bar whose whole job is saying which view you are
+        // looking at cannot afford a default that is also an answer.
+        domainTool.setSelected(showing && PANEL_DOMAIN.equals(openPanel));
+        probesTool.setSelected(showing && PANEL_PROBES.equals(openPanel));
+        settingsTool.setSelected(showing && PANEL_SETTINGS.equals(openPanel));
+        domainTool.setTooltip(new Tooltip(domainTool.isSelected()
+            ? "Hide the Domain panel" : "Show the Domain panel"));
+        probesTool.setTooltip(new Tooltip(probesTool.isSelected()
+            ? "Hide the read-scope probes" : "Show the read-scope probes"));
+        settingsTool.setTooltip(new Tooltip(settingsTool.isSelected() ? "Hide Settings" : "Show Settings"));
         styleTools();
-        panelTitle.setText(settings ? "Settings" : domainTitle);
+        panelTitle.setText(titleOfPanel(openPanel));
+    }
+
+    private static final String PANEL_DOMAIN = "domain", PANEL_PROBES = "probes",
+                                PANEL_SETTINGS = "settings";
+
+    /** Which view a remembered panel name means — anything unrecognised falls back to the domain. */
+    private javafx.scene.Node panelFor(String tool) {
+        if (PANEL_SETTINGS.equals(tool))
+            return settingsPanel;
+        if (PANEL_PROBES.equals(tool))
+            return probesPanel;
+        return domainPanel;
+    }
+
+    private String titleOfPanel(String tool) {
+        if (PANEL_SETTINGS.equals(tool))
+            return "Settings";
+        if (PANEL_PROBES.equals(tool))
+            return "Read scope";
+        return domainTitle;
     }
 
     /**
@@ -1623,7 +2247,7 @@ public final class KbsCliUiApplication extends Application {
      * theme has, without either needing to know what the other knows.
      */
     private void styleTools() {
-        for (ToggleButton tool : new ToggleButton[]{domainTool, settingsTool}) {
+        for (ToggleButton tool : new ToggleButton[]{domainTool, probesTool, settingsTool}) {
             String fill = tool.isSelected()
                 ? "-fx-background-color: " + Theme.toolSelected() + "; -fx-background-radius: 5;"
                 : "-fx-background-color: transparent;";
@@ -1650,15 +2274,16 @@ public final class KbsCliUiApplication extends Application {
         // be overwritten here: the tooltip said "Show the Domain panel" at startup while the panel was
         // showing, because a default set afterwards wins however correct the thing it replaced was.
         domainTool.setGraphic(Icons.domain(18));
+        probesTool.setGraphic(Icons.probes(18));
         settingsTool.setGraphic(Icons.settings(18));
-        for (ToggleButton tool : new ToggleButton[]{domainTool, settingsTool}) {
+        for (ToggleButton tool : new ToggleButton[]{domainTool, probesTool, settingsTool}) {
             tool.setPrefSize(32, 32);
             tool.setMinSize(32, 32);
             tool.setMaxSize(32, 32);
             // Focus is painted by styleTools(), so it has to be told when focus moves.
             tool.focusedProperty().addListener((o, was, focused) -> styleTools());
         }
-        toolBar = new HBox(new VBox(4, domainTool, settingsTool));
+        toolBar = new HBox(new VBox(4, domainTool, probesTool, settingsTool));
         ((VBox) toolBar.getChildren().get(0)).setAlignment(Pos.TOP_CENTER);
         toolBar.setPadding(new Insets(6, 4, 6, 4));
         restyleToolBar();
@@ -1738,7 +2363,9 @@ public final class KbsCliUiApplication extends Application {
         // refresh — and the probe caught the second forgetting: Sign out stayed enabled on the anonymous
         // caller, where it does nothing. A button that looks live and is not is worse than one that is
         // absent, because the next thing it teaches is that the others may be lying too.
-        signOut.setDisable(anonymousCaller || selectedSlot == null);
+        // THREE reasons, composed. The first is the mutex: a run in flight owns the process's identity,
+        // and signing out would end the session it is reading with. The other two are this button's own.
+        signOut.setDisable(sessionBusy || anonymousCaller || selectedSlot == null);
         try {
             ServerEndpoint named = windowServer();
             // Locked once the bus is up: a process talks to one server, so the control stops offering a
@@ -2315,6 +2942,7 @@ public final class KbsCliUiApplication extends Application {
         // what one half of it costs.
         ResultView view = targetView(false);
         view.statement = statement;
+        view.statementIsExecutable = true;   // this tab may last have held a scenario
         // The check above has already refused the case where the two identities are on different
         // servers, so the administrator's endpoint IS the host the plan was taken from. The identity
         // recorded is the caller UNDER TEST, whose plan this is, not the administrator who collected it.
@@ -2475,6 +3103,7 @@ public final class KbsCliUiApplication extends Application {
         ResultView view = currentView();
         rerun.setDisable(!ResultRules.offersRerun(!run.isDisabled(),
                                                   view != null && !view.statement.isBlank(),
+                                                  view != null && view.statementIsExecutable,
                                                   rerunUsesCurrentSession,
                                                   view != null && view.originLive));
     }
@@ -2487,11 +3116,30 @@ public final class KbsCliUiApplication extends Application {
         syncRerun();
     }
 
-    /** Both buttons, so an analysis and a run cannot interleave on one connection. */
+    /**
+     * Every path that would move the process's identity, for as long as one is using it.
+     *
+     * <p>Not just the two buttons. {@code ClientSideStateSession} is per process, and a scenario holds it
+     * for minutes while switching caller per step — so Sign out (which restores a slot, then ends that
+     * session on the server) and the picker (which can open a sign-in that mints a new token) would both
+     * mutate it underneath a run in flight. Landing between {@code becomeCaller} and the read, that gives
+     * a count answered as one caller and reported under another's name, which is the single failure this
+     * window is arranged to prevent: a plausible number from the wrong caller looks exactly like a
+     * plausible number from the right one.
+     *
+     * <p>Sign out's own rule is composed rather than overwritten — see {@link #showCaller} — so releasing
+     * the mutex does not re-enable it on the anonymous caller.
+     */
     private void setBusy(boolean busy) {
+        sessionBusy = busy;
         run.setDisable(busy);
         analyze.setDisable(busy);
+        slotPicker.setDisable(busy);
+        showCaller();
     }
+
+    /** Whether something is holding the process-wide session. Read by {@link #showCaller}. */
+    private boolean sessionBusy;
 
     /** Runs off the UI thread, because a bus call blocks and a frozen window tells the operator nothing. */
     private void runStatement() {
@@ -2695,6 +3343,7 @@ public final class KbsCliUiApplication extends Application {
             // it, so a pinned tab is never overwritten -- see ResultRules.opensNewTab.
             ResultView view = i == 0 ? targetView(intoNewTab) : addView();
             view.statement = bound.get(i).statement();
+            view.statementIsExecutable = true;   // this tab may last have held a scenario
             // NOW, not when Copy is pressed: this is the one moment the picker is guaranteed to name the
             // caller these results come from.
             captureOrigin(view);
@@ -2796,7 +3445,16 @@ public final class KbsCliUiApplication extends Application {
         worker.start();
     }
 
-    private record Result(String[] headers, java.util.List<String[]> rows, String note) {
+    /**
+     * @param verdictColumn the column whose cells carry a verdict mark and are coloured by it, or -1
+     *                      for every ordinary result — which is all of them except a scenario run
+     */
+    private record Result(String[] headers, java.util.List<String[]> rows, String note,
+                          int verdictColumn) {
+
+        Result(String[] headers, java.util.List<String[]> rows, String note) {
+            this(headers, rows, note, -1);
+        }
     }
 
     /** A bound value, short enough for a status bar. */
@@ -3049,6 +3707,8 @@ public final class KbsCliUiApplication extends Application {
             TableColumn<String[], String> column = new TableColumn<>(result.headers[c]);
             column.setCellValueFactory(features -> new SimpleStringProperty(
                 index < features.getValue().length ? features.getValue()[index] : ""));
+            boolean coloured = index == result.verdictColumn();
+            column.setCellFactory(ignored -> readableCell(coloured));
             column.setPrefWidth(preferredWidth(result.headers[c], result.rows, c));
             columns.add(column);
         }

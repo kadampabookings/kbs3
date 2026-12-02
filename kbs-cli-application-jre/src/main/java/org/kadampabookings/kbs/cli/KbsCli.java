@@ -37,8 +37,13 @@ import org.jline.terminal.Terminal;
 import org.jline.terminal.TerminalBuilder;
 import org.kadampabookings.kbs.cli.readscope.Invariant;
 import org.kadampabookings.kbs.cli.readscope.Probe;
+import org.kadampabookings.kbs.cli.readscope.ReadPolicy;
 import org.kadampabookings.kbs.cli.readscope.Probes;
 import org.kadampabookings.kbs.cli.readscope.RehearsalMatrix;
+import org.kadampabookings.kbs.cli.readscope.Scenario;
+import org.kadampabookings.kbs.cli.readscope.ScenarioPlan;
+import org.kadampabookings.kbs.cli.readscope.ScenarioRunner;
+import org.kadampabookings.kbs.cli.readscope.Scenarios;
 
 import java.io.Console;
 import java.io.IOException;
@@ -148,6 +153,13 @@ public final class KbsCli {
                 System.out.println(RehearsalMatrix.plan());
                 yield EXIT_OK;
             }
+            case "scenarios" -> {
+                System.out.println("Scenarios:\n");
+                for (Scenario scenario : Scenarios.all())
+                    System.out.println("  " + scenario.describe() + "\n");
+                yield EXIT_OK;
+            }
+            case "scenario" -> scenario(rest);
             case "signin" -> signIn(rest);
             case "device-login" -> deviceLogin(rest);
             case "guest" -> guestLogin(rest);
@@ -161,8 +173,9 @@ public final class KbsCli {
             case "analyze" -> analyzeStatement(rest);
             case "repl" -> repl(rest);
             default -> throw new IllegalArgumentException(
-                "Unknown command '" + command + "'. Try: help, probes, rehearsal, signin, device-login, guest,"
-                + " status, as, describe, probe, query, analyze, repl, signout, forget-history.");
+                "Unknown command '" + command + "'. Try: help, probes, scenarios, rehearsal, signin,"
+                + " device-login, guest, status, as, describe, probe, scenario, query, analyze, repl,"
+                + " signout, forget-history.");
         };
     }
 
@@ -870,6 +883,208 @@ public final class KbsCli {
         "This is the MODEL, not the database: a table with no entity class (series, mate_invite_token,"
         + " webauthn_credential, bo_device) is absent here entirely. For the tables themselves see"
         + " scripts/kbs-database-structure.sql.";
+
+    /**
+     * Runs a named scenario: its probes, as its callers, judged where they can be judged.
+     *
+     * <h3>What this command does not take</h3>
+     *
+     * <p>No {@code --as} and no {@code --anonymous}. A scenario NAMES its callers, and an option that
+     * quietly overrode them would turn "these probes as these three" into something else under the same
+     * name — which is the one thing a tool whose whole job is saying who asked must not do. To ask a
+     * probe as somebody else, ask the probe: {@code probe <name> --as <slot>} exists for exactly that.
+     *
+     * <p>Parameter values ARE taken, because the event a question is asked about belongs to the run and
+     * not to the catalogue. Every probe's parameter names become options, so a parameter added to a
+     * probe needs no second edit here.
+     *
+     * <h3>{@code --dry-run}</h3>
+     *
+     * <p>Prints the plan and asks nothing. An analysing scenario over three callers is upwards of thirty
+     * round trips with a minute's arm on each, so "what would this do" is a question worth being able to
+     * ask before spending that — and it is the only half of a run that works with nothing signed in.
+     */
+    private static int scenario(String[] args) throws Exception {
+        CliArgs.Spec spec = specFor("scenario");
+        for (Probe anyProbe : Probes.all())
+            for (String parameter : anyProbe.parameters())
+                spec.option(parameter);
+        CliArgs parsed = spec.parse(args);
+        refuseStrayWords(parsed, "scenario", 1);
+
+        String name = parsed.positional(0, null);
+        if (name == null)
+            throw new IllegalArgumentException("Which scenario? One of: " + Scenarios.names()
+                                               + ". 'scenarios' describes each one.");
+        Scenario scenario = Scenarios.byName(name);
+        if (scenario == null)
+            throw new IllegalArgumentException("No scenario called '" + name + "'. One of: "
+                                               + Scenarios.names() + ".");
+
+        Map<String, Object> values = new LinkedHashMap<>();
+        for (Probe anyProbe : scenario.probes())
+            for (String parameter : anyProbe.parameters()) {
+                String supplied = parsed.value(parameter, null);
+                if (supplied != null)
+                    values.put(parameter, asParameter(supplied));
+            }
+
+        Path confDirectory = confDirectory(parsed);
+        long now = System.currentTimeMillis();
+        System.out.println(scenario.describe());
+        System.out.println();
+
+        if (parsed.flag("dry-run")) {
+            printPlan(scenario, confDirectory, values, now);
+            return EXIT_OK;
+        }
+
+        // --server matters only for a scenario with no slots to take a host from, so it is OPTIONAL here
+        // and parsed only when given. endpointOf refuses null, which turned every scenario -- including
+        // the ones that take their host from a signed-in slot, as they always have -- into "'null' is
+        // not a server this tool can parse".
+        String askedServer = parsed.value("server", null);
+        ServerEndpoint asked = askedServer == null ? null : endpointOf(askedServer);
+        String missing = ScenarioRunner.missingPreconditions(scenario, confDirectory, asked, now);
+        if (missing != null) {
+            // REFUSED before anything is asked, never half-run. A scenario that discovered on probe
+            // seven that a slot had lapsed would report a verdict drawn from fewer callers than it
+            // names, which reads exactly like a pass.
+            System.out.println("✖ " + missing);
+            System.out.println();
+            printPlan(scenario, confDirectory, values, now);
+            return EXIT_ERROR;
+        }
+
+        boolean confirmed = parsed.flag("confirm-personal-data");
+        // A plan carries bound VALUES in clear -- Index Cond: (lower(email) = '...') -- so it is personal
+        // data leaving the database by the same door rows use, and this output goes into a terminal
+        // somebody is keeping. Counts and timings are free; the SQL and the plan are not.
+        if (scenario.analyses() && !confirmed)
+            System.out.println("Plans are summarised only. The SQL and the plan carry bound values in"
+                + " clear, so pass --confirm-personal-data to print them.\n");
+
+        int[] tally = new int[4];   // asked, refused, skipped, failed
+        // Counted apart from the four above, and not printed line by line: a probe skipped because the
+        // caller is on the other arm is the catalogue's shape, identical in every run, and a reader who
+        // learns to skim four such lines skims the fifth, which might have been "no value was given for
+        // <eventId>". The total still has to account for them, so they are counted, not dropped.
+        int[] notApplicable = {0};
+        boolean[] anyViolation = {false};
+        boolean[] anyEvaluated = {false};
+        // WHICH HOST, before any count. A transcript of a staging run and a production run were
+        // otherwise identical apart from the numbers, and this tool is pointed at production
+        // deliberately and legitimately -- what it must not do is look the same while doing it.
+        ServerEndpoint where = ScenarioRunner.serverFor(scenario, confDirectory, asked, now);
+        System.out.println("server   " + (where == null ? "(unknown)" : where.describe())
+                           + (ServerEndpoint.isRecognisedEnvironment(
+                                  where == null ? null : where.describe())
+                              ? "" : "  — not a host this tool recognises"));
+        System.out.println();
+        List<ScenarioRunner.Outcome> outcomes = ScenarioRunner.run(
+            scenario, confDirectory, asked, DATA_SOURCE_ID, timeout(parsed), values,
+            endpoint -> ClientRuntime.connect(endpoint, DATA_SOURCE_ID, timeout(parsed)),
+            outcome -> {
+                if (outcome.step().structural()) {
+                    notApplicable[0]++;
+                    return;
+                }
+                printOutcome(outcome, scenario.analyses() && confirmed);
+                tally[outcome.status().ordinal()]++;
+                if (outcome.violated())
+                    anyViolation[0] = true;
+                if (outcome.verdicts().stream()
+                           .anyMatch(v -> v.outcome() != Invariant.Verdict.Outcome.NOT_EVALUATED))
+                    anyEvaluated[0] = true;
+            });
+
+        System.out.println();
+        System.out.println(outcomes.size() + " step" + (outcomes.size() == 1 ? "" : "s") + ": "
+            + tally[ScenarioRunner.Status.ASKED.ordinal()] + " asked, "
+            + tally[ScenarioRunner.Status.REFUSED.ordinal()] + " refused, "
+            + tally[ScenarioRunner.Status.SKIPPED.ordinal()] + " skipped, "
+            + tally[ScenarioRunner.Status.FAILED.ordinal()] + " failed"
+            + (notApplicable[0] == 0 ? "."
+               : ", " + notApplicable[0] + " not applicable to the caller's arm (not listed above;"
+                 + " --dry-run lists them)."));
+        // Three endings, and the third is the one that matters most. A violation is a finding. A run
+        // where NOTHING could be judged is not a pass -- it is the silence this arc was misled by, and
+        // the exit code says so rather than letting a green zero stand for it. A skip is not a failure:
+        // a probe nobody could ask is a question nobody asked, and a refusal is frequently the right
+        // answer.
+        if (anyViolation[0])
+            return EXIT_VIOLATED;
+        // A STEP THAT BROKE IS NOT A STEP THAT PASSED. These are this tool's own failures -- a bad
+        // parameter, a restore that threw, a result of the wrong shape -- and they carry no verdicts, so
+        // without this a run where six of nine steps threw and three held exited 0 and a pipeline went
+        // green over it.
+        if (tally[ScenarioRunner.Status.FAILED.ordinal()] > 0) {
+            System.out.println(tally[ScenarioRunner.Status.FAILED.ordinal()]
+                + " step(s) broke in this tool, so this run is incomplete whatever the verdicts say.");
+            return EXIT_ERROR;
+        }
+        if (!anyEvaluated[0]) {
+            System.out.println("Nothing was judged: every invariant answered that it could not be"
+                + " evaluated, or no probe carried one. That is not a pass.");
+            return EXIT_NOTHING_EVALUATED;
+        }
+        return EXIT_OK;
+    }
+
+    /** What the scenario would ask, and what it would not — the half that needs no server. */
+    private static void printPlan(Scenario scenario, Path confDirectory, Map<String, Object> values,
+                                  long nowMillis) {
+        Map<String, Audience> arms = new LinkedHashMap<>();
+        SessionCache cache = new SessionCache(confDirectory);
+        for (String slot : scenario.requiredSlots())
+            try {
+                SessionCache.Entry entry = cache.load(nowMillis, slot);
+                if (entry != null)
+                    arms.put(slot, entry.audience());
+            } catch (Exception unreadable) {
+                // Left absent, which the plan reports as "holds no live session" -- the same words the
+                // precondition uses, and never anything read out of the file.
+            }
+        List<ScenarioPlan.Step> steps = ScenarioPlan.of(scenario, arms, values);
+        System.out.println("Plan — " + ScenarioPlan.askable(steps) + " of " + steps.size()
+                           + " steps would ask:");
+        for (ScenarioPlan.Step step : steps)
+            System.out.println("  " + (step.skipped() ? "–" : "•") + " " + step.probe().name()
+                               + "  as " + step.callerLabel()
+                               + (step.baseline() ? "  (baseline)" : "")
+                               + (step.skipped() ? "\n      skipped: " + step.skip() : ""));
+    }
+
+    private static void printOutcome(ScenarioRunner.Outcome outcome, boolean showPlan) {
+        ScenarioPlan.Step step = outcome.step();
+        String head = "  " + step.probe().name() + "  as " + step.callerLabel();
+        switch (outcome.status()) {
+            case SKIPPED -> System.out.println(head + "  — skipped: " + outcome.note());
+            case FAILED -> System.out.println(head + "  — ✖ this tool broke: " + outcome.note());
+            case REFUSED -> System.out.println(head + "  — refused by the server: " + outcome.note());
+            case ASKED -> System.out.println(head + "  — " + outcome.count() + " ("
+                                             + outcome.millis() + " ms)");
+        }
+        for (Invariant.Verdict verdict : outcome.verdicts())
+            System.out.println("      " + verdict.describe());
+        if (showPlan && outcome.capture() != null && outcome.capture().ready()) {
+            // STATED, not compared. The capture says who the server collected it for, and that is the
+            // authority: an arm that timed out leaves its plan uncollected and the NEXT step's read of
+            // the same DQL picks the earlier one up, so a super administrator's unscoped plan can print
+            // under a scoped caller's name. But capture.caller() is a server principal and
+            // step.callerLabel() is a slot name, so comparing them would differ on every single step and
+            // a warning that always fires is a warning nobody reads. Printing the server's own answer
+            // beside the step's lets the reader see a mismatch without this guessing at one.
+            String collectedFor = outcome.capture().caller();
+            if (collectedFor != null && !collectedFor.isBlank())
+                System.out.println("      collected for " + collectedFor
+                                   + "  (this step asked as " + step.callerLabel() + ")");
+            System.out.println("      -- SQL the server produced, read scope included");
+            System.out.println("      " + outcome.capture().sql());
+            System.out.println("      -- EXPLAIN (ANALYZE, BUFFERS)");
+            System.out.println("      " + outcome.capture().plan());
+        }
+    }
 
     private static int probe(String[] args) throws Exception {
         CliArgs.Spec spec = specFor("probe");
@@ -1589,8 +1804,9 @@ public final class KbsCli {
      * <p>{@code quit} and {@code exit} exist only at this prompt, and the check knows that.
      */
     static final List<String> REPL_COMMANDS =
-        List.of("help", "probes", "rehearsal", "signin", "device-login", "guest", "signout", "status",
-                "as", "describe", "probe", "query", "analyze", "forget-history", "table", "quit", "exit");
+        List.of("help", "probes", "scenarios", "rehearsal", "signin", "device-login", "guest", "signout",
+                "status", "as", "describe", "probe", "scenario", "query", "analyze", "forget-history",
+                "table", "quit", "exit");
 
     /** The options a bare statement would swallow, in the order a reader would try them. */
     private static final List<String> QUERY_OPTIONS =
@@ -2525,6 +2741,7 @@ public final class KbsCli {
     static final Map<String, Map<String, Arity>> ACCEPTED_ARGUMENTS = Map.ofEntries(
         Map.entry("help", Map.of()),
         Map.entry("probes", Map.of()),
+        Map.entry("scenarios", Map.of()),
         Map.entry("rehearsal", Map.of()),
         // No options, not even the common ones: it reads a resource in this build, so there is no
         // server to name, no session to pick and no timeout to wait for.
@@ -2536,6 +2753,14 @@ public final class KbsCli {
         Map.entry("status", common(Map.of("anonymous", Arity.FLAG))),
         Map.entry("as", common(Map.of())),
         Map.entry("forget-history", common(Map.of())),
+        // No --as, no --audience and no --anonymous: a scenario NAMES its callers, and a flag that
+        // quietly overrode them would turn "run these probes as these three" into something else wearing
+        // the same name. The comment alone used to say this while common() injected --as anyway, so
+        // `scenario enforced --as fo` parsed, was discarded, and ran as bo, fo AND a platform super
+        // administrator -- and `describe()` advertised the option in its own error message. This tool's
+        // rule for exactly that: "an option that is quietly ignored is worse than one that is refused".
+        Map.entry("scenario", withoutCaller(Map.ofEntries(
+            Map.entry("confirm-personal-data", Arity.FLAG), Map.entry("dry-run", Arity.FLAG)))),
         Map.entry("probe", common(Map.ofEntries(
             Map.entry("caller", Arity.OPTION), Map.entry("limit", Arity.OPTION),
             Map.entry("offset", Arity.OPTION), Map.entry("table", Arity.OPTION),
@@ -2561,6 +2786,14 @@ public final class KbsCli {
             Map.entry("table", Arity.OPTION)))));
 
     /** The arguments nearly every command takes, plus whatever is particular to one. */
+    /** The common options MINUS the two that would choose a caller — see the scenario entry for why. */
+    private static Map<String, Arity> withoutCaller(Map<String, Arity> particular) {
+        Map<String, Arity> all = new LinkedHashMap<>(common(particular));
+        all.remove("as");
+        all.remove("audience");
+        return all;
+    }
+
     private static Map<String, Arity> common(Map<String, Arity> particular) {
         Map<String, Arity> all = new LinkedHashMap<>();
         all.put("server", Arity.OPTION);
@@ -2779,17 +3012,14 @@ public final class KbsCli {
      * {@code DeviceLoginGatewayCheck} already uses to hold a gateway's outcome codes against the migration
      * that defines them.
      */
-    static final String READ_POLICY_REFUSAL = "This query needs a signed-in caller";
+    static final String READ_POLICY_REFUSAL = ReadPolicy.REFUSAL;
 
     /** What a refused read records: distinct from a failure's -1 and from a genuine count of 0. */
     static final long REFUSED_IN_LOG = -2;
 
     /** Whether this failure is the read policy turning the caller away, rather than anything going wrong. */
     static boolean isReadPolicyRefusal(Throwable failure) {
-        for (Throwable t = failure; t != null; t = t.getCause())
-            if (t.getMessage() != null && t.getMessage().contains(READ_POLICY_REFUSAL))
-                return true;
-        return false;
+        return ReadPolicy.isRefusal(failure);
     }
 
     private static Object[] parametersFor(Probe probe, CliArgs parsed) {
@@ -3059,6 +3289,7 @@ public final class KbsCli {
             USAGE
               help                     this
               probes                   the probe catalogue, with each statement
+              scenarios                the named groups of probes, and who each asks as
               rehearsal                the rehearsal matrix and the order of runs
               describe [<name>]        the classes a statement may name, or one class's fields: name,
                                        column, type and what a foreign key points at. Reads the model
@@ -3108,6 +3339,19 @@ public final class KbsCli {
                            --anonymous runs the probe with NO session, for the probes that
                            measure what a signed-out visitor may read. It takes no --audience,
                            no --caller and no --as-baseline, and the session cache is not opened.
+              scenario <name> [--<param> <value>] [--dry-run] [--confirm-personal-data]
+                           runs a named group of probes as the callers the SCENARIO names, and
+                           judges each answer. It takes no --as and no --anonymous: a scenario
+                           names its own callers, and an option that overrode them would turn
+                           "these probes as these three" into something else under the same name.
+                           Sign the named slots in first; 'scenarios' says which they are.
+                           --dry-run prints what it would ask and asks nothing, which is the only
+                           half that works with nobody signed in.
+                           --confirm-personal-data prints the SQL and plans of an analysing
+                           scenario: a plan carries bound values in clear, so it is personal data
+                           leaving the database by the same door rows use.
+                           Exit 1 if an invariant was violated, 3 if NOTHING could be judged -
+                           which is not a pass - and 2 if it could not run at all.
               guest        [--audience <arm>, default front-office]
                signs in as a GUEST — the identity a booking's cart link buys, which is
                            neither a signed-in person nor nobody. The read rules govern "a caller
