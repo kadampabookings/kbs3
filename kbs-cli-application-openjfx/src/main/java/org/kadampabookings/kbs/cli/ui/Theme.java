@@ -142,6 +142,27 @@ final class Theme {
         "  -fx-faint-focus-color: #3d7eb522;",
         "  -fx-selection-bar: #2675bf;",
         "  -fx-selection-bar-non-focused: #4a4d4f;",
+        "}",
+        // The editor is not an ordinary control: its caret, selection and current-line band are Paths
+        // built by the rich-text skin, with their own style classes and their own paint. Modena's
+        // variables do not reach them, so a dark window had a BLACK caret on a near-black editor and a
+        // pale cyan selection under pale text -- the two places in this window where you cannot see
+        // what you are doing. Scoped to .code-area so ordinary text fields keep the caret Modena
+        // already derives for them.
+        ".code-area .caret {",
+        "  -fx-stroke: #FFFFFF;",                 // a caret is one hair wide; anything softer disappears
+        "}",
+        ".code-area .selection-highlight {",
+        // 1.7:1 against the editor's #2b2b2b, so the band is plainly there, and 4.4:1 for ordinary text
+        // drawn on top of it, so the words inside a selection stay words. Pushing it darker for the text
+        // makes the selection itself vanish -- the two pull against each other and this is the balance.
+        "  -fx-fill: #264F78;",
+        "}",
+        ".code-area .caret-line {",
+        // Not switched on today (highlightCurrentParagraph is left at its default), but the Path exists
+        // and is painted #e7f6fb -- so without this, turning it on would lay a near-white band across
+        // the statement. Styled now because the person who enables it will not be looking for this.
+        "  -fx-fill: #323232;",
         "}");
 
     private static final String DARK_URI = "data:text/css;base64,"
