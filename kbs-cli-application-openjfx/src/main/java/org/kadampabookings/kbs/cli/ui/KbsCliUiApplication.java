@@ -8,6 +8,8 @@ import dev.webfx.stack.db.query.cli.DqlEntityTable;
 import dev.webfx.stack.db.query.cli.DqlResult;
 import dev.webfx.stack.db.query.cli.DqlRunner;
 import dev.webfx.stack.db.query.cli.QueryParameters;
+import dev.webfx.stack.db.query.cli.ResultOrigin;
+import dev.webfx.stack.db.query.cli.ResultRules;
 import dev.webfx.stack.db.query.cli.ResultPrinter;
 import dev.webfx.stack.db.query.cli.Scratchpad;
 import dev.webfx.stack.db.query.cli.ServerEndpoint;
@@ -437,34 +439,21 @@ public final class KbsCliUiApplication extends Application {
          * <p>Null means "no host this tool recognises", which is what an anonymous read resolves to, and
          * which makes Copy ask. That is the safe direction and is deliberately left as it was.
          */
-        String host;
-
         /**
-         * WHO asked — the identity, not the slot name the tab is titled with.
+         * WHO asked and WHERE, frozen when the run started — the identity, not the slot name the tab is
+         * titled with.
          *
-         * <p>The title says {@code super}, and a slot is a NAME, not a person. Sign out of {@code super}
-         * and back in as somebody else — which this tool now makes a one-click affair — and a second
-         * result lands under a title identical to the first one's, holding a different caller's reach.
-         * Two pinned tabs reading {@code super · 20 rows} and {@code super · 0 rows} would then be a
-         * finding about an account change, read as a finding about a query.
+         * <p>The title says {@code super}, and a slot is a NAME, not a person. Sign out of it and back
+         * in as somebody else, which this tool makes a one-click affair, and a second result lands
+         * under a title identical to the first one's holding a different caller's reach. Two pinned
+         * tabs reading {@code super · 20 rows} and {@code super · 0 rows} would then be a finding about
+         * an account change, read as a finding about a query.
          *
-         * <p>So the username, the arm and the server are frozen here when the run starts. They are what
-         * decides what a read returns, and all three can move under a slot name that does not.
+         * <p>One value and not six fields, and it lives in {@link ResultOrigin} rather than here: the
+         * comparison it answers has been wrong twice, and a rule inside a JavaFX class is a rule
+         * nothing can execute without a toolkit — so it could only be argued about in a comment.
          */
-        String origin = "";
-
-        /**
-         * The same identity again, in parts, because Rerun has to COMPARE it and not only print it.
-         *
-         * <p>{@link #origin} is for reading; these are for deciding. "Repeat exactly" means the session
-         * that produced this result is still the session in that slot — not merely that the slot still
-         * has one. A slot signed out and signed back in as somebody else holds a live session that
-         * would answer a different question, and a Rerun onto it would be the quiet substitution this
-         * window exists to prevent.
-         */
-        String slot;
-        boolean anonymous;
-        String username = "", arm = "";
+        ResultOrigin origin = ResultOrigin.NONE;
 
         /**
          * Exactly what was bound, so a repeat binds it again without asking.
@@ -559,7 +548,8 @@ public final class KbsCliUiApplication extends Application {
             // capture header above a plan: a result read as somebody else's is the failure this whole
             // window is arranged to prevent, so the identity is the first line and the statement is
             // under it.
-            String text = origin.isBlank() ? statement : origin + "\n" + statement;
+            String who = origin.describe();
+            String text = who.isEmpty() ? statement : who + "\n" + statement;
             statementView.setText(text);
             statementView.setPrefRowCount(Math.min(5, Math.max(1, text.split("\n", -1).length)));
             holder.setTop(showing && !text.isBlank() ? statementView : null);
@@ -2022,9 +2012,11 @@ public final class KbsCliUiApplication extends Application {
      * another run — and would then write an answer into whatever happened to be in front. Choosing first
      * also means "Running…" appears on the tab that will hold the answer.
      */
-    private ResultView targetView() {
+    private ResultView targetView(boolean settingAsksNew) {
         ResultView current = currentView();
-        return current == null || current.pinned ? addView() : current;
+        return ResultRules.opensNewTab(current != null, current != null && current.pinned,
+                                       settingAsksNew)
+            ? addView() : current;
     }
 
     /** The tab in front, or null before the first one exists. */
@@ -2167,7 +2159,8 @@ public final class KbsCliUiApplication extends Application {
         // The identity is in here as well as on the strip, because the strip can be switched off and
         // this cannot: a tab must always be able to say whose answer it is holding.
         Tooltip full = new Tooltip(view.tab.getText() + (view.pinned ? "  (pinned)" : "")
-                                   + (view.origin.isBlank() ? "" : "\n" + view.origin)
+                                   + (view.origin.describe().isEmpty()
+                                      ? "" : "\n" + view.origin.describe())
                                    + (view.statement.isBlank() ? "" : "\n\n" + view.statement));
         full.setWrapText(true);
         full.setMaxWidth(520);
@@ -2265,17 +2258,13 @@ public final class KbsCliUiApplication extends Application {
         // land in the same place, and a kept tab is not quietly overwritten by an analysis -- Analyze
         // obeys the pin exactly as Run does, or keeping a comparison would last only until you asked
         // what one half of it costs.
-        ResultView view = targetView();
+        ResultView view = targetView(false);
         view.statement = statement;
-        // The capture comes off the administrator's connection, and the check above has already refused
-        // the case where the two identities are on different servers -- so this IS the host the plan was
-        // taken from, named rather than inferred from the picker later. The identity recorded is the
-        // caller UNDER TEST, whose plan this is, not the administrator who collected it.
-        view.host = endpoint.describe();
-        view.origin = callerLabel() + " · " + callerName + " · "
-                      + (anonymous ? "no session"
-                         : under.audience() == null ? "unknown arm" : under.audience().optionValue())
-                      + " · " + endpoint.describe();
+        // The check above has already refused the case where the two identities are on different
+        // servers, so the administrator's endpoint IS the host the plan was taken from. The identity
+        // recorded is the caller UNDER TEST, whose plan this is, not the administrator who collected it.
+        view.origin = anonymous ? ResultOrigin.visitor(endpoint.describe())
+                                : ResultOrigin.of(selectedSlot, under);
         view.showStatement(showStatement.isSelected());
         retitle(view, callerLabel(), "analyzing…");
         status.setText("Analyzing as " + callerName + "…");
@@ -2429,10 +2418,10 @@ public final class KbsCliUiApplication extends Application {
      */
     private void syncRerun() {
         ResultView view = currentView();
-        rerun.setDisable(run.isDisabled() || view == null || view.statement.isBlank()
-                         // Only an EXACT repeat can be refused for a lapsed session; asking as whoever
-                         // is selected now needs nothing from the caller that produced the tab.
-                         || (!rerunUsesCurrentSession && !view.originLive));
+        rerun.setDisable(!ResultRules.offersRerun(!run.isDisabled(),
+                                                  view != null && !view.statement.isBlank(),
+                                                  rerunUsesCurrentSession,
+                                                  view != null && view.originLive));
     }
 
     /** Asks the cache whether the tab in front can still be repeated, then redraws the button. */
@@ -2482,14 +2471,15 @@ public final class KbsCliUiApplication extends Application {
             // between the two, and the window re-reads the cache on focus rather than on a timer, so
             // the button may be a few seconds out of date at the moment it is pressed.
             if (!originStillLive(view)) {
-                status.setText("✖ " + view.origin + " is not available any more, so this result cannot"
+                status.setText("✖ " + view.origin.describe() + " is not available any more, so this"
+                               + " result cannot"
                                + " be repeated as it was. Sign that caller back in, or let Settings"
                                + " repeat it as the caller selected now.");
                 syncRerun();
                 return;
             }
             if (!selectOrigin(view)) {
-                status.setText("✖ The picker could not be moved to " + view.origin
+                status.setText("✖ The picker could not be moved to " + view.origin.describe()
                                + ", so this was not repeated — it would have run as somebody else.");
                 syncRerun();
                 return;
@@ -2513,33 +2503,29 @@ public final class KbsCliUiApplication extends Application {
     private boolean originStillLive(ResultView view) {
         if (view == null)
             return false;
-        if (view.anonymous) {
-            ServerEndpoint endpoint = windowServer();
-            return endpoint != null && endpoint.describe().equals(view.host);
+        SessionCache.Entry held = null;
+        if (!view.origin.anonymous() && view.origin.slot() != null) {
+            try {
+                held = new SessionCache(Path.of("conf"))
+                    .load(System.currentTimeMillis(), view.origin.slot());
+            } catch (Exception e) {
+                return false;   // unreadable means unavailable, which means the button stays dark
+            }
         }
-        if (view.slot == null)
-            return false;
-        try {
-            SessionCache.Entry entry =
-                new SessionCache(Path.of("conf")).load(System.currentTimeMillis(), view.slot);
-            return entry != null
-                   && String.valueOf(entry.username()).equals(view.username)
-                   && (entry.audience() == null ? "" : entry.audience().optionValue()).equals(view.arm)
-                   && String.valueOf(entry.server()).equals(String.valueOf(view.host));
-        } catch (Exception e) {
-            return false;   // unreadable means unavailable, which means the button stays dark
-        }
+        ServerEndpoint endpoint = windowServer();
+        return view.origin.isAvailable(held, endpoint == null ? null : endpoint.describe());
     }
 
     /** Points the picker at the caller a tab came from, so the window never asks behind its own back. */
     private boolean selectOrigin(ResultView view) {
-        if (view.host != null)
-            serverBox.setValue(view.host);
+        if (view.origin.server() != null)
+            serverBox.setValue(view.origin.server());
         refreshSlots();
         for (Caller caller : slotPicker.getItems()) {
-            boolean match = view.anonymous
+            boolean match = view.origin.anonymous()
                 ? caller.anonymous()
-                : caller.kind() == Kind.SLOT && caller.live() && caller.name().equals(view.slot);
+                : caller.kind() == Kind.SLOT && caller.live()
+                  && caller.name().equals(view.origin.slot());
             if (match) {
                 slotPicker.setValue(caller);   // fires the picker's own handler, which does the rest
                 return true;
@@ -2589,9 +2575,9 @@ public final class KbsCliUiApplication extends Application {
         setRunning(true);
         // Chosen before the query starts, so "Running…" and the answer land in the same tab -- and so a
         // kept tab is never the one that gets overwritten, however long the read takes.
-        // A forced new tab is the Settings answer to "beside it or on top of it"; targetView() still
-        // decides the ordinary case, so a pinned tab is never overwritten either way.
-        ResultView view = intoNewTab ? addView() : targetView();
+        // The Settings answer to "beside it or on top of it" goes IN to the rule rather than round it,
+        // so a pinned tab is never overwritten either way -- see ResultRules.opensNewTab.
+        ResultView view = targetView(intoNewTab);
         view.statement = statement;
         // NOW, not when Copy is pressed: this is the one moment the picker is guaranteed to name the
         // caller this result comes from.
@@ -2739,7 +2725,7 @@ public final class KbsCliUiApplication extends Application {
         if (planShown) {
             // A plan carries bound VALUES in clear — Index Cond: (lower(email) = '...') — so it is personal
             // data leaving the database by the same door the rows use, and it asks the same question.
-            String host = view.host;
+            String host = view.origin.server();
             if (!ServerEndpoint.isRecognisedEnvironment(host) && !confirmCopyPlan(host))
                 return;
             javafx.scene.input.ClipboardContent content = new javafx.scene.input.ClipboardContent();
@@ -2754,7 +2740,7 @@ public final class KbsCliUiApplication extends Application {
         List<String[]> selected =
             new java.util.ArrayList<>(view.table.getSelectionModel().getSelectedItems());
         List<String[]> rows = selected.isEmpty() ? result.rows : selected;
-        String host = view.host;
+        String host = view.origin.server();
         if (!ServerEndpoint.isRecognisedEnvironment(host) && !confirmCopy(rows.size(), host))
             return;
         ClipboardContent content = new ClipboardContent();
@@ -2820,27 +2806,14 @@ public final class KbsCliUiApplication extends Application {
      * now asked directly, and a header naming nothing leaves the host null, which makes Copy ask.
      */
     private void captureOrigin(ResultView view) {
-        view.anonymous = anonymousCaller;
-        view.slot = anonymousCaller ? null : selectedSlot;
         if (anonymousCaller) {
             ServerEndpoint endpoint = windowServer();
-            view.host = endpoint == null ? null : endpoint.describe();
-            view.username = "";
-            view.arm = "";
-            view.origin = "anonymous — a signed-out visitor"
-                          + (view.host == null ? "" : " · " + view.host);
+            view.origin = ResultOrigin.visitor(endpoint == null ? null : endpoint.describe());
             return;
         }
-        SessionCache.Entry entry = chosenEntry();
-        view.host = entry == null ? null : entry.server();
-        view.username = entry == null ? "" : String.valueOf(entry.username());
-        view.arm = entry == null || entry.audience() == null ? "" : entry.audience().optionValue();
-        // Spelled the way the window title spells it, so the two cannot be read as different facts.
-        view.origin = entry == null
-            ? callerLabel() + " — no session this window can read"
-            : callerLabel() + " · " + entry.username()
-              + " · " + (entry.audience() == null ? "unknown arm" : entry.audience().optionValue())
-              + " · " + entry.server();
+        // A null slot means the window could not say which one it is asking as, which ResultOrigin
+        // records as an unknown origin -- never available, so Rerun stays dark rather than guessing.
+        view.origin = ResultOrigin.of(selectedSlot, chosenEntry());
     }
 
     /**
