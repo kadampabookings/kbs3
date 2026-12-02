@@ -1,0 +1,333 @@
+package org.kadampabookings.kbs.cli.ui;
+
+import javafx.scene.Group;
+import javafx.scene.Node;
+import javafx.scene.layout.StackPane;
+import javafx.scene.paint.Color;
+import javafx.scene.shape.SVGPath;
+import javafx.scene.shape.StrokeLineCap;
+import javafx.scene.shape.StrokeLineJoin;
+
+/**
+ * The handful of icons this window wears, as {@link SVGPath}s.
+ *
+ * <h3>Where the shapes come from, and why not a font</h3>
+ *
+ * <p>The path data is <b>lucide</b>'s, copied from the {@code lucide-react} the React back office already
+ * uses, so the window's Run and Analyze read as the same tool as {@code /monitor} — whose Analyze button
+ * is this same {@code FlaskConical}. lucide is ISC licensed and the Feather-derived parts MIT, both of
+ * which permit this; the version the shapes were taken from is named on each constant.
+ *
+ * <p>An icon FONT was the other candidate, and {@code webfx-extras-fonticons-feather} is sitting in the
+ * workspace unused. It works on this target — the {@code .woff} loads despite OpenJFX's loader being
+ * documented as TTF/OTF, and registers as family {@code FeatherIcons} — but it does not resolve by itself
+ * here, because its {@code @font-face} lives in a WebFX-generated {@code main.css} that this executable
+ * does not have (it logs "main.css not found"; the back office and front office both ship one). That is
+ * fixable. What is not fixable is that <b>Feather has no flask</b>: 286 glyphs, and the nearest Analyze
+ * icons are a pulse line or a lightning bolt. A font remains the better answer the day this window wants
+ * twenty icons; for two, it would cost a module and a generated stylesheet to arrive at a different
+ * picture from the one being matched.
+ *
+ * <h3>Stroke width is deliberately left to scale</h3>
+ *
+ * <p>lucide draws at stroke 2 in a 24-unit box, so scaling to 16px thins the stroke to about 1.3 — which
+ * is exactly what the browser shows at that size, and therefore what /monitor looks like. Compensating
+ * the stroke back up to 2 would make these heavier than the icons they are matching.
+ *
+ * @author Claude Code
+ */
+final class Icons {
+
+    /**
+     * lucide-react v0.474.0 "pin" — the marker on a result tab that Run must not overwrite.
+     *
+     * <p>Copied from {@code kbs3-react/node_modules/lucide-react/dist/esm/icons/pin.js}, the same
+     * package and the same version the rest of this set came from, so this one needs no hand-conversion
+     * and WILL diff against lucide character for character — unlike the constants above that began as a
+     * {@code <rect>} or a {@code <polygon>}.
+     */
+    private static final String[] PIN = {
+        "M12 17v5",
+        "M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2"
+        + " 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1"
+        + " 1 0 0 1 1 1z"};
+
+    /**
+     * lucide-react v0.474.0 "code" — shows the statement a result came from.
+     *
+     * <p>Two {@code <polyline>}s there ({@code "16 18 22 12 16 6"} and {@code "8 6 2 12 8 18"}), written
+     * out as path data here. The same hand-conversion {@link #PLAY} needed, and OPEN rather than closed:
+     * a polyline is not a polygon, so neither ends in {@code Z} — closing them would draw two filled
+     * triangles instead of two chevrons.
+     */
+    private static final String[] CODE = {
+        "M16 18 L22 12 L16 6",
+        "M8 6 L2 12 L8 18"};
+
+    /**
+     * lucide-react v0.474.0 "rotate-cw" — asks a tab's own statement again.
+     *
+     * <p>Path data in the original, so unlike {@link #PLAY} and {@link #CODE} there is nothing to
+     * convert and this will diff against lucide character for character. "rotate-cw" rather than
+     * "refresh-cw": one arrow is a repeat, two circling arrows read as a sync.
+     */
+    private static final String[] ROTATE_CW = {
+        "M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8",
+        "M21 3v5h-5"};
+
+    /**
+     * lucide-react v0.474.0 "list-checks" — the read-scope probes and the scenarios over them.
+     *
+     * <p>Path data in the original, so nothing is converted. A checklist rather than a shield: what this
+     * tool does is ASK and judge, and a shield would claim the answers are reassuring before anybody
+     * has run them.
+     */
+    private static final String[] LIST_CHECKS = {
+        "m3 17 2 2 4-4",
+        "m3 7 2 2 4-4",
+        "M13 6h8",
+        "M13 12h8",
+        "M13 18h8"};
+
+    /** lucide-react v0.474.0 "play" — a polygon there ("6 3 20 12 6 21 6 3"), closed into a path here. */
+    private static final String[] PLAY = {"M6 3 L20 12 L6 21 Z"};
+
+    /** lucide-react v0.474.0 "flask-conical" — the icon /monitor's Analyze button uses. */
+    private static final String[] FLASK_CONICAL = {
+        "M14 2v6a2 2 0 0 0 .245.96l5.51 10.08A2 2 0 0 1 18 22H6a2 2 0 0 1-1.755-2.96l5.51-10.08A2 2 0 0 0 10 8V2",
+        "M6.453 15h11.094",
+        "M8.5 2h7"};
+
+    /**
+     * lucide-react v0.474.0 "copy".
+     *
+     * <p>Two shapes there, and the first is a {@code <rect>} rather than a path:
+     * {@code x=8 y=8 w=14 h=14 rx=2 ry=2}. {@link SVGPath} draws path data only, so the rectangle is
+     * written out here -- top edge from the corner radius to the far one, a quarter-arc at each corner.
+     * The same hand-conversion {@link #PLAY} needed for its polygon, and the reason both constants say
+     * what the original was: the data is lucide's, the spelling is not, so a later diff against lucide
+     * will not match character for character and should not be expected to.
+     */
+    private static final String[] COPY = {
+        "M10 8 h10 a2 2 0 0 1 2 2 v10 a2 2 0 0 1 -2 2 h-10 a2 2 0 0 1 -2 -2 v-10 a2 2 0 0 1 2 -2 z",
+        "M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"};
+
+    /**
+     * lucide-react v0.474.0 "component" — the Domain tool's icon in the vertical bar.
+     *
+     * <p>Four diamonds, not lucide's "database". The panel itself says in its own caveat that it shows
+     * THE MODEL AND NOT THE DATABASE — a table with no entity is absent from it — so a drum would
+     * advertise the exact thing the panel spends a paragraph denying. "boxes" was the other candidate and
+     * is twelve paths, which is a thicket at the 18px a tool bar gives it.
+     */
+    private static final String[] COMPONENT = {
+        "M15.536 11.293a1 1 0 0 0 0 1.414l2.376 2.377a1 1 0 0 0 1.414 0l2.377-2.377a1 1 0 0 0 0-1.414l-2.377-2.377a1 1 0 0 0-1.414 0z",
+        "M2.297 11.293a1 1 0 0 0 0 1.414l2.377 2.377a1 1 0 0 0 1.414 0l2.377-2.377a1 1 0 0 0 0-1.414L6.088 8.916a1 1 0 0 0-1.414 0z",
+        "M8.916 17.912a1 1 0 0 0 0 1.415l2.377 2.376a1 1 0 0 0 1.414 0l2.377-2.376a1 1 0 0 0 0-1.415l-2.377-2.376a1 1 0 0 0-1.414 0z",
+        "M8.916 4.674a1 1 0 0 0 0 1.414l2.377 2.376a1 1 0 0 0 1.414 0l2.377-2.376a1 1 0 0 0 0-1.414l-2.377-2.377a1 1 0 0 0-1.414 0z"};
+
+    /**
+     * lucide-react v0.474.0 "panel-left-close" — the panel's own "put me away" button.
+     *
+     * <p>Its {@code <rect x=3 y=3 w=18 h=18 rx=2>} is written out as a path for the reason {@link #COPY}
+     * explains.
+     */
+    private static final String[] PANEL_LEFT_CLOSE = {
+        "M5 3 h14 a2 2 0 0 1 2 2 v14 a2 2 0 0 1 -2 2 h-14 a2 2 0 0 1 -2 -2 v-14 a2 2 0 0 1 2 -2 z",
+        "M9 3v18",
+        "m16 15-3-3 3-3"};
+
+    /**
+     * lucide-react v0.474.0 "server" — beside the field naming which server everything talks to.
+     *
+     * <p>Two {@code <rect>}s written out as paths, as {@link #COPY} explains. Its two indicator lights are
+     * {@code <line>}s of length 0.01 in lucide, which draw as dots only because the stroke has round
+     * caps — kept as the same hair-length segments here rather than "tidied" into something with extent,
+     * since a zero-length round-capped stroke IS the circle lucide intends.
+     */
+    private static final String[] SERVER = {
+        "M4 2 h16 a2 2 0 0 1 2 2 v4 a2 2 0 0 1 -2 2 h-16 a2 2 0 0 1 -2 -2 v-4 a2 2 0 0 1 2 -2 z",
+        "M4 14 h16 a2 2 0 0 1 2 2 v4 a2 2 0 0 1 -2 2 h-16 a2 2 0 0 1 -2 -2 v-4 a2 2 0 0 1 2 -2 z",
+        "M6 6 h0.01",
+        "M6 18 h0.01"};
+
+    /** lucide-react v0.474.0 "log-out" — its {@code <polyline>} is open, so the arrow head is not closed. */
+    private static final String[] LOG_OUT = {
+        "M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4",
+        "M16 17 L21 12 L16 7",
+        "M21 12 H9"};
+
+    /**
+     * lucide-react v0.474.0 "user" — a slot with a live session, in the "as" picker.
+     *
+     * <p>Its {@code <circle cx=12 cy=7 r=4>} becomes the two half-arcs a path needs to draw a circle.
+     */
+    private static final String[] USER = {
+        "M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2",
+        "M16 7 a4 4 0 1 1 -8 0 a4 4 0 1 1 8 0"};
+
+    /**
+     * lucide-react v0.474.0 "venetian-mask" — the anonymous caller.
+     *
+     * <p>Not "user", because the row is explicitly NOT a user: it reads "anonymous (no session)" and the
+     * status line calls what it does "read with NO session". That distinction is most of what this tool
+     * is for, so the picker should not spell it with the same glyph as a signed-in slot. And not
+     * "user-x" either, which reads as "remove this user" — anonymous here is a deliberate, ordinary
+     * choice (what can a signed-out visitor see?), not a disabled or deleted anything.
+     */
+    private static final String[] VENETIAN_MASK = {
+        "M18 11c-1.5 0-2.5.5-3 2",
+        "M4 6a2 2 0 0 0-2 2v4a5 5 0 0 0 5 5 8 8 0 0 1 5 2 8 8 0 0 1 5-2 5 5 0 0 0 5-5V8a2 2 0 0 0-2-2h-3a8 8 0 0 0-5 2 8 8 0 0 0-5-2z",
+        "M6 11c1.5 0 2.5.5 3 2"};
+
+    /** lucide-react v0.474.0 "log-in" — the row that opens the sign-in dialog rather than choosing a caller. */
+    private static final String[] LOG_IN = {
+        "M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4",
+        "M10 17 L15 12 L10 7",
+        "M15 12 H3"};
+
+    /**
+     * What button text is drawn in, so an icon beside it does not read as a different kind of thing.
+     *
+     * <p>{@link Theme#INK} and not a constant, because an icon built once must follow the theme. Each
+     * path BINDS to it rather than reading it, so flipping to dark repaints every icon already on screen
+     * without anything having to go and find them.
+     */
+
+    /** lucide-react v0.474.0 "settings" — the gear, with its {@code <circle cx=12 cy=12 r=3>} written out. */
+    private static final String[] SETTINGS = {
+        "M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z",
+        "M15 12 a3 3 0 1 1 -6 0 a3 3 0 1 1 6 0"};
+
+    private Icons() {
+    }
+
+    /** Run: a filled triangle, because lucide draws play solid while the rest of the set is outlined. */
+    static Node play(double size) {
+        return icon(size, true, PLAY);
+    }
+
+    /** Analyze: the conical flask, the same shape as the back office's Analyze. */
+    static Node flask(double size) {
+        return icon(size, false, FLASK_CONICAL);
+    }
+
+    /** Copy: two sheets, outlined like the rest of the set. */
+    static Node copy(double size) {
+        return icon(size, false, COPY);
+    }
+
+    /** Which server the window talks to. */
+    static Node server(double size) {
+        return icon(size, false, SERVER);
+    }
+
+    /** Sign out of the chosen slot. */
+    static Node signOut(double size) {
+        return icon(size, false, LOG_OUT);
+    }
+
+    /** A slot holding a live session, in the colour that says so. */
+    static Node userLive(double size) {
+        return icon(size, false, Theme.LIVE, USER);
+    }
+
+    /** A slot that is only remembered: the same figure, quietened, with no session behind it. */
+    static Node userExpired(double size) {
+        return icon(size, false, Theme.EXPIRED, USER);
+    }
+
+    /** The visitor with no session at all. */
+    static Node anonymous(double size) {
+        return icon(size, false, VENETIAN_MASK);
+    }
+
+    /** The picker row that opens the sign-in dialog. */
+    static Node signIn(double size) {
+        return icon(size, false, LOG_IN);
+    }
+
+    /** The Settings tool, in the vertical bar on the left. */
+    static Node settings(double size) {
+        return icon(size, false, SETTINGS);
+    }
+
+    /** The Domain tool, in the vertical bar on the left. */
+    static Node domain(double size) {
+        return icon(size, false, COMPONENT);
+    }
+
+    /** The read-scope probes, and the scenarios that run groups of them. */
+    static Node probes(double size) {
+        return icon(size, false, LIST_CHECKS);
+    }
+
+    /** Ask this tab's own statement again. */
+    static Node rerun(double size) {
+        return icon(size, false, ROTATE_CW);
+    }
+
+    /** Show or hide the statement that produced the result. */
+    static Node code(double size) {
+        return icon(size, false, CODE);
+    }
+
+    /** A result tab that Run and Analyze must leave alone. */
+    static Node pin(double size) {
+        return icon(size, false, PIN);
+    }
+
+    /** Put the left panel away — the arrow points into the panel's own edge, as it does in an IDE. */
+    static Node hidePanel(double size) {
+        return icon(size, false, PANEL_LEFT_CLOSE);
+    }
+
+    /**
+     * One icon, scaled from lucide's 24-unit box into a square of {@code size}.
+     *
+     * <p>The {@link StackPane} is not decoration: a scaled {@link Group} keeps the layout bounds of its
+     * unscaled contents, so dropping one straight into a button reserves 24px and draws 16, leaving the
+     * label pushed away from a picture that no longer reaches it. The holder is pinned to the drawn size
+     * and centres the group inside it.
+     *
+     * <p>Ink defaults to {@link Theme#INK}, and almost everything takes the default. A disabled JavaFX
+     * control fades its whole graphic with it, so one ink matching the button text is right in both
+     * states, and a colour chosen per icon is one more thing to keep in step with the theme. The
+     * exception is an icon whose COLOUR IS THE INFORMATION — the picker's live and expired callers —
+     * where the ink is the point and is passed in; it is still a {@link Theme} property, so it follows a
+     * flip like every other colour here.
+     */
+    private static Node icon(double size, boolean filled, String... paths) {
+        return icon(size, filled, Theme.INK, paths);
+    }
+
+    private static Node icon(double size, boolean filled,
+                             javafx.beans.value.ObservableValue<Color> ink, String... paths) {
+        Group group = new Group();
+        for (String data : paths) {
+            SVGPath path = new SVGPath();
+            path.setContent(data);
+            // The ELSE is not optional. An SVGPath's default fill is BLACK, so an outlined icon that is
+            // never told otherwise is drawn as a solid blob -- which the gear showed plainly and the
+            // thinner icons hid. Dark mode hid it too, a black fill on #3c3f41 reading as an outline,
+            // so this was visible in exactly one of the two themes.
+            if (filled)
+                path.fillProperty().bind(ink);
+            else
+                path.setFill(null);
+            path.strokeProperty().bind(ink);
+            path.setStrokeWidth(2);
+            path.setStrokeLineCap(StrokeLineCap.ROUND);     // lucide's own round caps and joins; without
+            path.setStrokeLineJoin(StrokeLineJoin.ROUND);   // them the flask's neck ends in hard corners
+            group.getChildren().add(path);
+        }
+        double scale = size / 24;
+        group.setScaleX(scale);
+        group.setScaleY(scale);
+        StackPane holder = new StackPane(group);
+        holder.setMinSize(size, size);
+        holder.setPrefSize(size, size);
+        holder.setMaxSize(size, size);
+        return holder;
+    }
+}

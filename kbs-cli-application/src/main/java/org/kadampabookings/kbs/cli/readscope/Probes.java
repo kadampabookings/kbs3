@@ -31,6 +31,7 @@ public final class Probes {
         "conversations-for-event",
         "How many conversations of one event this back-office caller can read. The support inbox's own"
         + " question, asked about an event the picker may not offer.",
+        Probe.Coverage.ENFORCED,
         Audience.BACK_OFFICE,
         false,
         "select count(1) as n from Conversation where event=$1",
@@ -51,6 +52,7 @@ public final class Probes {
     public static final Probe MESSAGES_FOR_EVENT = new Probe(
         "messages-for-event",
         "How many chat messages of one event this back-office caller can read.",
+        Probe.Coverage.ENFORCED,
         Audience.BACK_OFFICE,
         false,
         "select count(1) as n from ChatMessage where conversation.event=$1",
@@ -68,6 +70,7 @@ public final class Probes {
     public static final Probe REACTIONS_FOR_EVENT = new Probe(
         "reactions-for-event",
         "How many reactions on one event's messages this back-office caller can read.",
+        Probe.Coverage.ENFORCED,
         Audience.BACK_OFFICE,
         false,
         "select count(1) as n from ChatMessageReaction where message.conversation.event=$1",
@@ -86,6 +89,7 @@ public final class Probes {
     public static final Probe MY_CONVERSATIONS = new Probe(
         "my-conversations",
         "How many conversations this front-office member can read. Should be their own and no others.",
+        Probe.Coverage.ENFORCED,
         Audience.FRONT_OFFICE,
         false,
         "select count(1) as n from Conversation where viewerPerson=CALLER_PERSON",
@@ -103,6 +107,7 @@ public final class Probes {
         "unenforced-root",
         "Agent presence rows — an entity outside ENFORCED_ROOTS, which must answer the same for every caller"
         + " before and after a flip.",
+        Probe.Coverage.BY_DESIGN,
         null, // either arm: that it is the same in both is the assertion
         false,
         "select count(1) as n from ChatPresence where agent",
@@ -143,6 +148,7 @@ public final class Probes {
         "persons-visible",
         "How many people a signed-in front-office member can count. The whole table before the member arm"
         + " (59,858 on staging); their own account's people after it.",
+        Probe.Coverage.ENFORCED,
         Audience.FRONT_OFFICE,
         false,
         "select count(1) as n from Person",
@@ -172,6 +178,7 @@ public final class Probes {
         "persons-in-my-centres",
         "How many people a back office scoped to an organisation can count. Its centres' people plus its"
         + " events' bookers (417 / 3,670 / 25,367 for orgs 108 / 187 / 1 on staging); 59,858 unscoped.",
+        Probe.Coverage.IN_PROGRESS,
         Audience.BACK_OFFICE,
         false,
         "select count(1) as n from Person",
@@ -198,6 +205,7 @@ public final class Probes {
         "my-bookings",
         "How many bookings a signed-in front-office member can count. All 294,713 before the member arm;"
         + " the bookings of the people on their own account after it.",
+        Probe.Coverage.IN_PROGRESS,
         Audience.FRONT_OFFICE,
         false,
         "select count(1) as n from Document",
@@ -224,6 +232,7 @@ public final class Probes {
         "bookings-in-my-centres",
         "How many bookings a back office scoped to an organisation can count — those of its granted events"
         + " (0 / 9,270 / 162,360 for orgs 108 / 187 / 1 on staging); 294,713 unscoped.",
+        Probe.Coverage.IN_PROGRESS,
         Audience.BACK_OFFICE,
         false,
         "select count(1) as n from Document",
@@ -254,6 +263,7 @@ public final class Probes {
         "How many bookings a caller with no session can count (294,713 on staging, 2026-11-27). A"
         + " measurement, not an assertion: anonymous Document reads are deliberate — the cart and"
         + " payment-return pages need them — so zero is not necessarily the right answer here.",
+        Probe.Coverage.BY_DESIGN,
         null, // no arm: a signed-out caller carries no token, so there is none to be about
         true,
         "select count(1) as n from Document",
@@ -290,6 +300,7 @@ public final class Probes {
         "How many bookings expose their booker's name to a caller with no session (294,060 on staging,"
         + " 2026-11-27). Must be zero: document's 56 denormalised person_ columns carry names, e-mail,"
         + " phone and passport, and closing Person does not close the copy of it living here.",
+        Probe.Coverage.KNOWN_GAP,
         null, // no arm: a signed-out caller carries no token, so there is none to be about
         true,
         "select count(1) as n from Document where person_firstName is not null",
@@ -322,6 +333,7 @@ public final class Probes {
         "That a signed-out caller can still read the one booking a cart uuid names — the read"
         + " resume-payment and the cart probe depend on. Must stay above zero: this is the probe that"
         + " catches a fix to the anonymous Document exposure that went one notch too wide.",
+        Probe.Coverage.BY_DESIGN,
         null, // no arm: a signed-out caller carries no token, so there is none to be about
         true,
         "select count(1) as n from Document where cart.uuid = $1",
@@ -349,6 +361,7 @@ public final class Probes {
         "That Person stays closed to a caller with no session — the control the Document finding is"
         + " measured against, and the one probe here that holds today. Expect it to be REFUSED, which is"
         + " a stronger pass than a count of zero.",
+        Probe.Coverage.ENFORCED,
         null, // no arm: a signed-out caller carries no token, so there is none to be about
         true,
         "select count(1) as n from Person",

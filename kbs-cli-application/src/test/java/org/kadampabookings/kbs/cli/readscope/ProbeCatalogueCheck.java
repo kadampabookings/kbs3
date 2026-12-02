@@ -129,15 +129,55 @@ public class ProbeCatalogueCheck {
 
         System.out.println();
         System.out.println("A probe record with no invariant is a legal record — the arbitrary-statement shape");
-        Probe arbitrary = new Probe("ad-hoc", "whatever was typed", null, false,
+        Probe arbitrary = new Probe("ad-hoc", "whatever was typed", Probe.Coverage.BY_DESIGN, null, false,
                                     "select count(1) as n from Event", List.of(), null, null, false);
         check("it constructs", arbitrary.invariants().isEmpty() && arbitrary.parameters().isEmpty());
         check("it belongs to no arm, so no arm refuses it",
               arbitrary.audienceRefusal(Audience.FRONT_OFFICE) == null);
 
         System.out.println();
+        System.out.println("Every probe says where its control has got to");
+        // The catalogue carried this already, as prose in each probe's javadoc -- "the one the design note
+        // said would fail", "still no invariant, but the reason has changed twice". A field makes it a
+        // fact that can be grouped, counted and shown, instead of something you have to read thirteen
+        // comments to assemble.
+        for (Probe probe : Probes.all())
+            check(probe.name() + " is " + probe.coverage().label(), probe.coverage() != null);
+        // NOT a check that every value is used. An empty KNOWN_GAP would mean the gaps are closed, which
+        // is the outcome this whole arc is for -- a check asserting one exists would have to be deleted
+        // on the best day the project ever has.
+        for (Probe.Coverage coverage : Probe.Coverage.values()) {
+            long count = Probes.all().stream().filter(p -> p.coverage() == coverage).count();
+            System.out.println("    " + coverage.label() + ": " + count + " \u2014 " + coverage.meaning());
+        }
+        check("a probe cannot be added without saying", refusesMissingCoverage());
+        check("and 'by design' is not a fourth flavour of incomplete: both its members assert"
+              + " a CURRENT answer",
+              Probes.UNENFORCED_ROOT.coverage() == Probe.Coverage.BY_DESIGN
+              && Probes.CART_LOOKUP_WITHOUT_SESSION.coverage() == Probe.Coverage.BY_DESIGN
+              && !Probes.UNENFORCED_ROOT.invariants().isEmpty()
+              && !Probes.CART_LOOKUP_WITHOUT_SESSION.invariants().isEmpty());
+
+        System.out.println();
         System.out.println("ProbeCatalogueCheck: " + pass + " passed, " + fail + " failed");
         System.exit(fail == 0 ? 0 : 1);
+    }
+
+    /**
+     * That the record itself refuses a probe with no coverage.
+     *
+     * <p>Checked here as well as enforced there because the enforcement is the point: a catalogue where
+     * half the entries say nothing answers no question at all, and a default of "unknown" is exactly the
+     * value that would accumulate.
+     */
+    static boolean refusesMissingCoverage() {
+        try {
+            new Probe("no-coverage", "whatever", null, null, false,
+                      "select count(1) as n from Event", List.of(), null, null, false);
+            return false;
+        } catch (IllegalArgumentException expected) {
+            return true;
+        }
     }
 
     /**

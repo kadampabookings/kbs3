@@ -1,0 +1,310 @@
+package org.kadampabookings.kbs.cli.ui;
+
+import javafx.beans.property.BooleanProperty;
+import javafx.beans.property.ObjectProperty;
+import javafx.beans.property.SimpleBooleanProperty;
+import javafx.beans.property.SimpleObjectProperty;
+import javafx.scene.Scene;
+import javafx.scene.paint.Color;
+
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
+
+/**
+ * Light or dark, and every colour that has to change with it.
+ *
+ * <h3>Why one class and not a stylesheet alone</h3>
+ *
+ * <p>Most of the window is ordinary JavaFX, and Modena derives nearly all of its colours from four
+ * variables — so {@link #DARK_CSS} turns the lists, tables, fields, buttons and even the incubator
+ * {@code CodeArea} dark in about a dozen lines, which was checked before any of this was written rather
+ * than hoped for. What CSS cannot reach is the colour decided in Java: the stroke of an {@link Icons}
+ * path, the four syntax colours a {@code SyntaxDecorator} hands to a text segment, the red of a refusal.
+ * Those live here, beside the theme they belong to, so that adding a colour anywhere means adding its
+ * other half here rather than discovering it later on a dark background.
+ *
+ * <h3>The stylesheet is a data: URI</h3>
+ *
+ * <p>Not a resource file. A resource would need a package opened in a WebFX-managed {@code module-info},
+ * survive {@code webfx update}, and be found at runtime from a classpath launch — three ways to be
+ * missing — for a dozen lines of text. A {@code data:} URI is accepted by {@code Scene.getStylesheets()}
+ * exactly like a file one, which was verified rather than assumed, and keeps the CSS next to the Java
+ * colours it has to agree with.
+ *
+ * @author Claude Code
+ */
+final class Theme {
+
+    /** Whether the window is dark. Everything else here reads from it; the window listens to it. */
+    static final BooleanProperty DARK = new SimpleBooleanProperty(false);
+
+    /**
+     * What an {@link Icons} path is drawn in — a PROPERTY, because icons are built once and must change
+     * with the theme. Each path binds its stroke to this, so a flip repaints every icon already on screen
+     * without anything having to find them again.
+     */
+    static final ObjectProperty<Color> INK = new SimpleObjectProperty<>(Color.web("#333333"));
+
+    /**
+     * The caller picker's two session colours: a slot holding a live session, and one only remembered.
+     *
+     * <p>Properties for the same reason {@link #INK} is one — an icon is built once and has to follow the
+     * theme — and a pair rather than one plus {@link #INK}, because the question they answer is "is there
+     * a session here", and an answer where one state is "the ordinary colour" reads as no answer at all.
+     *
+     * <p><b>The colour is not the only signal.</b> Green and grey are a reminder for somebody who already
+     * knows the convention; the row also says "(expired)" in words, because a picker that distinguishes a
+     * usable identity from an unusable one by hue alone is one that excludes the people most likely to
+     * pick the wrong row. Both greens clear 5:1 on their own background and both greys clear 4.5:1, so
+     * neither is merely a tint of the other.
+     */
+    static final ObjectProperty<Color> LIVE = new SimpleObjectProperty<>(Color.web("#15803D"));
+
+    static final ObjectProperty<Color> EXPIRED = new SimpleObjectProperty<>(Color.web("#767676"));
+
+    /** The syntax colours, as a set, so a palette cannot be half-changed. */
+    record Syntax(Color keyword, Color entity, Color field, Color parameter, Color comment) {
+    }
+
+    // On white: measured at 4.9:1 and better, as they were when they went in. The comment is the one
+    // meant to RECEDE — it is the only span here saying nothing about the query — so it is the quietest
+    // thing that still clears 4.5:1, rather than a fifth hue competing with the four.
+    private static final Syntax LIGHT = new Syntax(
+        Color.web("#0033B3"), Color.web("#008060"), Color.web("#9C5100"), Color.web("#6D28D9"),
+        Color.web("#6A737D"));
+
+    // On the dark editor's #2b2b2b: the same ROLES, re-picked for the background rather than lightened
+    // mechanically — #0033B3 on #2b2b2b is 1.3:1, which is not a colour, it is a smudge. The comment is
+    // green here and grey there deliberately: each is what a reader of THAT theme already reads as a
+    // comment, and matching the convention beats matching the other theme's hue.
+    private static final Syntax NIGHT = new Syntax(
+        Color.web("#569CD6"), Color.web("#4EC9B0"), Color.web("#DCB67A"), Color.web("#C586C0"),
+        Color.web("#6A9955"));
+
+    private Theme() {
+    }
+
+    /**
+     * What UNCOLOURED statement text is drawn in — commas, dots, operators, numbers, an identifier the
+     * model does not know.
+     *
+     * <p>It has to be stated. A {@code RichParagraph} segment given no style does not inherit the
+     * control's text colour, so on a dark editor every comma, bracket and number went black on near-black
+     * and the statement appeared to be missing its punctuation. The coloured words were fine, which is
+     * what made it look like a font problem rather than a missing default.
+     */
+    static Color plain() {
+        return DARK.get() ? Color.web("#BBBBBB") : Color.web("#1F1F1F");
+    }
+
+    static Syntax syntax() {
+        return DARK.get() ? NIGHT : LIGHT;
+    }
+
+    /**
+     * The fill behind a refusal, which is drawn as a badge with white text rather than as red words.
+     *
+     * <p>Red text on the window's own background is the conventional answer and it was not enough here:
+     * the status line sits at the bottom of a pane full of rows, and a sentence that differs from its
+     * neighbours only in hue is a sentence people run a second query without having read. A filled strip
+     * is a different SHAPE, and shape is what the eye catches before colour.
+     *
+     * <p>Both carry white at better than 5:1, and both sit at least 1.9:1 against the bar behind them —
+     * so the badge reads as a badge in either theme rather than merging into a dark bar. Re-picked for
+     * the dark background rather than lightened, as everything else here is.
+     */
+    static String problemBackground() {
+        return DARK.get() ? "#C5342B" : "#B3261E";
+    }
+
+    /** What is written ON that badge. Stated rather than assumed white, so the pair moves together. */
+    static String problemInk() {
+        return "#FFFFFF";
+    }
+
+    /**
+     * The fill behind a run that held — the same badge as a refusal, in the other direction.
+     *
+     * <p>Symmetrical on purpose. A result that is only ever marked when it is BAD teaches people to read
+     * the absence of red as success, and the absence of red is also what a run that measured nothing
+     * looks like. Both carry white above 5:1.
+     */
+    static String successBackground() {
+        return DARK.get() ? "#3B8A47" : "#2E7D32";
+    }
+
+    /**
+     * What an invariant that could not be judged is drawn in.
+     *
+     * <p>BLUE, and it was amber first, which was wrong twice over. A violation is a wrong answer and
+     * this is no answer, so red was never right — but amber says "something is off", and most of the
+     * time nothing is: the commonest unjudged verdict in a run is the BASELINE's own row, which cannot
+     * compare itself against a baseline because it IS one. Warning somebody about the yardstick is how
+     * a report trains them to ignore it.
+     *
+     * <p>The loudness the catalogue asks for — {@code Verdict.describe} prints {@code ??} as loudly as
+     * {@code FAIL} — belongs to the RUN, not the row. A run that judged nothing is the instrument this
+     * arc was misled by, and that is marked red in the status bar. One row saying "not this one" among
+     * a column of ticks is information, and blue is what information looks like.
+     */
+    static Color unjudged() {
+        return DARK.get() ? Color.web("#7AA7E0") : Color.web("#1D4ED8");
+    }
+
+    /** A verdict that held, in the table. The same green the picker uses for a live session. */
+    static Color goodMark() {
+        return LIVE.get();
+    }
+
+    /**
+     * A verdict that was violated, as TEXT in a table cell.
+     *
+     * <p>Not {@link #problemBackground}, which is a badge fill meant to carry white. These sit on the
+     * table's own background — white, or #2b2b2b in the dark — so they are picked against that instead,
+     * and clear 6:1 on each.
+     */
+    static Color badMark() {
+        return DARK.get() ? Color.web("#F87171") : Color.web("#B3261E");
+    }
+
+    /** The hairline above the result bar and down the side of the tool bar. */
+    static String hairline() {
+        return DARK.get() ? "#282828" : "#d0d0d0";
+    }
+
+    /** The tool bar's own shade, a step away from the window behind it in either direction. */
+    static String toolBarBackground() {
+        return DARK.get() ? "#313335" : "#ebebeb";
+    }
+
+    /**
+     * The background of the tool whose view is open.
+     *
+     * <p>Stated rather than left to Modena, which derives a pressed ToggleButton from {@code -fx-base}
+     * and so lands within a few percent of the tool bar's own shade — the selected tool was selected and
+     * looked exactly like the one that was not, in both themes. A tool bar whose whole job is to say
+     * which view you are looking at cannot afford that.
+     */
+    static String toolSelected() {
+        return DARK.get() ? "#4A6B8A" : "#C3D9F0";
+    }
+
+    /**
+     * The ring around whichever tool has keyboard focus.
+     *
+     * <p>Needed because the flat style states {@code -fx-background-color} outright, and Modena draws its
+     * focus ring AS a background layer — so a tool bar that merely went flat lost all trace of focus, and
+     * tabbing through it became invisible. Separate from {@link #toolSelected}: a tool can be focused
+     * without being chosen, and the two must not be confusable.
+     */
+    static String focusRing() {
+        return DARK.get() ? "#6FA8DC" : "#3D7EB5";
+    }
+
+    /** Secondary text — the browser's caveat, and anything else deliberately quieter. */
+    static String muted() {
+        return DARK.get() ? "#9aa0a6" : "#555555";
+    }
+
+    /**
+     * Modena's four derivation points, plus the selection colours it does not derive.
+     *
+     * <p>Setting {@code -fx-base} alone recolours almost every control, because Modena computes its
+     * borders, hovers and pressed states from it. {@code -fx-control-inner-background} is what makes the
+     * insides of lists, tables, text fields AND the incubator CodeArea dark; without it the chrome goes
+     * dark and every field stays a white hole.
+     */
+    private static final String DARK_CSS = String.join(" ",
+        ".root {",
+        "  -fx-base: #3c3f41;",
+        "  -fx-background: #3c3f41;",
+        "  -fx-control-inner-background: #2b2b2b;",
+        "  -fx-control-inner-background-alt: #313335;",
+        "  -fx-text-background-color: #bbbbbb;",
+        "  -fx-accent: #2675bf;",
+        "  -fx-focus-color: #3d7eb5;",
+        "  -fx-faint-focus-color: #3d7eb522;",
+        "  -fx-selection-bar: #2675bf;",
+        "  -fx-selection-bar-non-focused: #4a4d4f;",
+        "}",
+        // The editor is not an ordinary control: its caret, selection and current-line band are Paths
+        // built by the rich-text skin, with their own style classes and their own paint. Modena's
+        // variables do not reach them, so a dark window had a BLACK caret on a near-black editor and a
+        // pale cyan selection under pale text -- the two places in this window where you cannot see
+        // what you are doing. Scoped to .code-area so ordinary text fields keep the caret Modena
+        // already derives for them.
+        ".code-area .caret {",
+        "  -fx-stroke: #FFFFFF;",                 // a caret is one hair wide; anything softer disappears
+        "}",
+        ".code-area .selection-highlight {",
+        // 1.7:1 against the editor's #2b2b2b, so the band is plainly there, and 4.4:1 for ordinary text
+        // drawn on top of it, so the words inside a selection stay words. Pushing it darker for the text
+        // makes the selection itself vanish -- the two pull against each other and this is the balance.
+        "  -fx-fill: #264F78;",
+        "}",
+        // THE SELECTED TAB, which this theme had made invisible. Modena tells a selected tab from an
+        // unselected one by ONE substitution: the unselected gets -fx-body-color (derived from -fx-base)
+        // and the selected gets -fx-background. Stock Modena has those two a shade apart -- #ececec and
+        // #f4f4f4 -- so the swap reads. Setting both to #3c3f41 above, which is what makes the rest of
+        // the window dark, collapsed the difference to nothing and left the tab strip a flat row.
+        //
+        // Stated as the CONTENT's colour rather than as some third grey: a selected tab opening into the
+        // pane below it is exactly the metaphor Modena is drawing in light mode, and it comes out darker
+        // than its neighbours here rather than lighter, which is what every dark IDE does.
+        ".tab-pane > .tab-header-area > .headers-region > .tab:selected {",
+        "  -fx-background-color: -fx-outer-border, -fx-inner-border, #2b2b2b;",
+        "}",
+        // And the label brightened, because the fill alone is a subtle cue on a strip of small text.
+        ".tab-pane > .tab-header-area > .headers-region > .tab:selected > .tab-container > .tab-label {",
+        "  -fx-text-fill: #FFFFFF;",
+        "}",
+        ".code-area .caret-line {",
+        // Not switched on today (highlightCurrentParagraph is left at its default), but the Path exists
+        // and is painted #e7f6fb -- so without this, turning it on would lay a near-white band across
+        // the statement. Styled now because the person who enables it will not be looking for this.
+        "  -fx-fill: #323232;",
+        "}");
+
+    private static final String DARK_URI = "data:text/css;base64,"
+        + Base64.getEncoder().encodeToString(DARK_CSS.getBytes(StandardCharsets.UTF_8));
+
+    /**
+     * Puts the scene in the current theme, and keeps it there.
+     *
+     * <p>Called once per scene. The listener is what makes the toggle live: adding or removing one
+     * stylesheet re-resolves every derived colour in the window, with no restart and nothing rebuilt.
+     */
+    static void apply(Scene scene) {
+        dress(scene, DARK.get());
+        DARK.addListener((o, was, dark) -> dress(scene, dark));
+    }
+
+    /**
+     * Dresses a scene that will not outlive the current theme — a dialog's.
+     *
+     * <p>Deliberately WITHOUT a listener. Every dialog in this window is modal, so the theme cannot
+     * change while one is open; a listener would therefore never fire, and would instead keep a dismissed
+     * dialog's scene reachable from a static property for the life of the process. Dialogs are opened
+     * repeatedly, so that is a leak that grows.
+     */
+    static void applyOnce(Scene scene) {
+        if (scene != null)
+            stylesheet(scene, DARK.get());
+    }
+
+    private static void dress(Scene scene, boolean dark) {
+        stylesheet(scene, dark);
+        INK.set(Color.web(dark ? "#C8C8C8" : "#333333"));
+        // Re-picked for the dark background rather than lightened, for the reason the syntax palette is:
+        // #15803D on #3c3f41 is 1.9:1, which is a smudge where a green was meant to be.
+        LIVE.set(Color.web(dark ? "#4ADE80" : "#15803D"));
+        EXPIRED.set(Color.web(dark ? "#949494" : "#767676"));
+    }
+
+    private static void stylesheet(Scene scene, boolean dark) {
+        if (dark && !scene.getStylesheets().contains(DARK_URI))
+            scene.getStylesheets().add(DARK_URI);
+        else if (!dark)
+            scene.getStylesheets().remove(DARK_URI);
+    }
+}

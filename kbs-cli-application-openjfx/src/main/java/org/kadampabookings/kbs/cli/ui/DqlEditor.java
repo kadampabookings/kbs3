@@ -1,0 +1,94 @@
+package org.kadampabookings.kbs.cli.ui;
+
+import dev.webfx.stack.db.query.cli.TextOffsets;
+import dev.webfx.stack.db.query.cli.WindowLayout;
+import javafx.scene.text.Font;
+import jfx.incubator.scene.control.richtext.CodeArea;
+import jfx.incubator.scene.control.richtext.SelectionSegment;
+import jfx.incubator.scene.control.richtext.TextPos;
+import jfx.incubator.scene.control.richtext.model.StyleAttributeMap;
+
+/**
+ * The statement box: a {@link CodeArea} wearing the three or four methods the window used to call on a
+ * {@code TextArea}.
+ *
+ * <h3>Why an adapter and not a search-and-replace</h3>
+ *
+ * <p>A rich-text control counts positions as (paragraph, offset); everything this window does with the
+ * caret — choosing the statement to run, inserting a field name where you are pointing — counts characters
+ * from the start of the text. Converting at each call site would put the same loop-with-a-newline-in-it in
+ * four places, and the cost of getting it wrong is not a crash but the wrong statement running against a
+ * real database. So the conversion happens once, here, over {@link TextOffsets}, which has its own cases.
+ *
+ * <p>The methods are deliberately NOT named {@code getSelectedText} / {@code getCaretPosition}. Those are
+ * TextArea's names for TextArea's flat-offset world, and a method here with the same name and a different
+ * coordinate system is how somebody later assumes the old semantics and is quietly right four times out
+ * of five.
+ *
+ * @author Claude Code
+ */
+final class DqlEditor extends CodeArea {
+
+    DqlEditor(Object dataSourceId, String initialText) {
+        this(new DqlSyntaxDecorator(dataSourceId), initialText);
+    }
+
+    /** With a decorator already made — the seam a rendering check uses to supply a known vocabulary. */
+    DqlEditor(DqlSyntaxDecorator decorator, String initialText) {
+        setSyntaxDecorator(decorator);
+        // Line numbers off: the pad holds a handful of short statements, and a gutter on four lines reads
+        // as a listing rather than as the box you type in.
+        setLineNumbersEnabled(false);
+        setFont(Font.font("Monospaced", WindowLayout.DEFAULT_EDITOR_FONT_SIZE));
+        if (initialText != null)
+            setText(initialText);
+    }
+
+    /** What is selected, or "" — never null, because the only caller asks {@code isBlank()} of it. */
+    String selectedText() {
+        SelectionSegment selection = getSelection();
+        if (selection == null || selection.isCollapsed())
+            return "";
+        TextPos min = selection.getMin(), max = selection.getMax();
+        return TextOffsets.between(getText(), min.index(), min.offset(), max.index(), max.offset());
+    }
+
+    /** Where the caret is, counted from the start of the whole text, as {@code StatementBlocks} wants it. */
+    int caretOffset() {
+        TextPos caret = getCaretPosition();
+        return caret == null ? 0 : TextOffsets.flatOffset(getText(), caret.index(), caret.offset());
+    }
+
+    /** Puts text in at the caret, with no style of its own so the decorator decides its colour. */
+    void insertAtCaret(String text) {
+        TextPos caret = getCaretPosition();
+        if (text != null && !text.isEmpty())
+            insertText(caret == null ? TextPos.ZERO : caret, text, StyleAttributeMap.EMPTY);
+    }
+
+    /**
+     * Re-draws the text in the current theme's colours.
+     *
+     * <p>A {@code SyntaxDecorator} is asked for a paragraph when that paragraph changes, so a palette
+     * that changed under it is not noticed by anything: the statement keeps its old colours until the
+     * next keystroke, one line at a time. Handing the text back to the model is the blunt way to ask for
+     * all of it again, so the caret is put back afterwards — losing the caret on a theme flip would be a
+     * small rudeness in a box people are mid-sentence in.
+     */
+    void refreshColours() {
+        TextPos caret = getCaretPosition();
+        setText(getText());
+        if (caret != null)
+            select(caret);
+    }
+
+    /** The point size the statement is drawn at. Monospaced throughout: this is code, not prose. */
+    void setFontSize(int points) {
+        setFont(Font.font("Monospaced", points));
+    }
+
+    /** Calls {@code whenChanged} after every edit — the replacement for {@code textProperty()}. */
+    void onTextChanged(Runnable whenChanged) {
+        getModel().addListener(change -> whenChanged.run());
+    }
+}

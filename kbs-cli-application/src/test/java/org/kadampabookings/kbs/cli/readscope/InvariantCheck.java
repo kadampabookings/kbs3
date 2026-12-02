@@ -41,6 +41,16 @@ public class InvariantCheck {
         else { fail++; System.out.println("  FAIL " + what); }
     }
 
+    /** Whether building this throws — the point being that some shapes must not be constructible. */
+    static boolean refuses(Runnable build) {
+        try {
+            build.run();
+            return false;
+        } catch (IllegalArgumentException refused) {
+            return true;
+        }
+    }
+
     static Measurement measurement(long scoped, Long unscoped, Boolean reachable) {
         return new Measurement("a-probe", "a-caller", scoped, unscoped, reachable);
     }
@@ -142,6 +152,35 @@ public class InvariantCheck {
               Invariant.NEVER_WIDER.evaluate(measurement(0, null, null)).describe().contains("??"));
         check("a violation is marked FAIL",
               Invariant.NEVER_WIDER.evaluate(measurement(1, 0L, null)).describe().contains("FAIL"));
+
+        System.out.println();
+        System.out.println("A REFUSAL IS NOT A COUNT: nothing judges a read that never ran");
+        // The property ScenarioRunner got wrong. A refusal was passed as scopedCount 0 with the
+        // baseline still attached, and the four relations that compare numbers judged it: one called it
+        // a pass, one raised a scope alarm. These assert the two halves -- that a refusal is never
+        // judged, and that a measurement claiming otherwise cannot be built at all.
+        for (Invariant invariant : Invariant.values())
+            check(invariant.name() + " answers a refusal rather than throwing on it",
+                  invariant.evaluate(Measurement.refused("a-probe", "a-caller")) != null);
+        // NOT every relation: a refusal is a real answer to some of them, and BOUNDED_READ_STILL_ANSWERS
+        // is the one whose whole point is that a refusal is the failure -- "the symptom in production is
+        // people unable to pay". The property is about the relations that compare a count to a baseline,
+        // which have no way to tell an invented zero from a measured one.
+        check("a refusal IS the violation for the bounded anonymous read",
+              violated(Invariant.BOUNDED_READ_STILL_ANSWERS, Measurement.refused("p", "c")));
+        check("the relations that compare to a baseline decline to judge a refusal",
+              notEvaluated(Invariant.NEVER_WIDER, Measurement.refused("p", "c"))
+              && notEvaluated(Invariant.OWN_ROWS_ONLY, Measurement.refused("p", "c"))
+              && notEvaluated(Invariant.UNCHANGED_FOR_EVERY_CALLER, Measurement.refused("p", "c")));
+        check("a refusal cannot be dressed up as a count of zero",
+              refuses(() -> new Measurement("p", "c", 0, 1204L, null, true)));
+        check("nor as a count of zero with no baseline",
+              refuses(() -> new Measurement("p", "c", 0, null, null, true)));
+        check("while the factory's own shape is accepted",
+              Measurement.refused("p", "c").refused()
+              && Measurement.refused("p", "c").unscopedCount() == null);
+        check("and an ordinary measurement of zero is untouched",
+              holds(Invariant.NEVER_WIDER, measurement(0, 10L, null)));
 
         System.out.println();
         System.out.println("InvariantCheck: " + pass + " passed, " + fail + " failed");

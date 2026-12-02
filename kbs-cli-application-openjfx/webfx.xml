@@ -44,4 +44,29 @@
         <provider interface="dev.webfx.platform.substitution.var.spi.VariablesResolver">org.kadampabookings.kbs.cli.ui.KbsCliUiVariablesResolver</provider>
     </providers>
 
+    <required-libraries>
+        <!-- RichTextArea/CodeArea and its SyntaxDecorator, which JavaFX has had since 24 and which is why
+             openjfx.version was raised from 21 to 25: a plain TextArea has no styled runs at all, so DQL
+             colouring was never a question about parsers but about controls.
+
+             STILL AN INCUBATOR MODULE. jfx.incubator.richtext is incubating in 25, 26, 27 and 28-ea, and
+             its javadoc says it will be removed in a future release — meaning renamed when the feature
+             graduates into javafx.scene.control. The imports in DqlEditor and DqlSyntaxDecorator move on
+             that day; nothing else here does, because those two are the only files that name it.
+
+             The version follows openjfx.version from webfx-parent rather than repeating 25.0.5.1, so a
+             later bump cannot leave the incubator jar a release behind the JavaFX it must match — these
+             artifacts are built together and jfx-incubator-richtext depends on javafx-controls of its own
+             version. jfx-incubator-input comes with it transitively. -->
+        <library name="jfx-incubator-richtext">
+            <groupId>org.openjfx</groupId>
+            <artifactId>jfx-incubator-richtext</artifactId>
+            <version>${openjfx.version}</version>
+            <exported-packages>
+                <package>jfx.incubator.scene.control.richtext</package>
+                <package>jfx.incubator.scene.control.richtext.model</package>
+            </exported-packages>
+        </library>
+    </required-libraries>
+
 </project>
