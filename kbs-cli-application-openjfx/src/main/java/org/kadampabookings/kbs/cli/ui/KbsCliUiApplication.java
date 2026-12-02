@@ -722,7 +722,13 @@ public final class KbsCliUiApplication extends Application {
 
         // The same treatment as the caller row, for the same reason: a long refusal in the status line
         // had turned Run and Copy into "..." and "C...". The message gives way, the controls do not.
-        for (javafx.scene.control.Labeled fixed : new javafx.scene.control.Labeled[]{run, copy, analyze})
+        //
+        // EVERY button in both bars, which is the part that was forgotten: Rerun, Statement and Pin were
+        // added to the result bar one at a time and none of them joined this list, so a red refusal --
+        // which is long, and is exactly when you want to press one of them -- squeezed the three of them
+        // to "...", "<> ..." and a pin with no word. A new control in these rows belongs here too.
+        for (javafx.scene.control.Labeled fixed : new javafx.scene.control.Labeled[]{
+                run, analyze, copy, rerun, showStatement, pin})
             fixed.setMinWidth(javafx.scene.layout.Region.USE_PREF_SIZE);
         status.setMinWidth(0);
         // The same shapes the React back office uses, so the two tools read as one: /monitor's Analyze
@@ -808,12 +814,16 @@ public final class KbsCliUiApplication extends Application {
                 return;
             }
             styleStatus();
-            // REMEMBERED ON THE TAB, here rather than at the twenty-odd places that write a message, for
-            // the same reason the styling is. Switching tabs then restores what was said about THAT
-            // answer instead of leaving the last thing that happened sitting under somebody else's rows.
-            ResultView describing = currentView();
-            if (describing != null)
-                describing.message = is;
+            // NOTHING IS REMEMBERED HERE, and it used to be: every message that passed through the bar
+            // was stored on whichever tab happened to be in front. That is right for the twelve that
+            // describe a result and wrong for the rest -- "Running 3 of 3…" is posted before the third
+            // statement runs, while the SECOND tab is still selected, so it was remembered as the second
+            // tab's description and came back whenever somebody clicked on it, over rows that had
+            // arrived long before. Sign-outs, forgets and refusals-to-act all did the same thing.
+            //
+            // So a tab remembers only what describe() tells it to, which is only ever what its own
+            // result is. A message added later is transient by default, and transient is the harmless
+            // direction: it is replaced by the next thing, rather than outliving it on a stranger's tab.
             // The line still ellipsises -- the Analyze refusal runs to two sentences -- so the whole
             // message is a hover away.
             Tooltip full = new Tooltip(is);
@@ -1169,6 +1179,20 @@ public final class KbsCliUiApplication extends Application {
             ? "-fx-background-color: " + Theme.problemBackground() + ";"
               + " -fx-text-fill: " + Theme.problemInk() + "; -fx-background-radius: 3;"
             : "");
+    }
+
+    /**
+     * Says what a RESULT is: on its own tab, and in the bar when that tab is the one in front.
+     *
+     * <p>The only way a tab's description is set. Everything else written to the bar — progress through
+     * a batch is the exception that proves it, because that IS about a particular result — is a passing
+     * remark about the window, and a passing remark that outlives the moment is how a bar ends up
+     * describing a run that finished minutes ago.
+     */
+    private void describe(ResultView view, String message) {
+        view.message = message;
+        if (view == currentView())
+            status.setText(message);
     }
 
     /** Re-reads the caret and says where it is. The wording is StatementBlocks', so it can be checked. */
@@ -1832,9 +1856,15 @@ public final class KbsCliUiApplication extends Application {
      * session: somebody deliberately checking what a visitor can read will run twenty statements, and a
      * dialog on each would be answered without being read by the third.
      */
-    private boolean allowAnonymousRows(int rowCount) {
+    private boolean allowAnonymousRows(int rowCount, RowsConsent consent) {
         if (anonymousRowsAllowed.get())
             return true;
+        // ONE ANSWER PER RUN, whichever way it goes. The window-wide flag below only remembers a YES --
+        // a NO means "not these rows", not "never again" -- so without this a batch of nine asked nine
+        // times for a decision the operator plainly made once. Scoped to the run rather than kept,
+        // because the next run is a new question with a new count in it, and the count is the finding.
+        if (consent.answer != null)
+            return consent.answer;
         Alert alert = themedAlert(Alert.AlertType.CONFIRMATION);
         alert.setTitle("Rows readable with no session");
         alert.setHeaderText(rowCount + " row" + (rowCount == 1 ? "" : "s") + " came back to a caller with"
@@ -1844,8 +1874,21 @@ public final class KbsCliUiApplication extends Application {
             + " Showing them is not refused — but the count already answers the question. This choice is"
             + " remembered until the window is closed.");
         boolean yes = alert.showAndWait().filter(ButtonType.OK::equals).isPresent();
+        consent.answer = yes;
         anonymousRowsAllowed.set(yes);
         return yes;
+    }
+
+    /**
+     * One answer to the anonymous-rows question for a whole run.
+     *
+     * <p>A holder rather than a field, so it dies with the run that created it. The window-wide property
+     * beside it is a different promise — it remembers a YES until the window closes — and conflating the
+     * two would turn "do not show me these nine" into "do not show me anything, ever", which is a
+     * decision nobody made.
+     */
+    private static final class RowsConsent {
+        Boolean answer;
     }
 
     /** What the header names, or null when it names nothing this tool can parse. */
@@ -2191,9 +2234,16 @@ public final class KbsCliUiApplication extends Application {
      * statement from being captured instead.
      */
     private void analyzeStatement() {
-        Chosen chosen = chooseStatement();
-        if (chosen == null)
+        List<Chosen> selection = chooseStatements();
+        if (selection.isEmpty())
             return;
+        // ONE statement, even when several are selected. An analysis is three steps on one connection
+        // with an arm that expires in a minute; doing that nine times over would be nine arms, nine
+        // waits and a window busy for a long time on something nobody asked for in those words. The
+        // first is taken and the status says so, rather than refusing a selection that Run accepts.
+        Chosen chosen = selection.get(0);
+        if (selection.size() > 1)
+            status.setText("Analyzing the first of " + selection.size() + " selected statements.");
         String statement = chosen.statement();
         QueryParameters.Found found = QueryParameters.of(KbsDataSource.ID, statement);
         if (found.problem() != null) {
@@ -2267,7 +2317,7 @@ public final class KbsCliUiApplication extends Application {
                                 : ResultOrigin.of(selectedSlot, under);
         view.showStatement(showStatement.isSelected());
         retitle(view, callerLabel(), "analyzing…");
-        status.setText("Analyzing as " + callerName + "…");
+        describe(view, "Analyzing as " + callerName + "…");
         // CLEAR THE PREVIOUS ANSWER FIRST. An analysis takes seconds, and for those seconds the pane would
         // otherwise show the plan of whoever was analysed last — under a status line naming somebody else.
         showInPlanPane(view, "Analyzing as " + callerName + "…",
@@ -2359,7 +2409,7 @@ public final class KbsCliUiApplication extends Application {
                 + " answer in itself: this caller is turned away before the question reaches the database.");
             copy.setDisable(false);
             settled(view, callerLabel(), "refused");
-            status.setText("✖ refused as " + callerName);
+            describe(view, "✖ refused as " + callerName);
             return;
         }
         if (captured == null || !captured.ready()) {
@@ -2370,7 +2420,7 @@ public final class KbsCliUiApplication extends Application {
                 + " the statement again is the way to ask for another.");
             copy.setDisable(false);
             settled(view, callerLabel(), "no plan");
-            status.setText("✖ " + ran + " — no plan captured (" + why + ")");
+            describe(view, "✖ " + ran + " — no plan captured (" + why + ")");
             return;
         }
         // The identity FIRST, and never scrolled away, because a plan read as somebody else's is the
@@ -2384,7 +2434,7 @@ public final class KbsCliUiApplication extends Application {
             "-- EXPLAIN (ANALYZE, BUFFERS)\n" + captured.plan());
         copy.setDisable(false);
         settled(view, callerLabel(), "plan");
-        status.setText(ran + " · plan captured");
+        describe(view, ran + " · plan captured");
     }
 
     /**
@@ -2440,10 +2490,10 @@ public final class KbsCliUiApplication extends Application {
 
     /** Runs off the UI thread, because a bus call blocks and a frozen window tells the operator nothing. */
     private void runStatement() {
-        Chosen chosen = chooseStatement();
-        if (chosen == null)
+        List<Chosen> chosen = chooseStatements();
+        if (chosen.isEmpty())
             return;
-        runChosen(chosen, null, false);
+        runAll(chosen, null, false);
     }
 
     /**
@@ -2489,7 +2539,8 @@ public final class KbsCliUiApplication extends Application {
         // question about whose reach is being measured; what was bound is part of the question itself,
         // and re-opening the dialog would put a different question under the old one's label whichever
         // caller asked it.
-        runChosen(new Chosen(view.statement, " · rerun"), view.typedParameters, rerunOpensNewTab);
+        runAll(List.of(new Chosen(view.statement, " · rerun")), view.typedParameters,
+               rerunOpensNewTab);
     }
 
     /**
@@ -2534,7 +2585,17 @@ public final class KbsCliUiApplication extends Application {
         return false;
     }
 
-    private void runChosen(Chosen chosen, String[] preset, boolean intoNewTab) {
+    /**
+     * Binds one statement's values, asking for them unless a repeat already supplied them.
+     *
+     * <p>Separated from running because a BATCH must settle every dialog before it allocates a tab or
+     * sends anything. Asking between runs would stop a long batch halfway waiting for somebody to come
+     * back from lunch, and a cancel on the third would leave two answers on screen from a run the
+     * operator had just called off.
+     *
+     * @return null when it must not run — a refusal, or a dialog the operator cancelled
+     */
+    private Bound bind(Chosen chosen, String[] preset) {
         String statement = chosen.statement();
         // Read from the compiler the server itself runs, so what is asked for here is what will be bound
         // there -- and refused before anything is sent when it cannot be: a gap in the numbering binds
@@ -2542,8 +2603,8 @@ public final class KbsCliUiApplication extends Application {
         // something else.
         QueryParameters.Found found = QueryParameters.of(KbsDataSource.ID, statement);
         if (found.problem() != null) {
-            status.setText("✖ " + found.problem());
-            return;
+            status.setText("✖ " + found.problem() + chosen.which());
+            return null;
         }
         int needed = found.count();
         Object[] parameters = new Object[needed];
@@ -2561,7 +2622,7 @@ public final class KbsCliUiApplication extends Application {
                 ? preset
                 : ParameterDialog.ask(stage, statement, found, lastParameters.get(statement));
             if (typed == null)
-                return;   // cancelled: nothing ran, nothing changed
+                return null;   // cancelled: nothing ran, nothing changed
             lastParameters.put(statement, typed);
             StringBuilder shown = new StringBuilder();
             for (int i = 0; i < needed; i++) {
@@ -2570,64 +2631,152 @@ public final class KbsCliUiApplication extends Application {
             }
             bound = shown.toString();
         }
-        String boundNote = bound;
-        String[] boundNames = names;
+        return new Bound(statement, parameters, names, typed, bound, chosen.which());
+    }
+
+    /** One statement with its values settled, waiting for a tab and a turn. */
+    private record Bound(String statement, Object[] parameters, String[] names, String[] typed,
+                         String boundNote, String which) {
+    }
+
+    /**
+     * Runs statements in order, each into a tab of its own.
+     *
+     * <h3>Three phases, and the order of them is the design</h3>
+     *
+     * <p><b>Bind everything first.</b> Every parameter dialog is answered before a single tab appears or
+     * a single statement is sent, so a cancel anywhere means nothing ran and nothing changed — the same
+     * promise the single case always made, extended to the batch.
+     *
+     * <p><b>Then allocate a tab each</b>, before any of them has an answer, so the shape of what is
+     * about to happen is on screen from the start. The first follows the ordinary rule, which is what
+     * keeps a lone statement behaving exactly as it did — current tab unless it is pinned; the rest each
+     * open their own, because that is what "as many results as statements" means.
+     *
+     * <p><b>Then one thread, in order, on one connection.</b> Sequential rather than parallel on
+     * purpose: these are reads against a real database as a real caller, and firing nine at once to save
+     * a second is the kind of thing a read-scope tool should not teach anybody to do. A refusal does not
+     * stop the rest — each tab carries its own outcome, and "the third one is refused and the others are
+     * not" is frequently the whole finding.
+     */
+    private void runAll(List<Chosen> chosen, String[] preset, boolean intoNewTab) {
+        if (chosen.isEmpty())
+            return;
+        List<Bound> bound = new java.util.ArrayList<>();
+        for (Chosen one : chosen) {
+            // The preset belongs to a repeat, which is always one statement; a batch asks for its own.
+            Bound ready = bind(one, chosen.size() == 1 ? preset : null);
+            if (ready == null)
+                return;
+            bound.add(ready);
+        }
         setRunning(true);
-        // Chosen before the query starts, so "Running…" and the answer land in the same tab -- and so a
-        // kept tab is never the one that gets overwritten, however long the read takes.
-        // The Settings answer to "beside it or on top of it" goes IN to the rule rather than round it,
-        // so a pinned tab is never overwritten either way -- see ResultRules.opensNewTab.
-        ResultView view = targetView(intoNewTab);
-        view.statement = statement;
-        // NOW, not when Copy is pressed: this is the one moment the picker is guaranteed to name the
-        // caller this result comes from.
-        captureOrigin(view);
-        view.typedParameters = typed;
-        view.showStatement(showStatement.isSelected());
         String ranAs = callerLabel();
-        retitle(view, ranAs, "running…");
-        status.setText("Running…");
-        new Thread(() -> {
-            try {
-                Result result = execute(statement, parameters, boundNames);
-                boolean anonymous = anonymousCaller;
-                Platform.runLater(() -> {
-                    // Front first: the operator may have switched tabs while this ran, and an answer
-                    // written into one tab under a status line describing another is this window's one
-                    // unforgivable bug wearing a different hat.
-                    results.getSelectionModel().select(view.tab);
-                    if (anonymous && !result.rows.isEmpty() && !allowAnonymousRows(result.rows.size())) {
+        List<ResultView> views = new java.util.ArrayList<>();
+        for (int i = 0; i < bound.size(); i++) {
+            // The Settings answer to "beside it or on top of it" goes IN to the rule rather than round
+            // it, so a pinned tab is never overwritten -- see ResultRules.opensNewTab.
+            ResultView view = i == 0 ? targetView(intoNewTab) : addView();
+            view.statement = bound.get(i).statement();
+            // NOW, not when Copy is pressed: this is the one moment the picker is guaranteed to name the
+            // caller these results come from.
+            captureOrigin(view);
+            view.typedParameters = bound.get(i).typed();
+            view.showStatement(showStatement.isSelected());
+            retitle(view, ranAs, i == 0 ? "running…" : "queued…");
+            // Its OWN description from the start, so clicking a tab that has not had its turn says so
+            // rather than showing whatever the bar last happened to hold.
+            describe(view, i == 0 ? "Running…" : "Queued…");
+            views.add(view);
+        }
+        results.getSelectionModel().select(views.get(0).tab);
+        if (bound.size() > 1)
+            describe(views.get(0), "Running 1 of " + bound.size() + "…");
+        int total = bound.size();
+        RowsConsent consent = new RowsConsent();
+        Thread worker = new Thread(() -> {
+            for (int i = 0; i < total; i++) {
+                Bound one = bound.get(i);
+                ResultView view = views.get(i);
+                int number = i + 1;
+                boolean last = number == total;
+                if (number > 1)
+                    Platform.runLater(() -> {
+                        // The tab being filled comes to the front BEFORE it is described, which is what
+                        // makes the progress line a statement about this tab rather than about whichever
+                        // one the last result happened to leave selected.
+                        results.getSelectionModel().select(view.tab);
+                        retitle(view, ranAs, "running…");
+                        describe(view, "Running " + number + " of " + total + "…");
+                    });
+                // ONE STATEMENT AHEAD OF THE SCREEN AND NO MORE. Without this the thread runs the whole
+                // batch while the answers queue up behind the UI -- which is merely untidy until a
+                // confirmation appears, and then it is a bug: Alert.showAndWait enters a NESTED EVENT
+                // LOOP that goes on processing queued runLater blocks, so every other result arrived
+                // while the first dialog was open and stacked a dialog of its own. Nine statements, nine
+                // dialogs, each asking a question the operator had already answered underneath.
+                //
+                // Waiting here cannot deadlock: the FX thread is either idle or inside that nested loop,
+                // and both run what is posted. It costs the overlap between drawing one answer and
+                // asking for the next, which is microseconds against a network read.
+                java.util.concurrent.CountDownLatch applied = new java.util.concurrent.CountDownLatch(1);
+                try {
+                    Result result = execute(one.statement(), one.parameters(), one.names());
+                    boolean anonymous = anonymousCaller;
+                    Platform.runLater(() -> {
+                        // Front first: the operator may have switched tabs while this ran, and an answer
+                        // written into one tab under a status line describing another is this window's
+                        // one unforgivable bug wearing a different hat.
+                        results.getSelectionModel().select(view.tab);
+                        if (anonymous && !result.rows.isEmpty()
+                            && !allowAnonymousRows(result.rows.size(), consent)) {
+                            view.clearRows();
+                            view.showRows();
+                            copy.setDisable(true);
+                            settled(view, ranAs, "not shown");
+                            describe(view, result.rows.size() + " rows were readable with NO session"
+                                           + " — which is the finding. Run it again to see them.");
+                        } else {
+                            view.showRows();
+                            show(view, result);
+                            settled(view, ranAs,
+                                    result.rows.size() + (result.rows.size() == 1 ? " row" : " rows"));
+                            // The values are echoed because the whole point of this window is that what
+                            // is on screen says what produced it: a plausible number from $1=1963 looks
+                            // exactly like a plausible number from $1=1964. Clipped, so one pasted
+                            // paragraph cannot take the bar.
+                            describe(view, result.note + one.which() + one.boundNote());
+                        }
+                        if (last)
+                            setRunning(false);
+                        applied.countDown();
+                    });
+                } catch (Exception e) {
+                    Platform.runLater(() -> {
+                        results.getSelectionModel().select(view.tab);
                         view.clearRows();
                         view.showRows();
                         copy.setDisable(true);
-                        settled(view, ranAs, "not shown");
-                        status.setText(result.rows.size() + " rows were readable with NO session"
-                                       + " — which is the finding. Run it again to see them.");
-                        setRunning(false);
-                        return;
-                    }
-                    view.showRows();
-                    show(view, result);
-                    settled(view, ranAs,
-                            result.rows.size() + (result.rows.size() == 1 ? " row" : " rows"));
-                    // The values are echoed because the whole point of this window is that what is on
-                    // screen says what produced it: a plausible number from $1=1963 looks exactly like a
-                    // plausible number from $1=1964. Clipped, so one pasted paragraph cannot take the bar.
-                    status.setText(result.note + chosen.which() + boundNote);
-                    setRunning(false);
-                });
-            } catch (Exception e) {
-                Platform.runLater(() -> {
-                    results.getSelectionModel().select(view.tab);
-                    view.clearRows();
-                    view.showRows();
-                    copy.setDisable(true);
-                    settled(view, ranAs, "refused");
-                    status.setText("✖ " + e.getMessage());
-                    setRunning(false);
-                });
+                        settled(view, ranAs, "refused");
+                        describe(view, "✖ " + e.getMessage());
+                        if (last)
+                            setRunning(false);
+                        applied.countDown();
+                    });
+                }
+                try {
+                    applied.await();
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    return;   // the window is going; the rest of the batch is nobody's answer now
+                }
             }
-        }, "kbs-ui-query").start();
+        }, "kbs-ui-query");
+        // A DAEMON, because this now waits on the FX thread. A window closed mid-batch stops processing
+        // what was posted to it, and a non-daemon thread parked on that latch would keep the process
+        // alive with nothing left to show for it.
+        worker.setDaemon(true);
+        worker.start();
     }
 
     private record Result(String[] headers, java.util.List<String[]> rows, String note) {
@@ -2661,30 +2810,42 @@ public final class KbsCliUiApplication extends Application {
     /**
      * Which statement Run should run: the selection if there is one, otherwise the one the caret is in.
      *
-     * <h3>Why not all of them</h3>
+     * <h3>A selection of several is several statements, not one long one</h3>
      *
-     * <p>The box is a scratchpad — somebody keeps three statements in it and runs whichever they are
-     * working on, which is what every database tool does and what the first person to type a second one
-     * here expected. Running the lot would mean deciding what to show when the answers disagree in shape,
-     * and what to do when the third is refused; neither is a decision a read-scope tool should improvise.
+     * <p>It used to hand the whole selection over as a single statement, and the server did the only
+     * thing it could with it: refused the second {@code select} as a parse error at line 3 column 1.
+     * That was the tool telling somebody their SQL was wrong when what was wrong was the tool.
      *
-     * <p>When there is more than one, the status says WHICH ran. A tool that silently picks among several
-     * things you wrote, and then reports a number, is one you have to re-read the screen to trust.
+     * <p>With no selection it is still ONE statement — the one the caret is in. The box is a scratchpad,
+     * somebody keeps nine statements in it, and Run meaning "run all nine" would be a surprise with a
+     * nine-tab blast radius. Selecting them is the way to say you meant all of them.
+     *
+     * <p>Each carries how to say WHICH one it was, because a tool that picks among several things you
+     * wrote and then reports a number is one you have to re-read the screen to trust.
+     *
+     * @return one per statement to run, in the order they appear; empty when there is nothing to run
      */
-    private Chosen chooseStatement() {
+    private List<Chosen> chooseStatements() {
         String selected = statementBox.selectedText();
         if (selected != null && !selected.isBlank()) {
             List<StatementBlocks.Block> inSelection = StatementBlocks.all(selected);
-            return new Chosen(inSelection.size() == 1 ? inSelection.get(0).text() : selected.strip(),
-                              " · from the selection");
+            if (inSelection.size() <= 1)
+                return List.of(new Chosen(
+                    inSelection.isEmpty() ? selected.strip() : inSelection.get(0).text(),
+                    " · from the selection"));
+            List<Chosen> all = new java.util.ArrayList<>();
+            for (int i = 0; i < inSelection.size(); i++)
+                all.add(new Chosen(inSelection.get(i).text(),
+                                   " · " + (i + 1) + " of " + inSelection.size() + " selected"));
+            return all;
         }
         String text = statementBox.getText();
         List<StatementBlocks.Block> blocks = StatementBlocks.all(text);
         StatementBlocks.Block block = StatementBlocks.at(text, statementBox.caretOffset());
         if (block == null)
-            return null;
-        return new Chosen(block.text(), blocks.size() <= 1 ? ""
-            : " · statement " + (blocks.indexOf(block) + 1) + " of " + blocks.size());
+            return List.of();
+        return List.of(new Chosen(block.text(), blocks.size() <= 1 ? ""
+            : " · statement " + (blocks.indexOf(block) + 1) + " of " + blocks.size()));
     }
 
     /**
