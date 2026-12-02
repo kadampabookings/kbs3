@@ -864,7 +864,7 @@ public final class KbsCliUiApplication extends Application {
         // Both views are built once; the holder swaps which one is in it, so the SplitPane's item never
         // changes and the bar between panel and work never moves because a tool was chosen.
         domainPanel = buildModelBrowser();
-        settingsPanel = buildSettingsPanel();
+        settingsPanel = scrollable(buildSettingsPanel());
         hideBrowser.setGraphic(Icons.hidePanel(16));
         hideBrowser.setTooltip(new Tooltip("Hide the panel (the tool buttons on the left bring it back)"));
         // Flat: a full button here would read as an action on the content rather than on the furniture.
@@ -1415,6 +1415,37 @@ public final class KbsCliUiApplication extends Application {
         // The picker is showing those grey rows, so it has to be re-read rather than left holding names
         // that are no longer in the file -- and refreshSlots says what is remembered afterwards.
         refreshSlots();
+    }
+
+    /**
+     * Wraps the settings in something that can be scrolled when the window is short.
+     *
+     * <h3>What AS_NEEDED does and does not buy</h3>
+     *
+     * <p>It buys the half that matters: no bar at all until the content overflows, so a tall window
+     * looks exactly as it did. It does NOT buy an overlay. {@code ScrollPaneSkin.layoutChildren} sets
+     * {@code contentWidth = w - vsbWidth} when the bar is visible, so the bar takes its width out of
+     * the content and the panel re-wraps as it appears — and {@code ScrollBarPolicy} offers only
+     * NEVER, ALWAYS and AS_NEEDED, with nothing floating among them in OpenJFX 25. CSS cannot recover
+     * it either, because the space is reserved by the skin's layout before any style is applied; a
+     * genuinely overlaid bar needs a {@code ScrollPaneSkin} of one's own, which is a large thing to
+     * own for a settings panel.
+     *
+     * <p>{@code fitToWidth} is what makes the wrapping work at all: without it the content keeps its
+     * preferred width, the labels never re-wrap, and a horizontal bar appears instead of the text
+     * fitting. The horizontal one is then refused outright — settings should wrap, never scroll
+     * sideways.
+     *
+     * <p>No background of its own. Modena paints both the pane and its viewport in {@code -fx-background},
+     * which is the same colour the panel behind it already has in either theme — so left alone it is
+     * invisible, and a transparent override would be a rule to maintain for no change on screen.
+     */
+    private static javafx.scene.Node scrollable(javafx.scene.Node content) {
+        javafx.scene.control.ScrollPane scroll = new javafx.scene.control.ScrollPane(content);
+        scroll.setFitToWidth(true);
+        scroll.setHbarPolicy(javafx.scene.control.ScrollPane.ScrollBarPolicy.NEVER);
+        scroll.setVbarPolicy(javafx.scene.control.ScrollPane.ScrollBarPolicy.AS_NEEDED);
+        return scroll;
     }
 
     /**
