@@ -298,6 +298,20 @@ public final class KbsCliUiApplication extends Application {
      * control: the reader has to learn that the word and the picture mean the same thing.
      */
     private final ToggleButton pin = new ToggleButton("Pin");
+
+    /**
+     * Shows the statement each result came from, above the result.
+     *
+     * <p>The editor is a scratchpad and is expected to move on — that is what it is for. So once more
+     * than one answer can be on screen, nothing on a tab says what was asked to get it: the editor holds
+     * whatever is being written NOW, and the tab holds rows from whatever was written THEN. The tooltip
+     * knew, which is to say nobody did.
+     *
+     * <p>Window-wide rather than per tab, and remembered. Comparing two callers means reading both
+     * statements, and a per-tab toggle would have to be flipped on each — while the one question this
+     * answers is either interesting today or it is not.
+     */
+    private final ToggleButton showStatement = new ToggleButton("Statement");
     private final Button analyze = new Button("Analyze");
 
     /**
@@ -352,6 +366,18 @@ public final class KbsCliUiApplication extends Application {
         /** Who the capture was for, above both: the first thing to read, and never scrolled away. */
         final Label captureHeader = new Label();
 
+        /**
+         * The statement this result came from, above whatever the tab is showing.
+         *
+         * <p>A TEXT AREA and not a Label, for two reasons that both matter here: it is selectable, so the
+         * statement can be copied out with the keyboard without a control of its own; and it scrolls,
+         * so a twenty-line statement takes four lines of the pane rather than all of it.
+         *
+         * <p>Above the holder's centre rather than inside it, so it sits over the rows AND over a
+         * captured plan — "what did I ask" is the same question either way.
+         */
+        final javafx.scene.control.TextArea statementView = new javafx.scene.control.TextArea();
+
         private final BorderPane planPane;
         private final BorderPane holder = new BorderPane();
 
@@ -387,6 +413,20 @@ public final class KbsCliUiApplication extends Application {
          * which makes Copy ask. That is the safe direction and is deliberately left as it was.
          */
         String host;
+
+        /**
+         * WHO asked — the identity, not the slot name the tab is titled with.
+         *
+         * <p>The title says {@code super}, and a slot is a NAME, not a person. Sign out of {@code super}
+         * and back in as somebody else — which this tool now makes a one-click affair — and a second
+         * result lands under a title identical to the first one's, holding a different caller's reach.
+         * Two pinned tabs reading {@code super · 20 rows} and {@code super · 0 rows} would then be a
+         * finding about an account change, read as a finding about a query.
+         *
+         * <p>So the username, the arm and the server are frozen here when the run starts. They are what
+         * decides what a read returns, and all three can move under a slot name that does not.
+         */
+        String origin = "";
 
         /** What the tab is called, kept apart so the pin can be re-applied without re-deriving them. */
         String caller = "", outcome = "Nothing run yet";
@@ -432,9 +472,31 @@ public final class KbsCliUiApplication extends Application {
             capturePane.setDividerPositions(0.28);
             planPane = new BorderPane(capturePane);
             planPane.setTop(captureHeader);
+            statementView.setEditable(false);
+            statementView.setWrapText(false);
+            statementView.setStyle("-fx-font-family: monospace");
             holder.setCenter(table);
             tab.setContent(holder);
             tab.setUserData(this);
+        }
+
+        /**
+         * Puts the statement above the result, or takes it away.
+         *
+         * <p>Sized to what it holds, up to four lines. A statement is usually three or four and
+         * occasionally twenty, and a strip that grew to twenty would leave no room for the answer it is
+         * labelling. Never shown empty: a tab nothing has run in yet has no statement to show, and an
+         * empty box above it would look like a control that had failed.
+         */
+        void showStatement(boolean showing) {
+            // THE CALLER FIRST, and never scrolled away -- the same order, and the same reason, as the
+            // capture header above a plan: a result read as somebody else's is the failure this whole
+            // window is arranged to prevent, so the identity is the first line and the statement is
+            // under it.
+            String text = origin.isBlank() ? statement : origin + "\n" + statement;
+            statementView.setText(text);
+            statementView.setPrefRowCount(Math.min(5, Math.max(1, text.split("\n", -1).length)));
+            holder.setTop(showing && !text.isBlank() ? statementView : null);
         }
 
         void showRows() {
@@ -635,6 +697,14 @@ public final class KbsCliUiApplication extends Application {
         // path I can vouch for -- and this window already decided, for the expired-caller row, that the
         // difference between two states worth acting on is not one to carry in a picture. "Pinned" also
         // says what it DID, which a pressed icon does not.
+        showStatement.setGraphic(Icons.code(14));
+        showStatement.setGraphicTextGap(6);
+        showStatement.setSelected(layout.showStatement());
+        showStatement.setTooltip(new Tooltip("Show the statement each result came from, above it."));
+        showStatement.setOnAction(e -> {
+            layout.saveShowStatement(showStatement.isSelected());
+            applyShowStatement();
+        });
         pin.setGraphic(Icons.pin(14));
         pin.setGraphicTextGap(6);
         pin.setOnAction(e -> pinCurrent(pin.isSelected()));
@@ -642,7 +712,7 @@ public final class KbsCliUiApplication extends Application {
                                    + " overwriting it."));
         Region resultSlack = new Region();
         HBox.setHgrow(resultSlack, Priority.ALWAYS);
-        resultBar = new HBox(8, copy, status, resultSlack, pin);
+        resultBar = new HBox(8, copy, status, resultSlack, showStatement, pin);
         resultBar.setAlignment(Pos.CENTER_LEFT);
         resultBar.setPadding(new Insets(6, 10, 6, 10));
         // NO Hgrow, which it used to have. A label that grows to fill the bar paints its background
@@ -1772,6 +1842,7 @@ public final class KbsCliUiApplication extends Application {
      */
     private ResultView addView() {
         ResultView view = new ResultView();
+        view.showStatement(showStatement.isSelected());
         retitle(view);
         // Dark until something lands, as Copy is. Set here as well as in showCurrentView, because the
         // select() below fires that listener before this method returns and a later caller could
@@ -1800,6 +1871,22 @@ public final class KbsCliUiApplication extends Application {
         syncPin(view);   // which disables it too, so there is one place that decides that
         copy.setDisable(!view.hasSomethingToCopy());
         status.setText(view.message);
+    }
+
+    /**
+     * Shows or hides the statement on EVERY tab, which is what the one toggle promises.
+     *
+     * <p>All of them and not just the one in front: the toggle is window-wide, and a flip that left the
+     * other tabs as they were would make the control mean "this tab, for now", which is not what it
+     * says and not what comparing two callers wants.
+     */
+    private void applyShowStatement() {
+        boolean showing = showStatement.isSelected();
+        for (javafx.scene.control.Tab tab : results.getTabs()) {
+            ResultView view = (ResultView) tab.getUserData();
+            if (view != null)
+                view.showStatement(showing);
+        }
     }
 
     /** Keeps or releases the tab in front, and says so on the tab itself. */
@@ -1871,7 +1958,10 @@ public final class KbsCliUiApplication extends Application {
     private void retitle(ResultView view) {
         view.tab.setText(view.caller.isBlank() ? view.outcome : view.caller + " · " + view.outcome);
         view.tab.setGraphic(view.pinned ? Icons.pin(12) : null);
+        // The identity is in here as well as on the strip, because the strip can be switched off and
+        // this cannot: a tab must always be able to say whose answer it is holding.
         Tooltip full = new Tooltip(view.tab.getText() + (view.pinned ? "  (pinned)" : "")
+                                   + (view.origin.isBlank() ? "" : "\n" + view.origin)
                                    + (view.statement.isBlank() ? "" : "\n\n" + view.statement));
         full.setWrapText(true);
         full.setMaxWidth(520);
@@ -1973,8 +2063,14 @@ public final class KbsCliUiApplication extends Application {
         view.statement = statement;
         // The capture comes off the administrator's connection, and the check above has already refused
         // the case where the two identities are on different servers -- so this IS the host the plan was
-        // taken from, named rather than inferred from the picker later.
+        // taken from, named rather than inferred from the picker later. The identity recorded is the
+        // caller UNDER TEST, whose plan this is, not the administrator who collected it.
         view.host = endpoint.describe();
+        view.origin = callerLabel() + " · " + callerName + " · "
+                      + (anonymous ? "no session"
+                         : under.audience() == null ? "unknown arm" : under.audience().optionValue())
+                      + " · " + endpoint.describe();
+        view.showStatement(showStatement.isSelected());
         retitle(view, callerLabel(), "analyzing…");
         status.setText("Analyzing as " + callerName + "…");
         // CLEAR THE PREVIOUS ANSWER FIRST. An analysis takes seconds, and for those seconds the pane would
@@ -2157,7 +2253,8 @@ public final class KbsCliUiApplication extends Application {
         view.statement = statement;
         // NOW, not when Copy is pressed: this is the one moment the picker is guaranteed to name the
         // caller this result comes from.
-        view.host = hostOfChosenSlot();
+        captureOrigin(view);
+        view.showStatement(showStatement.isSelected());
         String ranAs = callerLabel();
         retitle(view, ranAs, "running…");
         status.setText("Running…");
@@ -2348,25 +2445,53 @@ public final class KbsCliUiApplication extends Application {
     }
 
     /**
-     * The server of the slot the picker holds right now, or null when there is none.
+     * The cached session the picker is on, or null.
      *
-     * <p><b>Read when a run STARTS and recorded on the tab</b> — see {@link ResultView#host}. Asking it
-     * later, at the moment Copy is pressed, is what it used to do and is wrong once results can be
-     * pinned: the picker has moved on by then, and the answer describes a caller the rows did not come
-     * from.
+     * <p>One read feeding both the host and the identity, so the two can never describe different
+     * sessions — and read when a run STARTS, never at the moment Copy is pressed. Asking later is what
+     * this used to do and is wrong once results can be pinned: the picker has moved on by then, and the
+     * answer describes a caller the rows did not come from.
      */
-    private String hostOfChosenSlot() {
+    private SessionCache.Entry chosenEntry() {
         try {
             SessionCache cache = new SessionCache(Path.of("conf"));
             String slot = selectedSlot;
-            SessionCache.Entry entry = slot == null
+            return slot == null
                 ? cache.load(System.currentTimeMillis())
                 : cache.load(System.currentTimeMillis(), slot);
-            return entry == null ? null : entry.server();
         } catch (Exception e) {
-            // Unreadable means unrecognised, which means it asks. The safe direction.
+            // Unreadable means unrecognised, which means Copy asks. The safe direction.
             return null;
         }
+    }
+
+    /**
+     * Freezes onto the tab who is about to ask and where — before the query starts, because afterwards
+     * the picker may have moved.
+     *
+     * <p><b>The anonymous case is the one that was quietly wrong.</b> A signed-out read goes to the
+     * host in the header, but {@code selectedSlot} is null for it, so the old host lookup fell through
+     * to {@code cache.load(now)} and answered with the TERMINAL's current slot — an unrelated session
+     * that merely happened to be in the file. One window usually talks to one server, so it was right
+     * by coincidence rather than by construction, and Copy was weighing its prompt on it. The header is
+     * now asked directly, and a header naming nothing leaves the host null, which makes Copy ask.
+     */
+    private void captureOrigin(ResultView view) {
+        if (anonymousCaller) {
+            ServerEndpoint endpoint = windowServer();
+            view.host = endpoint == null ? null : endpoint.describe();
+            view.origin = "anonymous — a signed-out visitor"
+                          + (view.host == null ? "" : " · " + view.host);
+            return;
+        }
+        SessionCache.Entry entry = chosenEntry();
+        view.host = entry == null ? null : entry.server();
+        // Spelled the way the window title spells it, so the two cannot be read as different facts.
+        view.origin = entry == null
+            ? callerLabel() + " — no session this window can read"
+            : callerLabel() + " · " + entry.username()
+              + " · " + (entry.audience() == null ? "unknown arm" : entry.audience().optionValue())
+              + " · " + entry.server();
     }
 
     /**

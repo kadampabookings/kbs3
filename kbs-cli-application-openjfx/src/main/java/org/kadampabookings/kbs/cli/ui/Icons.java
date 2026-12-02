@@ -52,6 +52,18 @@ final class Icons {
         + " 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1"
         + " 1 0 0 1 1 1z"};
 
+    /**
+     * lucide-react v0.474.0 "code" — shows the statement a result came from.
+     *
+     * <p>Two {@code <polyline>}s there ({@code "16 18 22 12 16 6"} and {@code "8 6 2 12 8 18"}), written
+     * out as path data here. The same hand-conversion {@link #PLAY} needed, and OPEN rather than closed:
+     * a polyline is not a polygon, so neither ends in {@code Z} — closing them would draw two filled
+     * triangles instead of two chevrons.
+     */
+    private static final String[] CODE = {
+        "M16 18 L22 12 L16 6",
+        "M8 6 L2 12 L8 18"};
+
     /** lucide-react v0.474.0 "play" — a polygon there ("6 3 20 12 6 21 6 3"), closed into a path here. */
     private static final String[] PLAY = {"M6 3 L20 12 L6 21 Z"};
 
@@ -218,6 +230,11 @@ final class Icons {
     /** The Domain tool, in the vertical bar on the left. */
     static Node domain(double size) {
         return icon(size, false, COMPONENT);
+    }
+
+    /** Show or hide the statement that produced the result. */
+    static Node code(double size) {
+        return icon(size, false, CODE);
     }
 
     /** A result tab that Run and Analyze must leave alone. */
