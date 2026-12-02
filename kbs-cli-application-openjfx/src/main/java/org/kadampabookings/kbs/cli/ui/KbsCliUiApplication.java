@@ -1603,13 +1603,104 @@ public final class KbsCliUiApplication extends Application {
         runScenario.setGraphic(Icons.play(14));
         runScenario.setGraphicTextGap(6);
         runScenario.setDisable(true);
+        // The way back out of a filtered probe list. A ListView has no discoverable deselect, and once
+        // a scenario narrows the probes below, picking 'known-gaps' -- one probe -- would otherwise
+        // leave no obvious route back to all thirteen.
+        Button clearScenario = new Button("Clear");
+        clearScenario.setDisable(true);
+        clearScenario.setOnAction(e -> scenarioList.getSelectionModel().clearSelection());
+
+
+        ListView<Probe> probeList = new ListView<>();
+        probeList.setCellFactory(list -> new ListCell<>() {
+            @Override
+            protected void updateItem(Probe probe, boolean empty) {
+                super.updateItem(probe, empty);
+                setText(empty || probe == null ? null
+                        : probe.name() + "  (" + probe.coverage().label() + ")");
+            }
+        });
+        probeList.setPrefHeight(150);
+        probeList.setMinHeight(90);
+
+        Label probeNote = new Label();
+        probeNote.setWrapText(true);
+        probeNote.setMinHeight(Region.USE_PREF_SIZE);
+        probeNotes = probeNote;
+
+        probePreview.setEditable(false);
+        // No caret line and no line numbers: both say "you are typing here", and the whole point of this
+        // box is that you are not. It stays selectable, which is how a statement gets copied somewhere
+        // this window does not reach.
+        probePreview.setHighlightCurrentParagraph(false);
+        probePreview.setFocusTraversable(false);
+        // The control's own fit mode, rather than a height computed here. RichTextArea documents that
+        // wrapText hides the horizontal scroll bar and useContentHeight disables the vertical one and
+        // makes the preferred height the content's -- which is the whole problem in a panel this narrow,
+        // where two scroll bars over a one-line statement left a sliver of text between them. Letting
+        // the control measure itself also means the font-size spinner needs nothing here: the box grows
+        // with the text because that IS its preferred height. The panel around it already scrolls, so a
+        // preview of every probe simply makes that scroll longer.
+        probePreview.setWrapText(true);
+        probePreview.setUseContentHeight(true);
+
+        // Named for what it does rather than for one statement, because what it pastes is whatever the
+        // preview is showing: one probe when one is picked, otherwise every probe in the list.
+        Button intoEditor = new Button("Paste into the editor");
+
+        // The ONE place that decides what the preview holds and what the button will therefore paste --
+        // the same discipline as syncScenarioTrigger, and for the same reason: two listeners setting one
+        // control is how the pair comes to disagree.
+        Runnable syncPreview = () -> {
+            Probe picked = probeList.getSelectionModel().getSelectedItem();
+            List<Probe> shown = picked != null ? List.of(picked) : List.copyOf(probeList.getItems());
+            probePreview.setText(asPastedBlocks(shown));
+            boolean anything = !shown.isEmpty();
+            // Hidden rather than emptied when there is nothing to show: an empty code box reads as a
+            // control that failed, which is why the result strip is taken away rather than shown blank.
+            probePreview.setVisible(anything);
+            probePreview.setManaged(anything);
+            intoEditor.setDisable(!anything);
+            probeNote.setText(picked != null
+                ? picked.coverage().meaning() + "\n\n" + picked.summary()
+                : shown.size() + " probe" + (shown.size() == 1 ? "" : "s") + " previewed below."
+                  + " Pick one to read what it asks and preview it alone.");
+        };
+        probeList.getSelectionModel().selectedItemProperty().addListener(
+            (o, was, probe) -> syncPreview.run());
+
+        // What the list shows, and therefore what the preview previews. The probe selection is dropped
+        // first: a probe held over from the previous scenario would be a selection the new list does
+        // not contain.
+        java.util.function.Consumer<List<Probe>> showProbes = probes -> {
+            probeList.getSelectionModel().clearSelection();
+            probeList.getItems().setAll(probes);
+            syncPreview.run();
+        };
+
+        intoEditor.setOnAction(e -> {
+            String pasted = probePreview.getText();
+            if (pasted.isBlank())
+                return;
+            // Appended as a block of its own, never replacing the pad: the pad is the operator's and a
+            // control that overwrote it would lose whatever was being written.
+            statementBox.insertAtCaret((statementBox.getText().isBlank() ? "" : "\n\n") + pasted);
+            Probe picked = probeList.getSelectionModel().getSelectedItem();
+            status.setText(picked != null
+                ? "'" + picked.name() + "' added to the editor."
+                : probeList.getItems().size() + " statements added to the editor.");
+        });
 
         scenarioList.getSelectionModel().selectedItemProperty().addListener((o, was, scenario) -> {
             parameterFields.getChildren().clear();
             parameterBoxes.clear();
+            clearScenario.setDisable(scenario == null);
             if (scenario == null) {
                 scenarioNote.setText("Pick a scenario.");
                 scenarioBlocked = "no scenario is selected";
+                // Back to the whole catalogue. A probe list left showing the scenario you just dropped
+                // would be a filter with nothing on screen naming it.
+                showProbes.accept(Probes.all());
                 syncScenarioTrigger();
                 return;
             }
@@ -1641,6 +1732,10 @@ public final class KbsCliUiApplication extends Application {
                         parameterFields.getChildren().add(labelled(name, field));
                         return field;
                     });
+            // The probes this scenario asks about, and only those. For the four coverage slices this
+            // repeats the label already on every row; for 'no-session' (the anonymous probes) and
+            // 'scope-sql' (a hand-picked three) it is the only place that membership is visible.
+            showProbes.accept(scenario.probes());
             scenarioBlocked = missing;
             syncScenarioTrigger();
         });
@@ -1648,73 +1743,49 @@ public final class KbsCliUiApplication extends Application {
         runScenario.setOnAction(e -> runScenario(scenarioList.getSelectionModel().getSelectedItem(),
                                                  parameterBoxes, runScenario));
 
-        ListView<Probe> probeList = new ListView<>();
-        probeList.getItems().setAll(Probes.all());
-        probeList.setCellFactory(list -> new ListCell<>() {
-            @Override
-            protected void updateItem(Probe probe, boolean empty) {
-                super.updateItem(probe, empty);
-                setText(empty || probe == null ? null
-                        : probe.name() + "  (" + probe.coverage().label() + ")");
-            }
-        });
-        probeList.setPrefHeight(150);
-        probeList.setMinHeight(90);
-
-        Label probeNote = new Label("Pick a probe to read what it asks.");
-        probeNote.setWrapText(true);
-        probeNote.setMinHeight(Region.USE_PREF_SIZE);
-        probeNotes = probeNote;
-
-        probePreview.setEditable(false);
-        // No caret line and no line numbers: both say "you are typing here", and the whole point of this
-        // box is that you are not. It stays selectable, which is how a statement gets copied somewhere
-        // this window does not reach.
-        probePreview.setHighlightCurrentParagraph(false);
-        probePreview.setFocusTraversable(false);
-        // The control's own fit mode, rather than a height computed here. RichTextArea documents that
-        // wrapText hides the horizontal scroll bar and useContentHeight disables the vertical one and
-        // makes the preferred height the content's -- which is the whole problem in a panel this narrow,
-        // where two scroll bars over a one-line statement left a sliver of text between them. Letting
-        // the control measure itself also means the font-size spinner needs nothing here: the box grows
-        // with the text because that IS its preferred height.
-        probePreview.setWrapText(true);
-        probePreview.setUseContentHeight(true);
-
-        Button intoEditor = new Button("Put the statement in the editor");
-        intoEditor.setDisable(true);
-        probeList.getSelectionModel().selectedItemProperty().addListener((o, was, probe) -> {
-            intoEditor.setDisable(probe == null);
-            probeNote.setText(probe == null ? "Pick a probe to read what it asks."
-                : probe.coverage().meaning() + "\n\n" + probe.summary());
-            // Hidden rather than emptied when nothing is picked. An empty code box under "Pick a probe"
-            // reads as a control that failed, which is the same reason the result strip is taken away
-            // rather than shown blank.
-            probePreview.setText(probe == null ? "" : probe.dql());
-            probePreview.setVisible(probe != null);
-            probePreview.setManaged(probe != null);
-        });
-        probePreview.setVisible(false);
-        probePreview.setManaged(false);
-        intoEditor.setOnAction(e -> {
-            Probe probe = probeList.getSelectionModel().getSelectedItem();
-            if (probe == null)
-                return;
-            // Appended as a block of its own, never replacing the pad: the pad is the operator's and a
-            // control that overwrote it would lose whatever was being written.
-            statementBox.insertAtCaret((statementBox.getText().isBlank() ? "" : "\n\n")
-                                       + "// " + probe.name() + " — " + probe.coverage().label()
-                                       + "\n" + probe.dql());
-            status.setText("'" + probe.name() + "' added to the editor.");
-        });
+        showProbes.accept(Probes.all());
 
         VBox box = new VBox(10,
-            new Label("Scenarios"), scenarioList, scenarioNote, parameterFields, runScenario,
+            new Label("Scenarios"), scenarioList, scenarioNote, parameterFields,
+            new HBox(6, runScenario, clearScenario),
             new javafx.scene.control.Separator(),
+            // The button sits UNDER the preview, in reading order: you read what is there, then paste
+            // it. A button above the thing it pastes reads as a control for something else. The cost is
+            // the fold -- the preview grows with its content, and all thirteen probes come to about
+            // 1250px against a 900px panel, so on arrival the button is reached by scrolling. Capping
+            // the preview to keep it in view would put a scroll bar back inside the preview, which is
+            // the thing useContentHeight was adopted to remove.
             new Label("Probes"), probeList, probeNote, probePreview, intoEditor);
         box.setPadding(new Insets(10));
         box.setMinWidth(0);
         return box;
+    }
+
+    /**
+     * The probes as they go into the pad: a comment naming the probe and its coverage, then its
+     * statement.
+     *
+     * <p>One function for the preview and for the paste, because the button's whole promise is that what
+     * is on screen is what lands in the editor.
+     *
+     * <p>The statement is the COUNT ({@code select count(1) as n ...}), never {@code rowsDql}. The rows
+     * variant of a personal-data probe selects names and emails -- {@code booker-details-without-session}
+     * reads {@code person_firstName, person_lastName, person_email} -- and a control that pasted thirteen
+     * of those in one click would put them in the pad and, once run, in the run log.
+     *
+     * <p>Parameters are left as they are written ({@code $1}). The panel's parameter fields belong to the
+     * scenario runner; a statement that arrived with values already substituted would no longer be the
+     * catalogue's probe, which is the one thing this panel exists to show faithfully.
+     */
+    private static String asPastedBlocks(List<Probe> probes) {
+        StringBuilder blocks = new StringBuilder();
+        for (Probe probe : probes) {
+            if (blocks.length() > 0)
+                blocks.append("\n\n");
+            blocks.append("// ").append(probe.name()).append(" \u2014 ").append(probe.coverage().label())
+                  .append('\n').append(probe.dql());
+        }
+        return blocks.toString();
     }
 
     /** The scenario Run button, and the two facts that decide whether it is live. */
