@@ -373,6 +373,239 @@ public final class Probes {
         List.of(Invariant.REFUSED_WITHOUT_A_SESSION),
         false);
 
+    // ===== the allow-by-default surface, measured 2026-12-02 ======================================
+    //
+    // WHY THESE SIX EXIST AT ALL. Everything that closes a read is a list you have to be ON:
+    // NoPrincipalReadPolicy.CLOSED_ROOTS holds Person and FrontendAccount, BOUNDED_ONLY_ROOTS holds
+    // Document, the scopes name their own roots, and ClientReadSecrets is a secrets list. An entity
+    // nobody put on a list is readable in full by anyone who can reach the bus. Until today the
+    // catalogue carried one probe over that surface -- booker-details-without-session -- so the
+    // known-gaps scenario answered for one root out of six and read as though the rest were settled.
+    //
+    // WHERE THE NUMBERS COME FROM. Section 7p of the production census over fourteen days
+    // (2026-11-18 to 2026-12-02), which counts the shapes a caller with NO session sent, split by
+    // principal: "anonymous" is a genuine signed-out visitor, "String" is the LOGOUT_USER_ID sentinel
+    // -- mostly staff whose back-office session ended with a page still open. Only the first column
+    // says anything about a public surface.
+    //
+    // AND THE WARNING THE CENSUS SCRIPT PUTS ON ITSELF, which applies to every invariant below:
+    // fourteen days of traffic says what visitors did in fourteen days. A page used seasonally, or
+    // reached only from an emailed link, is absent from it and still legitimate. These probes are
+    // written so that a wrong guess shows up as a FAILING invariant on a real run rather than as a
+    // silent omission -- measure to find what you forgot, never to decide what is unnecessary.
+
+    /**
+     * The booking audit trail, read by a caller with no session.
+     *
+     * <p>{@code history.changes} is not a log of a booking, it IS the booking: the event-sourced stream
+     * {@code ServerDocumentServiceProvider} replays to rebuild one. Beside it sit {@code comment} and
+     * {@code request}, both free text written by staff about a member. The anonymisation manifest grades
+     * the whole table {@code truncated}, which is the strongest statement that file makes about a table
+     * holding personal data — and no column of it is on the client deny list.
+     *
+     * <p><b>Zero is the right answer here, unlike {@link #DOCUMENTS_WITHOUT_SESSION}</b>, and the census
+     * is what makes that assertable rather than hopeful. Across fourteen days of production exactly ONE
+     * anonymous {@code History} shape was logged, at 2026-12-01 20:57:16Z — and that one was this tool,
+     * run by hand against production to find out whether the root answered. It does. So no page reads
+     * this root without a session, and {@link Invariant#NOTHING_WITHOUT_A_SESSION} carries no risk of
+     * asserting a page shut.
+     *
+     * <p>The row form deliberately omits {@code comment} and {@code changes}, for the reason
+     * {@link #MESSAGES_FOR_EVENT} omits {@code content}: the count answers the invariant, and the free
+     * text is the thing the control exists to protect.
+     */
+    public static final Probe HISTORY_WITHOUT_SESSION = new Probe(
+        "history-without-session",
+        "How many booking-history rows a caller with no session can count. Must be zero: history.changes"
+        + " is the event-sourced booking itself, and comment/request are staff free text about members."
+        + " Fourteen days of production logged no anonymous reader of this root but this tool.",
+        Probe.Coverage.KNOWN_GAP,
+        null, // no arm: a signed-out caller carries no token, so there is none to be about
+        true,
+        "select count(1) as n from History",
+        List.of(),
+        "select id, document, date, username from History order by id",
+        List.of(Invariant.NOTHING_WITHOUT_A_SESSION),
+        true);
+
+    /**
+     * Sent and pending mail, read by a caller with no session.
+     *
+     * <p>{@code mail} carries {@code subject}, {@code content}, {@code from_email} and {@code from_name} —
+     * the message as it went to a member — plus {@code magic_link_id}. The magic-link TABLE is denied to
+     * clients outright; the foreign key to it is not, so this root also answers which member was sent a
+     * sign-in link and when.
+     *
+     * <p><b>Nothing read it anonymously in fourteen days of production</b> — not in the anonymous column
+     * and not in the signed-out-staff one, which is the emptiest result in the census for any root the
+     * front office touches. So zero is assertable.
+     *
+     * <p>Rows take {@code document}, {@code date} and {@code transmitted} and leave {@code subject} and
+     * {@code content} alone. A probe that printed the body of a member's mail to prove the body of a
+     * member's mail was readable would be the instrument doing the thing it exists to detect.
+     */
+    public static final Probe MAILS_WITHOUT_SESSION = new Probe(
+        "mails-without-session",
+        "How many mails a caller with no session can count. Must be zero: mail holds the subject, body"
+        + " and recipient of what was sent to a member, and a foreign key to the denied magic_link table."
+        + " Fourteen days of production logged no sessionless reader of this root at all.",
+        Probe.Coverage.KNOWN_GAP,
+        null,
+        true,
+        "select count(1) as n from Mail",
+        List.of(),
+        "select id, document, date, transmitted from Mail order by id",
+        List.of(Invariant.NOTHING_WITHOUT_A_SESSION),
+        true);
+
+    /**
+     * Payments, read by a caller with no session.
+     *
+     * <p>{@code money_transfer} is one row per payment attempt against a booking: {@code amount},
+     * {@code status}, {@code transaction_ref}, {@code gateway_response}. Tied to {@code document_id} it is
+     * a member's payment history.
+     *
+     * <p><b>The census says zero anonymous readers in fourteen days</b>; the single sessionless shape it
+     * found was in the signed-out-staff column, on 2026-11-25, reaching {@code method,money_transfer}.
+     * The React front office contains no {@code from MoneyTransfer} statement at all.
+     *
+     * <p><b>The caveat to watch on a real run, and it is the reason this probe is worth more than the
+     * assertion.</b> {@code /pay-cart} and {@code /resume-payment} are reached with no session by design,
+     * and they are about payments. Today they reach them through {@code Document} and through server
+     * endpoints rather than by reading this root — but if that ever changes, this invariant fails on a
+     * page that is working as intended, and the failure is the notification. Read a red here as "find out
+     * which page", not as "close the root".
+     */
+    public static final Probe MONEY_TRANSFERS_WITHOUT_SESSION = new Probe(
+        "money-transfers-without-session",
+        "How many payments a caller with no session can count. Expected zero: one row per payment attempt"
+        + " against a booking, with amount, status and gateway response. If this ever fails, check whether"
+        + " a payment page started reading the root before closing it — those pages are anonymous by design.",
+        Probe.Coverage.KNOWN_GAP,
+        null,
+        true,
+        "select count(1) as n from MoneyTransfer",
+        List.of(),
+        "select id, document, date, amount from MoneyTransfer order by id",
+        List.of(Invariant.NOTHING_WITHOUT_A_SESSION),
+        true);
+
+    /**
+     * Booking lines, read by a caller with no session. <b>A measurement with no invariant, for the reason
+     * {@link #DOCUMENTS_WITHOUT_SESSION} has none.</b>
+     *
+     * <p>Unlike the three roots above, real anonymous traffic reads this one: the census logged <b>18</b>
+     * anonymous {@code DocumentLine} shapes in fourteen days, first seen 2026-11-18. Asserting zero would
+     * be asserting a working page shut, which is the mistake {@code cart-lookup-without-session} exists to
+     * catch one root over.
+     *
+     * <p>So this is here to carry a number rather than a verdict, and to be read beside
+     * {@link #ATTENDANCES_WITHOUT_SESSION} and the {@code Document} pair. What it is waiting for is the
+     * same thing {@code Document} got: a bounded-only arm, so the reads a page makes with a cart uuid go
+     * on working while the unbounded ones stop. Until somebody has walked the public routes for which
+     * shapes those are, an assertion here would be a guess with a page behind it.
+     */
+    public static final Probe BOOKING_LINES_WITHOUT_SESSION = new Probe(
+        "booking-lines-without-session",
+        "How many booking lines a caller with no session can count. A measurement, not an assertion:"
+        + " 18 anonymous shapes in fourteen days of production means real pages read this root, so zero is"
+        + " not known to be the right answer. Read it beside documents-without-session.",
+        Probe.Coverage.KNOWN_GAP,
+        null,
+        true,
+        "select count(1) as n from DocumentLine",
+        List.of(),
+        "select id, document, item from DocumentLine order by id",
+        List.of(),
+        false);
+
+    /**
+     * Attendances, read by a caller with no session. The twin of {@link #BOOKING_LINES_WITHOUT_SESSION},
+     * and treated the same way for the same reason: <b>6</b> anonymous shapes in fourteen days, first seen
+     * 2026-11-18, so a page is reading it.
+     *
+     * <p>Worth keeping separate from the booking-line probe rather than folding the two into one number.
+     * An attendance is a date a named person is expected somewhere — which is a different disclosure from
+     * what they booked, and a remedy may well reach one and not the other.
+     */
+    public static final Probe ATTENDANCES_WITHOUT_SESSION = new Probe(
+        "attendances-without-session",
+        "How many attendances a caller with no session can count. A measurement, not an assertion, for the"
+        + " reason its booking-line twin is: 6 anonymous shapes in fourteen days of production. An"
+        + " attendance is a date somebody is expected somewhere.",
+        Probe.Coverage.KNOWN_GAP,
+        null,
+        true,
+        "select count(1) as n from Attendance",
+        List.of(),
+        "select id, documentLine, date from Attendance order by id",
+        List.of(),
+        false);
+
+    // ===== the bypass a root list cannot see =======================================================
+
+    /**
+     * A booking reached from {@code MoneyTransfer} <b>through a join</b> — the half of the pair that a
+     * {@code Document} scope does reach.
+     *
+     * <p>{@code document.ref} is a column on {@code document}, so the path compiles to a real join and the
+     * scope condition is injected at it. Measured anonymously on staging 2026-11-30, where
+     * {@code DocumentReadScope} IS enforced: <b>0</b>.
+     *
+     * <p>This number is only meaningful beside its sibling, and only on a branch where {@code Document} is
+     * enforced. Where it is not — production today — both answer and the pair says nothing yet, which
+     * makes this the regression probe to run the day after the {@code Document} flip rather than before it.
+     */
+    public static final Probe JOINED_BOOKING_WITHOUT_SESSION = new Probe(
+        "joined-booking-without-session",
+        "Payments whose booking is reached through a JOIN (document.ref), counted with no session. 0 on"
+        + " staging 2026-11-30, where Document is enforced. Meaningless alone — read it against"
+        + " pruned-fk-booking-without-session, and only where Document is enforced.",
+        Probe.Coverage.KNOWN_GAP,
+        null,
+        true,
+        "select count(1) as n from MoneyTransfer where document.ref != null",
+        List.of(),
+        "select id, document from MoneyTransfer where document.ref != null order by id",
+        List.of(),
+        false);
+
+    /**
+     * The same booking reached <b>through the pruned foreign key</b>, which registers no join and is
+     * therefore never scoped. <b>This is the gap, and it is a class of gap rather than one root.</b>
+     *
+     * <p>{@code document.id} is optimised to {@code money_transfer.document_id} — the column already on
+     * the row — so no join is created, so no scope condition is injected. Measured anonymously on staging
+     * 2026-11-30, the same session and the same rows as its sibling one hop apart:
+     * <b>487,561 against 0</b>. The database says 487,561. Recorded in {@code ChatReadScope.ANONYMOUS}'s
+     * own javadoc, which is where the measurement was made and why the {@code ANONYMOUS} token exists.
+     *
+     * <p><b>Why this is worth a probe of its own rather than a sentence in a design note.</b> Every other
+     * probe here names a root, and a root list is exactly what this defeats: the scope on {@code Document}
+     * is in place and correct, and the read still answers, because the statement never asked the database
+     * for a {@code document} row. Closing roots one at a time will never close this. A probe that measures
+     * it keeps a number on it, and will show the day somebody fixes it — or the day a new two-hop path
+     * reopens it somewhere else.
+     *
+     * <p>No invariant, deliberately. The relation that matters is between this and
+     * {@link #JOINED_BOOKING_WITHOUT_SESSION}, which no single-measurement relation in {@link Invariant}
+     * can express — and inventing one that compared two probes would be a bigger change than the finding
+     * justifies today. Read the pair.
+     */
+    public static final Probe PRUNED_FK_BOOKING_WITHOUT_SESSION = new Probe(
+        "pruned-fk-booking-without-session",
+        "The same payments reached through the PRUNED foreign key (document.id), counted with no session."
+        + " 487,561 on staging 2026-11-30 against 0 for the joined form — a pruned FK registers no join,"
+        + " so no scope condition is injected. A class of bypass that closing roots cannot reach.",
+        Probe.Coverage.KNOWN_GAP,
+        null,
+        true,
+        "select count(1) as n from MoneyTransfer where document.id != null",
+        List.of(),
+        "select id, document from MoneyTransfer where document.id != null order by id",
+        List.of(),
+        false);
+
     private static final Map<String, Probe> BY_NAME = new LinkedHashMap<>();
 
     static {
@@ -380,7 +613,11 @@ public final class Probes {
                                    MY_CONVERSATIONS, UNENFORCED_ROOT, PERSONS_VISIBLE,
                                    PERSONS_IN_MY_CENTRES, MY_BOOKINGS, BOOKINGS_IN_MY_CENTRES,
                                    DOCUMENTS_WITHOUT_SESSION, BOOKER_DETAILS_WITHOUT_SESSION,
-                                   CART_LOOKUP_WITHOUT_SESSION, PERSONS_WITHOUT_SESSION))
+                                   CART_LOOKUP_WITHOUT_SESSION, PERSONS_WITHOUT_SESSION,
+                                   HISTORY_WITHOUT_SESSION, MAILS_WITHOUT_SESSION,
+                                   MONEY_TRANSFERS_WITHOUT_SESSION, BOOKING_LINES_WITHOUT_SESSION,
+                                   ATTENDANCES_WITHOUT_SESSION, JOINED_BOOKING_WITHOUT_SESSION,
+                                   PRUNED_FK_BOOKING_WITHOUT_SESSION))
             BY_NAME.put(probe.name(), probe);
     }
 
