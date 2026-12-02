@@ -95,9 +95,25 @@ final class Theme {
         return DARK.get() ? NIGHT : LIGHT;
     }
 
-    /** The colour a refusal is written in, which has to clear its background in both themes. */
-    static String problem() {
-        return DARK.get() ? "#F87171" : "#b91c1c";
+    /**
+     * The fill behind a refusal, which is drawn as a badge with white text rather than as red words.
+     *
+     * <p>Red text on the window's own background is the conventional answer and it was not enough here:
+     * the status line sits at the bottom of a pane full of rows, and a sentence that differs from its
+     * neighbours only in hue is a sentence people run a second query without having read. A filled strip
+     * is a different SHAPE, and shape is what the eye catches before colour.
+     *
+     * <p>Both carry white at better than 5:1, and both sit at least 1.9:1 against the bar behind them —
+     * so the badge reads as a badge in either theme rather than merging into a dark bar. Re-picked for
+     * the dark background rather than lightened, as everything else here is.
+     */
+    static String problemBackground() {
+        return DARK.get() ? "#C5342B" : "#B3261E";
+    }
+
+    /** What is written ON that badge. Stated rather than assumed white, so the pair moves together. */
+    static String problemInk() {
+        return "#FFFFFF";
     }
 
     /** The hairline above the result bar and down the side of the tool bar. */

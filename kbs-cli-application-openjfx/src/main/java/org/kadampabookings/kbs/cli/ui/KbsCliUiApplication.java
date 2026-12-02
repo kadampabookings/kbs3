@@ -210,6 +210,17 @@ public final class KbsCliUiApplication extends Application {
     private HBox resultBar, toolBar;
     private Label caveat, settingsNote, anonymousRowsState, rememberedState;
 
+    /**
+     * Where the caret is, under the editor, in the editor's numbering and the statement's.
+     *
+     * <p>Here because of what a DQL refusal says. The window sends ONE statement, so a parser answering
+     * "Error in line 3, column 9" is counting inside that block — and read against the editor's own line
+     * numbers it names a line with nothing wrong on it. The readout is the bridge: it says both, and
+     * says the second only when the two differ. {@link StatementBlocks#caretDescription} does the
+     * counting, where it can be checked.
+     */
+    private final Label caretPosition = new Label();
+
     /** Where the divider was when the browser was last folded away, so it comes back the same width. */
     private double browserWidth = WindowLayout.DEFAULT_WIDTH;
 
@@ -312,6 +323,14 @@ public final class KbsCliUiApplication extends Application {
         // Saved a moment after typing stops rather than on every keystroke, and again on the way out so
         // that closing the window never loses what is in it.
         statementBox.onTextChanged(saveSoon::playFromStart);
+        // BOTH, and neither alone is enough. Moving the caret does not change the text, and an edit that
+        // leaves the caret where it is -- a paste over a selection of the same length, setText from a
+        // theme flip -- does not move the caret. What the readout says about WHICH statement it is in
+        // can change from either, because a blank line typed above re-cuts the blocks under a caret that
+        // never moved.
+        statementBox.caretPositionProperty().addListener((o, was, is) -> showCaretPosition());
+        statementBox.onTextChanged(this::showCaretPosition);
+        showCaretPosition();
         saveSoon.setOnFinished(e -> saveScratchpad());
         // addEventHandler, NOT setOnHiding: that is a single-handler property, so the second thing to
         // want this moment would silently replace the first. The layout wants it too, and the statements
@@ -452,7 +471,12 @@ public final class KbsCliUiApplication extends Application {
         // Run and Analyze act on the STATEMENT, so they stay under it. Copy and the status line are about
         // what came BACK -- "20 rows", a refusal, which of three statements ran -- and used to sit up here
         // only because there was nowhere else to put them, reading as a caption on the editor.
-        HBox runRow = new HBox(8, run, analyze);
+        // Right of Run and Analyze, where a code editor's position readout lives, and pushed there by a
+        // spacer so it stays put as the buttons change width between themes.
+        Region runSlack = new Region();
+        HBox.setHgrow(runSlack, Priority.ALWAYS);
+        caretPosition.setMinWidth(0);
+        HBox runRow = new HBox(8, run, analyze, runSlack, caretPosition);
         // An HBox aligns TOP_LEFT by default, which left the result note floating above the buttons
         // rather than reading as their answer.
         runRow.setAlignment(Pos.CENTER_LEFT);
@@ -488,7 +512,15 @@ public final class KbsCliUiApplication extends Application {
         resultBar = new HBox(8, copy, status);
         resultBar.setAlignment(Pos.CENTER_LEFT);
         resultBar.setPadding(new Insets(6, 10, 6, 10));
-        HBox.setHgrow(status, Priority.ALWAYS);
+        // NO Hgrow, which it used to have. A label that grows to fill the bar paints its background
+        // across the whole of it, so a refusal would be a red band from Copy to the right edge whatever
+        // it said -- louder, but it reads as a broken layout rather than as a badge. Without it the label
+        // takes its own width and the fill hugs the words; a long refusal still shrinks to the space
+        // available and ellipsises, because of the minimum width set with the other ones above.
+        // Padding HERE and not in the style string: the style is swapped whenever the message changes,
+        // so padding inside it would shift the text sideways by eight pixels every time a refusal
+        // arrived or cleared. Constant geometry, colours that change.
+        status.setPadding(new Insets(3, 8, 3, 8));
         // A hairline so it reads as a bar under the rows rather than a stray button floating below them.
         restyleResultBar();
         // Everything the status line does with its own text happens here, driven off the text property
@@ -500,10 +532,7 @@ public final class KbsCliUiApplication extends Application {
                 status.setStyle("");
                 return;
             }
-            // A problem is red; everything else keeps the theme's colour. setStyle("") rather than a
-            // colour for the normal case, so the ordinary text follows the control theme instead of
-            // being pinned to whatever #333 happens to match today.
-            status.setStyle(isProblem(is) ? "-fx-text-fill: " + Theme.problem() + ";" : "");
+            styleStatus();
             // The line still ellipsises -- the Analyze refusal runs to two sentences -- so the whole
             // message is a hover away.
             Tooltip full = new Tooltip(is);
@@ -839,6 +868,33 @@ public final class KbsCliUiApplication extends Application {
         return caller == null || caller.isBlank() ? WINDOW_TITLE : caller + " — " + WINDOW_TITLE;
     }
 
+    /**
+     * Dresses the status line for what it is currently saying: a refusal as a filled badge, anything else
+     * as ordinary text.
+     *
+     * <p>ONE place, called from the text listener and from a theme flip, because the two used to spell
+     * the same conditional separately and a change to one was a change to half of it.
+     *
+     * <p>{@code setStyle("")} for the ordinary case rather than a colour, so plain text follows the
+     * control theme instead of being pinned to whatever shade happens to match today.
+     */
+    private void styleStatus() {
+        String text = status.getText();
+        status.setStyle(text != null && isProblem(text)
+            // The radius is not decoration: a hard-cornered fill in a bar of plain text reads as a
+            // rendering fault. The padding it needs is set once on the label, where swapping this
+            // string cannot move the text.
+            ? "-fx-background-color: " + Theme.problemBackground() + ";"
+              + " -fx-text-fill: " + Theme.problemInk() + "; -fx-background-radius: 3;"
+            : "");
+    }
+
+    /** Re-reads the caret and says where it is. The wording is StatementBlocks', so it can be checked. */
+    private void showCaretPosition() {
+        caretPosition.setText(
+            StatementBlocks.caretDescription(statementBox.getText(), statementBox.caretOffset()));
+    }
+
     /** Whether a status message reports a problem, by the mark every one of them already carries. */
     private static boolean isProblem(String message) {
         return message != null && message.startsWith(PROBLEM_MARK);
@@ -1075,13 +1131,12 @@ public final class KbsCliUiApplication extends Application {
         styleTools();
         if (caveat != null)
             caveat.setStyle("-fx-text-fill: " + Theme.muted() + ";");
-        for (Label quiet : new Label[]{settingsNote, anonymousRowsState, rememberedState})
+        for (Label quiet : new Label[]{settingsNote, anonymousRowsState, rememberedState, caretPosition})
             if (quiet != null)
                 quiet.setStyle("-fx-text-fill: " + Theme.muted() + ";");
-        // A refusal already on screen keeps the colour it was written in, so it is re-stated here --
+        // A refusal already on screen keeps the colours it was drawn in, so it is re-stated here --
         // otherwise the one red thing in the window stays light-theme red on a dark bar.
-        String text = status.getText();
-        status.setStyle(text != null && isProblem(text) ? "-fx-text-fill: " + Theme.problem() + ";" : "");
+        styleStatus();
     }
 
     /** A hairline so the bar reads as a bar under the rows rather than a stray button floating below them. */
