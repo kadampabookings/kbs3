@@ -1604,8 +1604,8 @@ public final class KbsCliUiApplication extends Application {
         runScenario.setGraphicTextGap(6);
         runScenario.setDisable(true);
         // The way back out of a filtered probe list. A ListView has no discoverable deselect, and once
-        // a scenario narrows the probes below, picking 'known-gaps' -- one probe -- would otherwise
-        // leave no obvious route back to all thirteen.
+        // a scenario narrows the probes below, a narrow slice would otherwise leave no obvious route
+        // back to the whole catalogue.
         Button clearScenario = new Button("Clear");
         clearScenario.setDisable(true);
         clearScenario.setOnAction(e -> scenarioList.getSelectionModel().clearSelection());
@@ -1751,8 +1751,8 @@ public final class KbsCliUiApplication extends Application {
             new javafx.scene.control.Separator(),
             // The button sits UNDER the preview, in reading order: you read what is there, then paste
             // it. A button above the thing it pastes reads as a control for something else. The cost is
-            // the fold -- the preview grows with its content, and all thirteen probes come to about
-            // 1250px against a 900px panel, so on arrival the button is reached by scrolling. Capping
+            // the fold -- the preview grows with its content, and the whole catalogue runs well past
+            // the height of this panel, so on arrival the button is reached by scrolling. Capping
             // the preview to keep it in view would put a scroll bar back inside the preview, which is
             // the thing useContentHeight was adopted to remove.
             new Label("Probes"), probeList, probeNote, probePreview, intoEditor);
@@ -1770,19 +1770,29 @@ public final class KbsCliUiApplication extends Application {
      *
      * <p>The statement is the COUNT ({@code select count(1) as n ...}), never {@code rowsDql}. The rows
      * variant of a personal-data probe selects names and emails -- {@code booker-details-without-session}
-     * reads {@code person_firstName, person_lastName, person_email} -- and a control that pasted thirteen
-     * of those in one click would put them in the pad and, once run, in the run log.
+     * reads {@code person_firstName, person_lastName, person_email} -- and a control that pasted the
+     * whole catalogue's worth in one click would put them in the pad and, once run, in the run log.
      *
      * <p>Parameters are left as they are written ({@code $1}). The panel's parameter fields belong to the
      * scenario runner; a statement that arrived with values already substituted would no longer be the
      * catalogue's probe, which is the one thing this panel exists to show faithfully.
+     *
+     * <p>The caller is in the comment because the statement alone does not identify the probe. The
+     * {@code enforced} slice previews {@code persons-visible} and {@code persons-without-session} as the
+     * same {@code select count(1) as n from Person}, and {@code in-progress} does the same for
+     * {@code my-bookings} and {@code bookings-in-my-centres} over {@code Document}. Worse than ambiguity:
+     * the pad runs every statement as whichever caller the picker holds, so a pasted pair comes back with
+     * two equal counts that look like agreement. The comment is the only thing saying they were never
+     * meant to be asked by the same caller.
      */
     private static String asPastedBlocks(List<Probe> probes) {
         StringBuilder blocks = new StringBuilder();
         for (Probe probe : probes) {
             if (blocks.length() > 0)
                 blocks.append("\n\n");
-            blocks.append("// ").append(probe.name()).append(" \u2014 ").append(probe.coverage().label())
+            blocks.append("// ").append(probe.name())
+                  .append(" \u2014 ").append(probe.coverage().label())
+                  .append(" \u2014 ").append(probe.callerLabel())
                   .append('\n').append(probe.dql());
         }
         return blocks.toString();

@@ -148,9 +148,25 @@ public record Probe(String name,
                + " by the session's audience, so the two arms are different questions, not two views of one.";
     }
 
+    /**
+     * Who this probe is meant to be asked by: {@code no session}, {@code either arm}, or the arm's own
+     * option value.
+     *
+     * <p>Extracted from {@link #describe()} because two probes can carry the SAME statement and differ
+     * only here. {@code select count(1) as n from Person} is {@code persons-visible} (front office),
+     * {@code persons-in-my-centres} (back office) and {@code persons-without-session}; the same holds for
+     * {@code Document} across {@code my-bookings}, {@code bookings-in-my-centres} and
+     * {@code documents-without-session}. Anywhere those statements are shown or copied together, this is
+     * the only thing that says why one of them appears twice -- and a copy of them run by hand answers as
+     * ONE caller, so a reader with no caller in front of them would take two equal counts for agreement.
+     */
+    public String callerLabel() {
+        return anonymous ? "no session" : audience == null ? "either arm" : audience.optionValue();
+    }
+
     /** A one-line description for {@code probes} and the help text. */
     public String describe() {
-        return name + "  [" + (anonymous ? "no session" : audience == null ? "either arm" : audience.optionValue()) + "]"
+        return name + "  [" + callerLabel() + "]"
                + "  (" + coverage.label() + ")"
                + (parameters.isEmpty() ? "" : " <" + String.join("> <", parameters) + ">")
                + (showsPersonalData ? "  (counts only unless --rows)" : "")

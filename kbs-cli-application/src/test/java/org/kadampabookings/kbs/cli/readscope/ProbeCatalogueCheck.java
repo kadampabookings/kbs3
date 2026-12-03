@@ -159,6 +159,41 @@ public class ProbeCatalogueCheck {
               && !Probes.CART_LOOKUP_WITHOUT_SESSION.invariants().isEmpty());
 
         System.out.println();
+        System.out.println("A statement does not identify a probe; the statement AND the caller do");
+        // Two probes may deliberately carry the same DQL -- the point of persons-visible against
+        // persons-in-my-centres is that the SAME read answers differently per arm. What must never
+        // happen is two probes agreeing on both, because then nothing a report or a pasted block can
+        // print tells them apart.
+        java.util.Map<String, java.util.List<Probe>> byStatement = new java.util.LinkedHashMap<>();
+        for (Probe probe : Probes.all())
+            byStatement.computeIfAbsent(probe.dql(), k -> new java.util.ArrayList<>()).add(probe);
+        for (Probe probe : Probes.all())
+            check(probe.name() + " says who is meant to ask it",
+                  probe.callerLabel() != null && !probe.callerLabel().isBlank());
+        boolean statementAndCallerUnique = true;
+        for (java.util.List<Probe> sharing : byStatement.values())
+            statementAndCallerUnique &= sharing.size()
+                == sharing.stream().map(Probe::callerLabel).distinct().count();
+        check("no two probes share a statement AND a caller", statementAndCallerUnique);
+        check("the caller is what separates the three Person probes",
+              java.util.Set.of(Probes.PERSONS_VISIBLE.callerLabel(),
+                               Probes.PERSONS_IN_MY_CENTRES.callerLabel(),
+                               Probes.PERSONS_WITHOUT_SESSION.callerLabel()).size() == 3
+              && Probes.PERSONS_VISIBLE.dql().equals(Probes.PERSONS_IN_MY_CENTRES.dql())
+              && Probes.PERSONS_VISIBLE.dql().equals(Probes.PERSONS_WITHOUT_SESSION.dql()));
+        // describe() and the window's pasted comment both print this, so it is one string in one place.
+        check("describe() prints the same caller it reports",
+              Probes.PERSONS_WITHOUT_SESSION.describe()
+                    .contains("[" + Probes.PERSONS_WITHOUT_SESSION.callerLabel() + "]")
+              && Probes.MY_BOOKINGS.describe()
+                      .contains("[" + Probes.MY_BOOKINGS.callerLabel() + "]"));
+        check("a signed-out probe is labelled by its anonymity, not by an arm",
+              "no session".equals(Probes.PERSONS_WITHOUT_SESSION.callerLabel())
+              && Probes.PERSONS_WITHOUT_SESSION.audience() == null);
+        check("a probe written for neither arm says so rather than naming one",
+              "either arm".equals(Probes.UNENFORCED_ROOT.callerLabel()));
+
+        System.out.println();
         System.out.println("ProbeCatalogueCheck: " + pass + " passed, " + fail + " failed");
         System.exit(fail == 0 ? 0 : 1);
     }
