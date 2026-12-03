@@ -195,7 +195,9 @@ public final class ScenarioRunner {
         Probe probe = step.probe();
         if (step.skipped())
             return new Outcome(step, Status.SKIPPED, null, 0, step.skip(), null, List.of());
-        Object[] values = probe.parameters().stream().map(parameters::get).toArray();
+        // Through the probe, not straight off the run's map: one parameter in this catalogue is bound by
+        // the catalogue itself (see Probe.fixedParameters), and a run neither supplies nor overrides it.
+        Object[] values = probe.bindValues(parameters);
         String[] names = null;   // the catalogue writes $1-style placeholders, so names are not sent
         long started = System.currentTimeMillis();
         try {
@@ -203,6 +205,7 @@ public final class ScenarioRunner {
             long count;
             boolean refused = false;
             String refusal = null;
+            ReadPolicy.Refusal refusalReason = null;
             if (scenario.analyses()) {
                 // Arm as the administrator, ask as the caller, collect as the administrator -- the three
                 // steps the window's Analyze takes, for the same reason: the plan of a scoped read IS
@@ -225,7 +228,13 @@ public final class ScenarioRunner {
                 // and the two no-session invariants, which read exactly that, reported the closed roots
                 // HELD over reads that never ran. A green instrument over silence is the failure this
                 // arc was misled by once already; KbsCli.probe has always narrowed it, and so does this.
-                if (!ReadPolicy.isRefusal(refusedBy))
+                // WHICH refusal, carried as far as the relation. Three things refuse a client read and
+                // they mean different things -- the policy closing a root, the deny list refusing a
+                // column, and the guard refusing a statement it could not check -- so a relation that
+                // wants "the deny list refused this" can say so, and one handed the wrong refusal
+                // answers "not proven" instead of going green on evidence about something else.
+                refusalReason = ReadPolicy.reasonFor(refusedBy);
+                if (refusalReason == null)
                     throw refusedBy;   // the outer catch records it as FAILED, which is what it is
                 refused = true;
                 refusal = refusedBy.getMessage();
@@ -250,7 +259,7 @@ public final class ScenarioRunner {
             // a refusal. The factory leaves the baseline null, so those relations answer NOT_EVALUATED --
             // which the window paints blue and the exit code treats as "nothing was judged, not a pass".
             Invariant.Measurement measurement = refused
-                ? Invariant.Measurement.refused(probe.name(), step.callerLabel())
+                ? Invariant.Measurement.refused(probe.name(), step.callerLabel(), refusalReason)
                 : new Invariant.Measurement(probe.name(), step.callerLabel(), count,
                                             baselines.get(probe.name()), null, false);
             List<Invariant.Verdict> verdicts = new ArrayList<>();

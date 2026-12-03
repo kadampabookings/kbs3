@@ -1724,8 +1724,12 @@ public final class KbsCliUiApplication extends Application {
                      + " this panel can only show counts. Run it from the terminal — kbs scenario "
                      + scenario.name() + " — to see them."
                    : ""));
+            // runSuppliedParameters(), not parameters(): a placeholder the CATALOGUE binds is not the
+            // operator's to fill, and a field for it would invite the one value this tool must never be
+            // handed -- a real capability token. Supplying one is refused anyway (ScenarioPlan skips the
+            // step and says why), so the field would be a box whose every use is an error.
             for (Probe probe : scenario.probes())
-                for (String parameter : probe.parameters())
+                for (String parameter : probe.runSuppliedParameters())
                     parameterBoxes.computeIfAbsent(parameter, name -> {
                         TextField field = new TextField();
                         field.setPromptText(name);

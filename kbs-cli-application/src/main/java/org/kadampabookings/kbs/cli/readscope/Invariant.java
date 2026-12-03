@@ -215,14 +215,124 @@ public enum Invariant {
     REFUSED_WITHOUT_A_SESSION("a closed root REFUSES a caller with no session, rather than answering") {
         @Override
         public Verdict evaluate(Measurement measurement) {
-            if (measurement.refused())
+            if (measurement.refused()) {
+                // WHICH refusal, because two of the three say nothing whatever about this root. A
+                // statement the guard could not check is refused along with every other query on that
+                // server, and a deny-list refusal would mean a column of Person had been declared secret.
+                // Neither is the policy closing the root, so neither is evidence that it still is — and
+                // accepting either would make this probe green for a server answering nothing at all.
+                ReadPolicy.Refusal why = measurement.refusal();
+                if (why != null && why != ReadPolicy.Refusal.NO_SESSION)
+                    return Verdict.notEvaluated(this, "refused, but " + why.because() + " — not by the"
+                                                      + " policy that closes this root, so this run says"
+                                                      + " nothing about whether it is still closed.");
                 return Verdict.holds(this, "refused — the caller was turned away, as a closed root must");
+            }
             return Verdict.violated(this, "ANSWERED " + measurement.scopedCount() + " instead of refusing."
                                           + " This root is closed, so a caller with no session cannot get an"
                                           + " answer from it at all — not even zero, which would mean a"
                                           + " scope narrowed the read and therefore that a principal was"
                                           + " present. Suspect the RUN before the server: treat the other"
                                           + " anonymous numbers from this run as describing somebody else.");
+        }
+    },
+
+    /**
+     * The read was REFUSED by the client read deny list — whoever asked, signed in or not.
+     *
+     * <h3>Why not {@link #REFUSED_WITHOUT_A_SESSION}, which already asserts a refusal</h3>
+     *
+     * <p>Because that one is keyed to the anonymous arm: it reads a refusal as proof that the run
+     * carried no principal, which is the opposite of what a column deny says. A column deny binds every
+     * caller — there is no session that lifts it, which is the whole reason it is a list of columns
+     * rather than a policy — so these probes are asked by a fully privileged back-office caller on
+     * purpose. If an administrator is refused, everybody is, and no weaker caller has to be tried.
+     *
+     * <h3>A refusal is a compile-time error, and only one refusal counts</h3>
+     *
+     * <p>{@code DenyingCompilerDomainModelReader} throws from inside the compiler, so the read never
+     * runs and there is no result of any size. That is why an ANSWER of zero is a violation here and not
+     * a weaker pass: zero means the statement compiled and found nothing, which is precisely what a deny
+     * that has stopped working looks like on an empty table.
+     *
+     * <p>And only {@link ReadPolicy.Refusal#CLIENT_READ_DENIED} is the answer. The other two refusals
+     * are produced by things that have nothing to do with the deny list, and both of them turn up here
+     * looking like success — a lapsed session refusing a closed root, or the guard refusing every query
+     * on the server because nothing can check them. Accepting either would make this probe greenest
+     * exactly when the server is least able to answer.
+     */
+    REFUSED_FOR_EVERY_CALLER("a denied table or column is REFUSED, whoever asks") {
+        @Override
+        public Verdict evaluate(Measurement measurement) {
+            if (!measurement.refused())
+                return Verdict.violated(this, "ANSWERED " + measurement.scopedCount() + ". This statement"
+                    + " reaches a table or column declared unreadable to clients and the server served it."
+                    + " The count is beside the point: a deny is a refusal at COMPILE time, so any answer"
+                    + " at all — zero included — means the statement compiled and the rule did not fire."
+                    + " Three things produce it. ClientReadSecrets.declare() is not running, which it"
+                    + " silently stopped doing once and production was the environment that found out; or"
+                    + " the inspector that enforces the list is not installed on this server; or the DQL"
+                    + " field this probe names no longer maps to the SQL column the list denies, which"
+                    + " protects nothing while reading exactly like a deny.");
+            ReadPolicy.Refusal why = measurement.refusal();
+            if (why == ReadPolicy.Refusal.CLIENT_READ_DENIED)
+                return Verdict.holds(this, "refused by the deny list — the one answer that proves it");
+            if (why == null)
+                return Verdict.notEvaluated(this, "refused, but nothing recorded WHICH refusal it was, and"
+                    + " only the deny list's own refusal says anything here.");
+            return Verdict.notEvaluated(this, "refused " + why.because() + ", not by the deny list, so"
+                + " nothing was proven" + (why == ReadPolicy.Refusal.NO_SESSION
+                    ? ": these probes must be asked by a SIGNED-IN caller. Suspect the run before the"
+                      + " server, and read every other answer from it as somebody else's."
+                    : ": the guard refuses everything it cannot check, so this server may be turning away"
+                      + " every client query rather than this one."));
+        }
+    },
+
+    /**
+     * A read that no declared rule forbids still ANSWERS.
+     *
+     * <h3>The half that cannot be seen from the refusals</h3>
+     *
+     * <p>Every probe that measures a deny gets greener as the deny gets wider, so a rule that has grown
+     * past what it was declared as is invisible to all of them. Three real shapes of that, one per
+     * declaration form, and each is a production outage rather than a leak:
+     *
+     * <ul>
+     *   <li>a column deny that has become a table deny — {@code frontend_account.password} is denied and
+     *       the rest of the table is not, because a screen reads it;</li>
+     *   <li>an equality exception that stopped excepting — {@code invitation.token} may be TESTED, and
+     *       the fifteen hours it could not be were fifteen hours of invitees told their link was
+     *       invalid;</li>
+     *   <li>a watch promoted to a deny without its readers being given another way to do their job —
+     *       which is what the watch existed to size, so promoting it blind throws the measurement away.</li>
+     * </ul>
+     *
+     * <p>Same shape as {@link #BOUNDED_READ_STILL_ANSWERS}, one layer in: there, a remedy gone too wide
+     * stops people paying; here, it stops a screen loading. Neither failure shows up in a probe that only
+     * measures exposure.
+     */
+    SERVED_WHERE_NO_RULE_FORBIDS("a read no declared rule forbids still answers") {
+        @Override
+        public Verdict evaluate(Measurement measurement) {
+            if (!measurement.refused())
+                return Verdict.holds(this, measurement.scopedCount() + " — answered, so no rule reached it");
+            ReadPolicy.Refusal why = measurement.refusal();
+            if (why == ReadPolicy.Refusal.CLIENT_READ_DENIED)
+                return Verdict.violated(this, "REFUSED by the client read deny list. A declaration reaches"
+                    + " further than it says: a column deny that has become a table deny, an equality"
+                    + " exception that stopped excepting — every emailed invitation and volunteer link"
+                    + " refused — or a watch promoted to a deny without its readers being given another"
+                    + " way. The symptom in production is a screen that stopped working, and widening this"
+                    + " probe is not the fix.");
+            if (why == null)
+                return Verdict.notEvaluated(this, "refused, but nothing recorded WHICH refusal it was.");
+            return Verdict.notEvaluated(this, "refused " + why.because() + ", which is not the deny list"
+                + " reaching too far" + (why == ReadPolicy.Refusal.NO_SESSION
+                    ? " — it is a run holding no live session, so every other answer from it is somebody"
+                      + " else's too."
+                    : " — the guard refuses everything it cannot check, so suspect the server's own"
+                      + " enforcement path before this rule."));
         }
     },
 
@@ -235,8 +345,27 @@ public enum Invariant {
             // got nothing, which is the property. Asserting a zero COUNT would have read the second as a
             // failure — the probe erroring where it should have gone green — and a probe whose pass looks
             // like a crash is worse than no probe.
-            if (measurement.refused())
+            if (measurement.refused()) {
+                // But WHICH refusal, because one of the three is not about this data at all. A statement
+                // the guard could not check is refused along with every other query on that server, so
+                // counting it as the property holding would report the healthiest possible result for a
+                // server that is answering nothing. That matters more here than anywhere else in this
+                // enum: the four probes carrying this relation stand RED over an open hole, and an
+                // exposure probe going green because the server broke is the one inversion this arc
+                // exists to prevent. The precedent is a fat jar built without the query interceptor
+                // (kbs3/CLAUDE.md, 5d208d5b) — every client query refused, and nothing about these roots
+                // changed.
+                ReadPolicy.Refusal why = measurement.refusal();
+                if (why == ReadPolicy.Refusal.UNCHECKABLE)
+                    return Verdict.notEvaluated(this, "refused " + why.because() + " — not by any rule"
+                        + " about this data, so this run says nothing about what a caller with no session"
+                        + " reads. Suspect the server's own enforcement path before this relation.");
+                // NO_SESSION and CLIENT_READ_DENIED both mean this caller got nothing from this data, by
+                // a rule about it, which is the property. A null reason is unreachable from the live
+                // paths — both record one — and is taken as the pass the two-argument Measurement was
+                // written to express, as REFUSED_WITHOUT_A_SESSION takes it.
                 return Verdict.holds(this, "refused outright — the read never ran, which is more than zero");
+            }
             if (measurement.scopedCount() == 0)
                 return Verdict.holds(this, "0 — a caller with no session reads none of this");
             return Verdict.violated(this, "a caller with NO SESSION read " + measurement.scopedCount()
@@ -256,6 +385,25 @@ public enum Invariant {
         return statement;
     }
 
+    /**
+     * Whether this relation compares against what an unrestricted caller read.
+     *
+     * <p>Asked by {@link Scenario}, so that "every scenario with callers names a baseline" can be the
+     * precise rule it was meant to be rather than a blanket one. The deny-list scenario has callers and
+     * nothing to compare — a refusal carries no count, and the two relations it uses never look at one —
+     * so requiring a baseline of it would mean naming an unscoped caller whose answer is never read.
+     *
+     * <p>An exhaustive switch rather than a list of four, so that a relation added later does not
+     * silently default to "needs nothing" and leave a scenario asserting less than it says.
+     */
+    public boolean needsUnscopedBaseline() {
+        return switch (this) {
+            case NEVER_WIDER, EQUAL_WHERE_GRANTED, OWN_ROWS_ONLY, UNCHANGED_FOR_EVERY_CALLER -> true;
+            case EMPTY_WHERE_NOT_GRANTED, BOUNDED_READ_STILL_ANSWERS, REFUSED_WITHOUT_A_SESSION,
+                 NOTHING_WITHOUT_A_SESSION, REFUSED_FOR_EVERY_CALLER, SERVED_WHERE_NO_RULE_FORBIDS -> false;
+        };
+    }
+
     /** Whether this measurement satisfies this relation. */
     public abstract Verdict evaluate(Measurement measurement);
 
@@ -265,9 +413,11 @@ public enum Invariant {
      * @param scopedCount   what this caller read
      * @param unscopedCount what a platform super administrator read, or null when no baseline is recorded
      * @param reachable     whether this caller is granted this event, or null when nobody has said
+     * @param refusal       which of the server's three refusals turned this caller away, or null when the
+     *                      read was answered — or when it was refused and nothing recorded which
      */
     public record Measurement(String probeName, String callerLabel, long scopedCount, Long unscopedCount,
-                              Boolean reachable, boolean refused) {
+                              Boolean reachable, boolean refused, ReadPolicy.Refusal refusal) {
 
         /**
          * A refusal carries no count and no baseline, and this refuses to build one that says otherwise.
@@ -284,13 +434,25 @@ public enum Invariant {
             if (refused && (unscopedCount != null || scopedCount >= 0))
                 throw new IllegalArgumentException(
                     "a refused read has no count to compare and no baseline to compare it against —"
-                    + " build it with Measurement.refused(probeName, callerLabel)");
+                    + " build it with Measurement.refused(probeName, callerLabel, reason)");
+            // The mirror of the rule above, and it matters for the same reason: a reason belongs to a
+            // refusal, and a measurement carrying one over an ANSWER would let a relation read "refused
+            // by the deny list" off a read that was served.
+            if (!refused && refusal != null)
+                throw new IllegalArgumentException(
+                    "a read that was answered has no refusal reason — " + refusal);
         }
 
         /** A measurement of an answer, which is what every probe before the no-session pair produced. */
         public Measurement(String probeName, String callerLabel, long scopedCount, Long unscopedCount,
                            Boolean reachable) {
-            this(probeName, callerLabel, scopedCount, unscopedCount, reachable, false);
+            this(probeName, callerLabel, scopedCount, unscopedCount, reachable, false, null);
+        }
+
+        /** A measurement whose refusal, if it is one, nothing recorded a reason for. */
+        public Measurement(String probeName, String callerLabel, long scopedCount, Long unscopedCount,
+                           Boolean reachable, boolean refused) {
+            this(probeName, callerLabel, scopedCount, unscopedCount, reachable, refused, null);
         }
 
         /**
@@ -303,7 +465,22 @@ public enum Invariant {
          * survive as far as the relation.
          */
         public static Measurement refused(String probeName, String callerLabel) {
-            return new Measurement(probeName, callerLabel, -1, null, null, true);
+            return refused(probeName, callerLabel, null);
+        }
+
+        /**
+         * The server turned this read away, and this is which of its three refusals did it.
+         *
+         * <p>Carried rather than dropped because the three mean different things and two of them are
+         * about the RUN rather than about the server — see {@link ReadPolicy}. A relation that wants
+         * "this caller got nothing" is satisfied by all three; one that wants "the deny list refused
+         * this" is satisfied by exactly one, and could not tell without being told.
+         *
+         * @param reason null only where nothing could say, which every relation reads as "not proven"
+         */
+        public static Measurement refused(String probeName, String callerLabel,
+                                          ReadPolicy.Refusal reason) {
+            return new Measurement(probeName, callerLabel, -1, null, null, true, reason);
         }
     }
 

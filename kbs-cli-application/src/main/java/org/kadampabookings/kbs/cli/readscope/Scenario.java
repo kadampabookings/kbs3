@@ -157,6 +157,20 @@ public record Scenario(String name,
     }
 
     /**
+     * Whether anything this scenario asks is judged by comparison with an unrestricted caller's answer.
+     *
+     * <p>Asked so that "a scenario with callers names a baseline" can be the rule it was meant to be
+     * rather than a blanket one. It was written when every relation here compared counts, and the
+     * deny-list scenario is the first with callers and nothing to compare: a refusal carries no count, and
+     * neither of its two relations ever looks at a baseline. Naming one anyway would mean requiring a
+     * super-administrator sign-in to record a number nothing reads.
+     */
+    public boolean needsUnscopedBaseline() {
+        return probes.stream().flatMap(probe -> probe.invariants().stream())
+                     .anyMatch(Invariant::needsUnscopedBaseline);
+    }
+
+    /**
      * Every slot this scenario needs signed in before it can start — callers and administrator alike.
      *
      * <p>Empty for a scenario asked with no session, which is why {@link ScenarioRunner} cannot take a

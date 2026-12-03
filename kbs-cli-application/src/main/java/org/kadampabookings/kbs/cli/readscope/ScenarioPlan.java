@@ -160,9 +160,18 @@ public final class ScenarioPlan {
      * the chat roots is three skips rather than three failures when nobody said which event.
      */
     private static String missingParameter(Probe probe, Map<String, Object> values) {
-        for (String parameter : probe.parameters())
+        for (String parameter : probe.parameters()) {
+            // A parameter the CATALOGUE binds is not the run's to supply -- and supplying one is refused
+            // rather than ignored, because the one fixed value in the catalogue is a made-up capability
+            // token and the mistake worth stopping is somebody helpfully passing a real one.
+            if (probe.isFixed(parameter)) {
+                if (values.containsKey(parameter))
+                    return probe.fixedParameterRefusal(parameter);
+                continue;
+            }
             if (!values.containsKey(parameter))
                 return "no value was given for <" + parameter + ">";
+        }
         return null;
     }
 

@@ -1185,6 +1185,7 @@ public final class KbsCli {
             DqlRunner runner = new DqlRunner(DATA_SOURCE_ID, timeout(parsed));
             long count;
             boolean refused = false;
+            ReadPolicy.Refusal refusalReason = null;
             try {
                 count = runner.run(probe.dql(), parameters).count();
             } catch (RuntimeException e) {
@@ -1198,7 +1199,8 @@ public final class KbsCli {
                 // as a clean pass, which is the failure this whole arrangement exists to prevent, so a
                 // statement that is merely wrong must still be an error. READ_POLICY_REFUSAL is the policy's
                 // own sentence, and AnonymousProbeCheck reads its source to pin that it still is.
-                if (!isReadPolicyRefusal(e)) {
+                refusalReason = readRefusalReason(e);
+                if (refusalReason == null) {
                     runLog.append(callerName, audience, probe.name(), probe.dql(), -1);
                     throw e;
                 }
@@ -1218,8 +1220,13 @@ public final class KbsCli {
             if (parameters.length > 0)
                 System.out.println("with     " + Arrays.toString(parameters));
             if (refused)
-                System.out.println("refused  " + READ_POLICY_REFUSAL
-                                   + "  — turned away, so there is no count");
+                // The sentence the server actually sent, not the read policy's in every case: a column
+                // deny and the guard's fail-closed answer are different refusals meaning different
+                // things, and printing one under the other's words is the kind of label this tool exists
+                // not to produce.
+                System.out.println("refused  " + refusalReason.sentence()
+                                   + "  — turned away " + refusalReason.because()
+                                   + ", so there is no count");
             else
                 ResultPrinter.printCount(System.out, "count", count);
 
@@ -1274,7 +1281,8 @@ public final class KbsCli {
                                    + " event, so the per-cell invariants are not evaluated.");
 
             Invariant.Measurement measurement = refused
-                ? Invariant.Measurement.refused(probe.name(), caller == null ? callerName : caller.label())
+                ? Invariant.Measurement.refused(probe.name(),
+                                                caller == null ? callerName : caller.label(), refusalReason)
                 : new Invariant.Measurement(
                     probe.name(), caller == null ? callerName : caller.label(), count,
                     baseline == null ? null : baseline.count(), reachable);
@@ -1717,10 +1725,27 @@ public final class KbsCli {
      * command line at all. {@code --param} is whatever somebody is being looked up by, which in this
      * database is usually a person.
      *
+     * <p>Every FIXED probe parameter joins them, read off the catalogue rather than listed here. A fixed
+     * parameter is one the probe binds itself precisely because a real value must not travel on a command
+     * line — {@code --madeUpToken} is the first — and a run that supplies one is refused. But the refusal
+     * happens at DISPATCH, and JLine has recorded the line by then: without this, the one mistake the
+     * fixed-parameter machinery exists to stop would be refused and then written to disk. Taking the
+     * names from {@link Probes} rather than repeating them means the second fixed parameter is covered
+     * without a second edit, in a file nobody would think to come back to.
+     *
      * <p>Withheld from the FILE, not from the session: the up arrow still recalls these lines while the
      * repl is open. What is being refused is the copy that outlives the process.
      */
-    private static final List<String> NEVER_WRITTEN_DOWN = List.of("--cartUuid", "--param");
+    private static final List<String> NEVER_WRITTEN_DOWN = neverWrittenDown();
+
+    private static List<String> neverWrittenDown() {
+        List<String> options = new ArrayList<>(List.of("--cartUuid", "--param"));
+        for (Probe probe : Probes.all())
+            for (String parameter : probe.parameters())
+                if (probe.isFixed(parameter) && !options.contains("--" + parameter))
+                    options.add("--" + parameter);
+        return List.copyOf(options);
+    }
 
     /**
      * The history, minus the lines that must not outlive the session.
@@ -3014,12 +3039,28 @@ public final class KbsCli {
      */
     static final String READ_POLICY_REFUSAL = ReadPolicy.REFUSAL;
 
+    /** The deny list's own sentence, and the guard's fail-closed one. See {@link ReadPolicy}. */
+    static final String DENY_REFUSAL = ReadPolicy.DENY_REFUSAL;
+    static final String UNCHECKABLE_REFUSAL = ReadPolicy.UNCHECKABLE_REFUSAL;
+
     /** What a refused read records: distinct from a failure's -1 and from a genuine count of 0. */
     static final long REFUSED_IN_LOG = -2;
 
-    /** Whether this failure is the read policy turning the caller away, rather than anything going wrong. */
+    /**
+     * Whether this failure is the SERVER turning the caller away, rather than anything going wrong.
+     *
+     * <p>Three sentences qualify now rather than one — the read policy's, the client read deny list's,
+     * and the guard's fail-closed answer — and {@link #readRefusalReason} says which. Still narrow:
+     * anything else is rethrown and exits 2, because a match that caught any failure would report a
+     * broken bus as a clean pass.
+     */
     static boolean isReadPolicyRefusal(Throwable failure) {
         return ReadPolicy.isRefusal(failure);
+    }
+
+    /** Which of the server's three refusals this is, or null when it is not one. */
+    static ReadPolicy.Refusal readRefusalReason(Throwable failure) {
+        return ReadPolicy.reasonFor(failure);
     }
 
     private static Object[] parametersFor(Probe probe, CliArgs parsed) {
@@ -3027,6 +3068,16 @@ public final class KbsCli {
         for (int i = 0; i < parameters.length; i++) {
             String name = probe.parameters().get(i);
             String value = parsed.value(name, null);
+            // A placeholder the CATALOGUE binds. Refused rather than overridden when a run supplies one:
+            // the only fixed value here is a made-up capability token, and the mistake worth stopping is
+            // somebody passing a real one, which proves nothing extra and lands a credential in a shell
+            // history. See Probe.fixedParameterRefusal.
+            if (probe.isFixed(name)) {
+                if (value != null)
+                    throw new IllegalArgumentException(probe.fixedParameterRefusal(name));
+                parameters[i] = probe.bindValues(java.util.Map.of())[i];
+                continue;
+            }
             if (value == null)
                 throw new IllegalArgumentException("Probe '" + probe.name() + "' needs --" + name
                                                    + " (bound to $" + (i + 1) + ").");

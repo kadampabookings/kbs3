@@ -122,10 +122,56 @@ public final class Scenarios {
         SlotNames.SUPER,
         SlotNames.SUPER);
 
+    /**
+     * Everything about the client read deny list, in one run that needs one sign-in and no parameters.
+     *
+     * <h3>Why it exists beside the coverage slices, which already hold every one of these probes</h3>
+     *
+     * <p>Because the question it answers is asked on its own. "Is the deny list reaching real clients" is
+     * a question about one mechanism, and the answer has to be a single command an operator runs and
+     * reads — not thirteen probes scattered through {@code enforced} behind an {@code --eventId} the chat
+     * probes need and these do not. The slices still hold them, which is right: a denied column IS an
+     * enforced control, and the four that must answer ARE deliberate.
+     *
+     * <h3>Derived from the invariants, so a new declaration joins by itself</h3>
+     *
+     * <p>Same reason the coverage slices are derived. A hand-written list would answer today and drift on
+     * the first column added to {@code ClientReadSecrets} — and the drift is silent, because a scenario
+     * that asks twelve questions where thirteen exist reports a clean run. Membership is instead the
+     * thing a probe already says about itself: it carries one of the two relations that only this
+     * mechanism produces.
+     *
+     * <h3>One caller, and it is the privileged one</h3>
+     *
+     * <p>A column deny binds every caller — there is no session that lifts it — so asking as an
+     * administrator settles it for everybody, and asking as three callers would spend three round trips
+     * per probe to learn the same thing. What a run must not be is signed OUT: {@code frontend_account}
+     * is a closed root for a caller with no session, so {@code account-table-still-readable} would be
+     * refused by the wrong rule. The verdicts say which refusal it was rather than only that there was
+     * one, so a run made with nobody signed in announces itself instead of reading as a pass.
+     */
+    public static final Scenario CLIENT_READ_DENY = new Scenario(
+        "client-read-deny",
+        "Every column and table ClientReadSecrets denies, asked over a real bus by a real signed-in"
+        + " client — plus the four reads no rule forbids, which must still answer. The only live check"
+        + " there is that the deny list reaches clients at all.",
+        Scenario.Kind.RUN,
+        Probes.all().stream().filter(Scenarios::aboutTheDenyList).toList(),
+        List.of(BACK_OFFICE_SLOT),
+        null,   // nothing here is judged by comparison: a refusal carries no count to compare
+        null);
+
+    /** Whether this probe measures the deny list, which is a thing only its relations can say. */
+    private static boolean aboutTheDenyList(Probe probe) {
+        return probe.invariants().contains(Invariant.REFUSED_FOR_EVERY_CALLER)
+               || probe.invariants().contains(Invariant.SERVED_WHERE_NO_RULE_FORBIDS);
+    }
+
     private static final Map<String, Scenario> BY_NAME = new LinkedHashMap<>();
 
     static {
-        for (Scenario scenario : List.of(ENFORCED, IN_PROGRESS, KNOWN_GAPS, BY_DESIGN, NO_SESSION, SCOPE_SQL))
+        for (Scenario scenario : List.of(ENFORCED, IN_PROGRESS, KNOWN_GAPS, BY_DESIGN, NO_SESSION,
+                                         CLIENT_READ_DENY, SCOPE_SQL))
             BY_NAME.put(scenario.name(), scenario);
     }
 

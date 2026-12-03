@@ -62,7 +62,7 @@ public class ScenarioCatalogueCheck {
             check(slice.name() + " holds only probes of its own coverage",
                   slice.probes().stream().map(Probe::coverage).distinct().count() <= 1);
 
-        section("The two hand-written ones say what they are for");
+        section("The three hand-written ones say what they are for");
         check("no-session asks exactly the probes that need no session",
               Scenarios.NO_SESSION.probes().stream().allMatch(Probe::anonymous)
               && Scenarios.NO_SESSION.probes().size()
@@ -71,10 +71,32 @@ public class ScenarioCatalogueCheck {
               Scenarios.NO_SESSION.callerSlots().isEmpty()
               && Scenarios.NO_SESSION.requiredSlots().isEmpty());
         check("scope-sql analyses", Scenarios.SCOPE_SQL.analyses());
-        check("every scenario with callers names a baseline, or nothing it measures can be compared",
+        check("client-read-deny is derived from the relations, so a new declaration joins by itself",
+              Scenarios.CLIENT_READ_DENY.probes().equals(
+                  Probes.all().stream()
+                      .filter(p2 -> p2.invariants().contains(Invariant.REFUSED_FOR_EVERY_CALLER)
+                                    || p2.invariants().contains(Invariant.SERVED_WHERE_NO_RULE_FORBIDS))
+                      .toList()));
+        check("and asks as one signed-in back-office caller — a column deny binds every caller, so an"
+              + " administrator settles it for all of them",
+              Scenarios.CLIENT_READ_DENY.callerSlots().equals(List.of(Audience.BACK_OFFICE.tokenCode())));
+        check("and needs nothing from the run, which is what makes it one command",
+              Scenarios.CLIENT_READ_DENY.probes().stream()
+                  .allMatch(p2 -> p2.runSuppliedParameters().isEmpty()));
+        // "with callers" was the rule until a scenario arrived with callers and NOTHING to compare: a
+        // refusal carries no count, and neither relation client-read-deny uses ever looks at a baseline.
+        // Under the old rule it would have had to name a super administrator to record a number nothing
+        // reads -- a sign-in demanded by a check rather than by a question. The precise rule is the one
+        // the old one was always standing in for.
+        check("every scenario judged by comparison names a baseline to compare against",
               Scenarios.all().stream()
-                  .filter(s2 -> !s2.callerSlots().isEmpty())
+                  .filter(Scenario::needsUnscopedBaseline)
                   .allMatch(Scenario::hasBaseline));
+        check("and a scenario that compares nothing does not name one it would never read",
+              !Scenarios.CLIENT_READ_DENY.needsUnscopedBaseline()
+              && !Scenarios.CLIENT_READ_DENY.hasBaseline());
+        check("the rule still bites where it was written for: the coverage slices all name one",
+              Scenarios.ENFORCED.needsUnscopedBaseline() && Scenarios.ENFORCED.hasBaseline());
         check("and every baseline is one of the callers it is a baseline for",
               Scenarios.all().stream().filter(Scenario::hasBaseline)
                   .allMatch(s2 -> s2.callerSlots().contains(s2.baselineSlot())));

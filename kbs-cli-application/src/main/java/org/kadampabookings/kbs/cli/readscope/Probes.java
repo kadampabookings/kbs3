@@ -618,7 +618,26 @@ public final class Probes {
                                    MONEY_TRANSFERS_WITHOUT_SESSION, BOOKING_LINES_WITHOUT_SESSION,
                                    ATTENDANCES_WITHOUT_SESSION, JOINED_BOOKING_WITHOUT_SESSION,
                                    PRUNED_FK_BOOKING_WITHOUT_SESSION))
-            BY_NAME.put(probe.name(), probe);
+            register(probe);
+        // The client read deny group, in a file of its own because it is seventeen short entries behind
+        // one long reason -- but registered HERE, so that `probes`, byName() and the coverage slices read
+        // ONE catalogue. A probe that existed in one and not the other is the shape of omission this tool
+        // keeps finding elsewhere: nothing errors, and a scenario reports a clean run over a question it
+        // never asked.
+        for (Probe probe : ClientReadDenyProbes.all())
+            register(probe);
+    }
+
+    /**
+     * Adds a probe, refusing a name that is already taken.
+     *
+     * <p>A map silently keeps the last one, and ProbeCatalogueCheck's uniqueness assertion reads the map —
+     * so a collision would have COLLAPSED the two probes before anything could notice, and the catalogue
+     * would quietly be one question short. Cheap to make impossible; invisible otherwise.
+     */
+    private static void register(Probe probe) {
+        if (BY_NAME.put(probe.name(), probe) != null)
+            throw new IllegalStateException("Two probes are called '" + probe.name() + "'");
     }
 
     private Probes() {}

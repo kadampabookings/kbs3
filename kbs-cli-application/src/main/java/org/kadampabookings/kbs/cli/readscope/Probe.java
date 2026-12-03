@@ -3,6 +3,7 @@ package org.kadampabookings.kbs.cli.readscope;
 import dev.webfx.stack.db.query.cli.Audience;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * One question this tool knows how to ask, and what must be true of the answer.
@@ -27,6 +28,14 @@ import java.util.List;
  *       in it.</li>
  * </ul>
  *
+ * <p>A fifth arrived with the client read deny probes: <b>{@code fixedParameters}</b>, values the
+ * CATALOGUE binds rather than the run. One probe needs it. The equality exception on a capability column
+ * can only be exercised against a BOUND parameter — {@code CapabilityColumnWalk} requires a
+ * {@code ParameterReference} and refuses a literal — and the value that proves it must be one that matches
+ * nothing. Left to the run, the instruction becomes "type a token here", and the obliging answer is a live
+ * one in a shell history. So a fixed parameter is not a default a run may override: supplying one is
+ * refused, and {@link #fixedParameterRefusal} says why.
+ *
  * <h3>{@code showsPersonalData}</h3>
  *
  * <p>Not a prohibition, a speed bump — the note's words. Such a probe answers with counts unless {@code --rows}
@@ -45,11 +54,32 @@ public record Probe(String name,
                     List<String> parameters,
                     String rowsDql,
                     List<Invariant> invariants,
-                    boolean showsPersonalData) {
+                    boolean showsPersonalData,
+                    Map<String, Object> fixedParameters) {
+
+    /**
+     * A probe as everything before the deny-list group was written: every parameter supplied by the run.
+     *
+     * <p>Kept so that twenty existing entries did not have to gain an empty map each to say they have no
+     * fixed values, which is a line of noise per probe for a fact their parameter list already tells you.
+     */
+    public Probe(String name, String summary, Coverage coverage, Audience audience, boolean anonymous,
+                 String dql, List<String> parameters, String rowsDql, List<Invariant> invariants,
+                 boolean showsPersonalData) {
+        this(name, summary, coverage, audience, anonymous, dql, parameters, rowsDql, invariants,
+             showsPersonalData, Map.of());
+    }
 
     public Probe {
         parameters = parameters == null ? List.of() : List.copyOf(parameters);
         invariants = invariants == null ? List.of() : List.copyOf(invariants);
+        fixedParameters = fixedParameters == null ? Map.of() : Map.copyOf(fixedParameters);
+        // A fixed value for a placeholder the statement does not have binds nothing and would read, in
+        // the catalogue, as a value being supplied.
+        for (String fixed : fixedParameters.keySet())
+            if (!parameters.contains(fixed))
+                throw new IllegalArgumentException("Probe '" + name + "' fixes '" + fixed + "', which is"
+                                                   + " not one of its parameters");
         // REFUSED rather than defaulted. A probe with no coverage is one nobody has said anything about,
         // and the harmless-looking default — "unknown" — is the one that would quietly accumulate: a
         // catalogue where half the entries say nothing answers no question at all. Making it a property
@@ -111,9 +141,53 @@ public record Probe(String name,
         return rowsDql != null;
     }
 
-    /** How many values a run must supply. */
+    /** How many placeholders the statement binds, fixed ones included. */
     public int parameterCount() {
         return parameters.size();
+    }
+
+    /** Whether the catalogue binds this placeholder itself, so a run neither supplies nor may override it. */
+    public boolean isFixed(String parameter) {
+        return fixedParameters.containsKey(parameter);
+    }
+
+    /** The parameters a run must supply, which is the ones the catalogue does not fix. */
+    public List<String> runSuppliedParameters() {
+        return parameters.stream().filter(p -> !isFixed(p)).toList();
+    }
+
+    /**
+     * Why a run may not supply a value for this parameter, or null when it may.
+     *
+     * <p>A refusal rather than a silent override, because the one fixed value in the catalogue is a
+     * made-up capability token and the mistake worth refusing is somebody helpfully passing a real one.
+     * It would prove nothing a made-up value does not — a parameter matching no row answers 0, and the
+     * assertion is that the statement COMPILED and was served — and it would put a live token into a
+     * shell history, which is the class of secret this whole tool exists to keep off operators' machines.
+     */
+    public String fixedParameterRefusal(String parameter) {
+        if (!isFixed(parameter))
+            return null;
+        return "Probe '" + name + "' binds <" + parameter + "> itself, so a run cannot supply one. The"
+               + " value is part of the question rather than of the run: it is deliberately a value that"
+               + " matches nothing, which proves the statement compiles and is answered just as well as a"
+               + " real one would — and a real capability token on a command line is a credential in a"
+               + " shell history.";
+    }
+
+    /**
+     * The values to bind, in {@code $1} order, taking each from the run unless the catalogue fixes it.
+     *
+     * @param runValues what this run supplies, by parameter name; a missing one binds null
+     */
+    public Object[] bindValues(Map<String, Object> runValues) {
+        Map<String, Object> supplied = runValues == null ? Map.of() : runValues;
+        Object[] values = new Object[parameters.size()];
+        for (int i = 0; i < values.length; i++) {
+            String parameter = parameters.get(i);
+            values[i] = isFixed(parameter) ? fixedParameters.get(parameter) : supplied.get(parameter);
+        }
+        return values;
     }
 
     /**
@@ -168,7 +242,13 @@ public record Probe(String name,
     public String describe() {
         return name + "  [" + callerLabel() + "]"
                + "  (" + coverage.label() + ")"
-               + (parameters.isEmpty() ? "" : " <" + String.join("> <", parameters) + ">")
+               // Only the ones a run must supply are offered as placeholders. Printing a fixed one as
+               // <name> would read as an operator's job, and the refusal they would then meet says the
+               // opposite — see fixedParameterRefusal.
+               + (runSuppliedParameters().isEmpty() ? ""
+                  : " <" + String.join("> <", runSuppliedParameters()) + ">")
+               + (parameters.size() == runSuppliedParameters().size() ? ""
+                  : "  (binds " + String.join(", ", fixedParameters.keySet()) + " itself)")
                + (showsPersonalData ? "  (counts only unless --rows)" : "")
                + "\n    " + summary;
     }
