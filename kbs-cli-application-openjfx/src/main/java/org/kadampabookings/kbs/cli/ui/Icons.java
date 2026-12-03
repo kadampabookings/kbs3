@@ -76,18 +76,22 @@ final class Icons {
         "M21 3v5h-5"};
 
     /**
-     * lucide-react v0.474.0 "list-checks" — the read-scope probes and the scenarios over them.
+     * lucide-react v0.474.0 "shield" — the read-scope probes and the scenarios over them.
      *
-     * <p>Path data in the original, so nothing is converted. A checklist rather than a shield: what this
-     * tool does is ASK and judge, and a shield would claim the answers are reassuring before anybody
-     * has run them.
+     * <p>Path data in the original, so nothing is converted. Copied from
+     * {@code kbs3-react/node_modules/lucide-react/dist/esm/icons/shield.js}.
+     *
+     * <p>This was {@code list-checks}, on the argument that the tool ASKS and judges, and that a shield
+     * would claim the answers are reassuring before anybody has run them. The overclaiming worry is
+     * real and it is why this is the PLAIN shield and never {@code shield-check}: a tick would say the
+     * controls hold, which is exactly what this panel exists to find out and currently answers "not
+     * everywhere". But a rail icon names a subject rather than asserting a state — the gear does not
+     * claim the settings are right — and every scenario here is about who may read what. Against that,
+     * a checklist reads as a to-do list, which in a three-icon rail is the more misleading of the two.
      */
-    private static final String[] LIST_CHECKS = {
-        "m3 17 2 2 4-4",
-        "m3 7 2 2 4-4",
-        "M13 6h8",
-        "M13 12h8",
-        "M13 18h8"};
+    private static final String[] SHIELD = {
+        "M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2"
+        + " 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"};
 
     /** lucide-react v0.474.0 "play" — a polygon there ("6 3 20 12 6 21 6 3"), closed into a path here. */
     private static final String[] PLAY = {"M6 3 L20 12 L6 21 Z"};
@@ -259,7 +263,7 @@ final class Icons {
 
     /** The read-scope probes, and the scenarios that run groups of them. */
     static Node probes(double size) {
-        return icon(size, false, LIST_CHECKS);
+        return icon(size, false, SHIELD);
     }
 
     /** Ask this tab's own statement again. */
