@@ -106,13 +106,28 @@ public final class ReadPolicy {
      */
     public static Refusal reasonFor(Throwable failure) {
         for (Throwable t = failure; t != null; t = t.getCause()) {
-            String message = t.getMessage();
-            if (message == null)
-                continue;
-            for (Refusal refusal : Refusal.values())
-                if (message.contains(refusal.sentence()))
-                    return refusal;
+            Refusal refusal = reasonIn(t.getMessage());
+            if (refusal != null)
+                return refusal;
         }
+        return null;
+    }
+
+    /**
+     * Which refusal this MESSAGE is, or null when it is not one of them.
+     *
+     * <p>The same match, against text rather than a cause chain, for the one caller that has lost the
+     * exception: a recorded census holds what a run reported, not what it caught. Extracted rather than
+     * copied, because a second spelling of "which refusal is this" is how the two come to disagree — and
+     * {@code ReadPolicyRefusalCheck} pins these sentences against the server's own sources, which is
+     * worth nothing if something else matches them its own way.
+     */
+    public static Refusal reasonIn(String message) {
+        if (message == null)
+            return null;
+        for (Refusal refusal : Refusal.values())
+            if (message.contains(refusal.sentence()))
+                return refusal;
         return null;
     }
 

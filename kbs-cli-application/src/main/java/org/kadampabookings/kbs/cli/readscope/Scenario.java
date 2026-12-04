@@ -193,6 +193,25 @@ public record Scenario(String name,
                + (adminSlot == null ? "" : "  (arming as " + adminSlot + ")")
                + "\n    " + summary
                + "\n    " + probes.size() + " probe" + (probes.size() == 1 ? "" : "s") + ": "
-               + String.join(", ", probes.stream().map(Probe::name).toList());
+               + namedProbes();
     }
+
+    /**
+     * The probe names, or the first few and a count.
+     *
+     * <p>A curated scenario holds up to seventeen and listing them all is the point — a reader checks that
+     * the slice holds what they expect. A generated one holds 139, and a single line of them is a wall
+     * nobody reads that pushes the rest of the output off the screen. The plan below it names every step
+     * anyway, so nothing is hidden by the cap.
+     */
+    private String namedProbes() {
+        List<String> names = probes.stream().map(Probe::name).toList();
+        if (names.size() <= NAMED_IN_FULL)
+            return String.join(", ", names);
+        return String.join(", ", names.subList(0, NAMED_IN_FULL))
+               + " … and " + (names.size() - NAMED_IN_FULL) + " more";
+    }
+
+    /** Above this many, a scenario is summarised rather than listed. */
+    private static final int NAMED_IN_FULL = 20;
 }

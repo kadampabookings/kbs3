@@ -115,7 +115,23 @@ public record Probe(String name,
         KNOWN_GAP("known gap", "open, and known to be"),
 
         /** The answer is deliberate; this probe is the alarm for it changing. */
-        BY_DESIGN("by design", "deliberate — this watches for it changing");
+        BY_DESIGN("by design", "deliberate — this watches for it changing"),
+
+        /**
+         * Generated from the domain model, and nobody has ruled on it.
+         *
+         * <p>The only value a CURATED probe may not carry, and the only one the sweep ever carries. The
+         * four above are positions somebody took; this one is the absence of a position, which is the
+         * whole point of {@link EntitySweep} — it asks the roots nobody thought to write a probe for, and
+         * the November findings (History, Mail, MoneyTransfer, DocumentLine, Attendance) were all of them.
+         *
+         * <p>So it carries NO invariant, and that is deliberate rather than unfinished. A swept root has
+         * no expected answer: {@code Event} and {@code Organization} answer a caller with no session
+         * because the public booking pages read them, and asserting zero across the model would assert a
+         * working page shut — the mistake already recorded against {@code DocumentLine} and
+         * {@code Attendance}. The verdict comes from the recorded census instead: see the sweep's diff.
+         */
+        UNREVIEWED("unreviewed", "generated from the model — nobody has ruled on this root");
 
         private final String label;
         private final String meaning;

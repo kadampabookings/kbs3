@@ -50,8 +50,18 @@ public class ScenarioCatalogueCheck {
         // clean run rather than like a question nobody asked.
         List<Scenario> slices = List.of(Scenarios.ENFORCED, Scenarios.IN_PROGRESS,
                                         Scenarios.KNOWN_GAPS, Scenarios.BY_DESIGN);
-        check("there is a slice for every coverage value",
-              slices.size() == Probe.Coverage.values().length);
+        // UNREVIEWED has a home, and it is not a slice. It is the value the SWEEP carries -- generated
+        // probes, outside Probes.all(), judged by the recorded census rather than by an invariant -- so a
+        // slice for it would be permanently empty and would read as "no unreviewed roots", which is the
+        // opposite of true. The guard the original comment asked for is kept by counting the exception
+        // rather than dropping it: a SIXTH value still fails here.
+        check("there is a slice for every coverage value a curated probe may carry",
+              slices.size() == Probe.Coverage.values().length - 1);
+        check("and the one without a slice is UNREVIEWED, which belongs to the sweep",
+              Probes.all().stream().noneMatch(p -> p.coverage() == Probe.Coverage.UNREVIEWED));
+        check("which every generated probe does carry",
+              EntitySweep.probes(List.of("Person", "Event"), true, true).stream()
+                         .allMatch(p -> p.coverage() == Probe.Coverage.UNREVIEWED));
         Set<String> sliced = slices.stream()
             .flatMap(s -> s.probes().stream()).map(Probe::name).collect(Collectors.toSet());
         check("together they hold every probe",

@@ -80,7 +80,7 @@ public final class AnonymousQueryCheck {
               KbsCli.help().contains("--confirm-personal-data"));
 
         System.out.println();
-        System.out.println(pass + " passed, " + fail + " failed");
+        System.out.println("AnonymousQueryCheck: " + pass + " passed, " + fail + " failed");
         System.exit(fail == 0 ? 0 : 1);
     }
 }

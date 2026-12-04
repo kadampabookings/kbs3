@@ -159,3 +159,9 @@ modality-base/modality-base-server-datasource/src/main/resources/db/
 
 # Mac files
 .DS_Store
+
+# The CLI's conf directory. `conf` is a RELATIVE default, so running the read-scope CLI with this
+# repository as the working directory writes here rather than into the aggregate's ignored /conf/:
+# the session cache (live bearer tokens) and the read-scope census (every root a signed-out caller
+# can read, with counts). Neither should ever be offerable to a commit.
+/conf/

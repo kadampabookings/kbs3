@@ -167,6 +167,34 @@ public final class OptionSurfaceCheck {
               KbsCli.ACCEPTED_ARGUMENTS.get("probe").containsKey("as")
               && KbsCli.ACCEPTED_ARGUMENTS.get("query").containsKey("as"));
 
+        System.out.println();
+        System.out.println();
+        System.out.println("A sweep names its callers on the command line, so it must ACCEPT --as");
+        // The same fault as the scenario one above, from the opposite direction and from the helper
+        // written to prevent it: withoutCaller built common(particular) -- where particular's own
+        // as -> REPEATABLE had already won -- and then removed "as" unconditionally, deleting the
+        // option the command re-declared. The help advertised [--as <slot>]..., sweep read
+        // values("as"), and the parser answered Unknown option '--as'.
+        //
+        // The two sweeps above cannot see this: `declared` is the union over ALL commands and probe
+        // declares --as, so the "every documented option is declared somewhere" check passes while the
+        // one command that needs it has none. Only a per-command pin catches it, which is why the
+        // scenario case was pinned by name and why this one is now too.
+        Map<String, KbsCli.Arity> sweep = KbsCli.ACCEPTED_ARGUMENTS.get("sweep");
+        check("sweep is declared at all", sweep != null);
+        check("it accepts --as, which its help advertises and its code reads",
+              sweep.containsKey("as"));
+        check("and repeatably, because a sweep asks as EVERY caller named",
+              sweep.get("as") == KbsCli.Arity.REPEATABLE);
+        check("it still refuses --audience, which it has no use for",
+              !sweep.containsKey("audience"));
+        check("and keeps its own flags",
+              sweep.containsKey("record") && sweep.containsKey("all")
+              && sweep.containsKey("dry-run") && sweep.containsKey("anonymous-only")
+              && sweep.containsKey("signed-in-only"));
+        check("while scenario, which re-declares neither, still has neither",
+              !scenario.containsKey("as") && !scenario.containsKey("audience"));
+
         System.out.println("OptionSurfaceCheck: " + pass + " passed, " + fail + " failed");
         System.exit(fail == 0 ? 0 : 1);
     }
