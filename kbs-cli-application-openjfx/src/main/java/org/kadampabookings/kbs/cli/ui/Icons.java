@@ -155,6 +155,30 @@ final class Icons {
         "M6 6 h0.01",
         "M6 18 h0.01"};
 
+    /**
+     * lucide-react v0.474.0 "radar" — the sweep: every root in the model, asked and compared.
+     *
+     * <p>Copied from {@code kbs3-react/node_modules/lucide-react/dist/esm/icons/radar.js}. Its
+     * {@code <circle cx=12 cy=12 r=2>} becomes the two half-arcs a path needs, as {@link #USER}'s does;
+     * everything else is lucide's own path data and will diff against it character for character.
+     *
+     * <p><b>A subject, not a state</b>, which is the rule the plain {@link #SHIELD} was chosen under and
+     * for the same reason: a radar sweeps, and says nothing about whether what it finds is reassuring.
+     * {@code scan-search} was the alternative and claims less accurately — this does not look for a
+     * thing somebody named, it asks every root there is, which is the entire argument for it existing.
+     * {@code git-compare} names the diff, which is only half of what the panel does and the half that
+     * cannot happen on a first run.
+     */
+    private static final String[] RADAR = {
+        "M19.07 4.93A10 10 0 0 0 6.99 3.34",
+        "M4 6h.01",
+        "M2.29 9.62A10 10 0 1 0 21.31 8.35",
+        "M16.24 7.76A6 6 0 1 0 8.23 16.67",
+        "M12 18h.01",
+        "M17.99 11.66A6 6 0 0 1 15.77 16.67",
+        "M14 12 a2 2 0 1 1 -4 0 a2 2 0 1 1 4 0",
+        "m13.41 10.59 5.66-5.66"};
+
     /** lucide-react v0.474.0 "log-out" — its {@code <polyline>} is open, so the arrow head is not closed. */
     private static final String[] LOG_OUT = {
         "M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4",
@@ -264,6 +288,11 @@ final class Icons {
     /** The read-scope probes, and the scenarios that run groups of them. */
     static Node probes(double size) {
         return icon(size, false, SHIELD);
+    }
+
+    /** The sweep panel's tool in the vertical bar. */
+    static Node sweep(double size) {
+        return icon(size, false, RADAR);
     }
 
     /** Ask this tab's own statement again. */

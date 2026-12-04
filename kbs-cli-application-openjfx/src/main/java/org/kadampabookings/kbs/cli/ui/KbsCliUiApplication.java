@@ -28,6 +28,8 @@ import org.kadampabookings.kbs.cli.readscope.Probes;
 import org.kadampabookings.kbs.cli.readscope.Scenario;
 import org.kadampabookings.kbs.cli.readscope.ScenarioRunner;
 import org.kadampabookings.kbs.cli.readscope.Scenarios;
+import org.kadampabookings.kbs.cli.readscope.EntitySweep;
+import org.kadampabookings.kbs.cli.readscope.SweepCensus;
 import org.kadampabookings.kbs.cli.config.KbsDataSource;
 import javafx.animation.PauseTransition;
 import javafx.application.Application;
@@ -215,6 +217,9 @@ public final class KbsCliUiApplication extends Application {
     /** The read-scope tool: the probe catalogue, and the scenarios that run groups of it. */
     private final ToggleButton probesTool = new ToggleButton();
 
+    /** The fourth view: the sweep, its diff and the census behind both. */
+    private final ToggleButton sweepTool = new ToggleButton();
+
     /** The panel's own way out, in its top bar. The tool button is how it comes back. */
     private final Button hideBrowser = new Button();
 
@@ -231,7 +236,7 @@ public final class KbsCliUiApplication extends Application {
     private final BorderPane panelHolder = new BorderPane();
 
     /** The two views, built once each and swapped in and out of the holder. */
-    private javafx.scene.Node domainPanel, settingsPanel, probesPanel;
+    private javafx.scene.Node domainPanel, settingsPanel, probesPanel, sweepPanel;
 
     /** Read once, written at several different moments — see {@link WindowLayout#saveDarkMode}. */
     private final WindowLayout layout = new WindowLayout(Path.of("conf"));
@@ -705,7 +710,12 @@ public final class KbsCliUiApplication extends Application {
         // Ctrl/Cmd+Enter, because a developer tool that makes you reach for the mouse to run a query is a
         // developer tool people stop using.
         statementBox.setOnKeyPressed(event -> {
-            if (event.isShortcutDown() && event.getCode().getName().equals("Enter"))
+            // THROUGH THE SAME GATE AS THE BUTTON. The shortcut used to call runStatement directly,
+            // so it ran while Run was disabled -- during a scenario or a sweep, where a statement is
+            // not a second connection but a second caller on the same one. The sweep writes what it
+            // measures to disk, so a statement interleaved with it can leave a wrong answer recorded.
+            if (event.isShortcutDown() && event.getCode().getName().equals("Enter")
+                && !run.isDisabled())
                 runStatement();
         });
 
@@ -951,6 +961,11 @@ public final class KbsCliUiApplication extends Application {
         domainPanel = buildModelBrowser();
         settingsPanel = scrollable(buildSettingsPanel());
         probesPanel = scrollable(buildProbesPanel());
+        // NOT wrapped in a scroller, unlike the two above: this panel's diff is a ListView,
+        // and a ListView inside a ScrollPane is given unbounded height -- it then grows to fit
+        // every row and scrolls nothing, which on a run with a hundred quiet lines is a panel
+        // that cannot be read at all. The list scrolls itself; the rest of the view is short.
+        sweepPanel = buildSweepPanel();
         hideBrowser.setGraphic(Icons.hidePanel(16));
         hideBrowser.setTooltip(new Tooltip("Hide the panel (the tool buttons on the left bring it back)"));
         // Flat: a full button here would read as an action on the content rather than on the furniture.
@@ -1020,6 +1035,33 @@ public final class KbsCliUiApplication extends Application {
 
     private final ListView<DomainClass> classes = new ListView<>();
     private final TableView<DomainField> fields = new TableView<>();
+
+    /**
+     * The last recorded sweep for the host the header names — read from a file, never from a server.
+     *
+     * <h3>Why the browser may hold this at all</h3>
+     *
+     * <p>Because a census is a local properties file, and this panel's promise is that it needs no
+     * connection, no session and no server. Reading one keeps that promise exactly: the window can be
+     * pointed at nothing, offline, signed out, and still answer "what did a sweep last find here".
+     * Running a sweep is the other panel's business, and there is deliberately no run button here.
+     *
+     * <h3>Per host, and reloaded when the header changes</h3>
+     *
+     * <p>The census is one file per server because the counts are not comparable across them. So the
+     * number beside {@code Person} belongs to whichever host is named above, and when that changes these
+     * belong to the old one — which is the same failure as a stale number, arriving by a different door.
+     * Keyed by host and reloaded when the host changes, rather than read once at startup.
+     */
+    private final java.util.Map<String, SweepCensus.Answer> census = new java.util.LinkedHashMap<>();
+
+    /** The host {@link #census} was loaded for, so a reload happens on a change and not on a keystroke. */
+    private String censusHost;
+    /** The host {@link #sayCensusAge} last read the census for, so a keystroke does not re-read it. */
+    private String censusAgeHost;
+
+    /** Why there is nothing to show, when there is nothing — said on screen rather than left blank. */
+    private Label censusNote;
 
     /**
      * The classes and fields this server understands, read from the domain model already in this process.
@@ -1093,6 +1135,39 @@ public final class KbsCliUiApplication extends Application {
                 statementBox.insertAtCaret(selected.getName());
         });
 
+        // WHAT A SWEEP LAST FOUND, per class, from the file -- see the census fields above for why a
+        // panel that promises to need no server may hold this. The cell is the only place the two facts
+        // meet: the model says the class exists, the census says what it answered a visitor.
+        classes.setCellFactory(list -> new ListCell<>() {
+            @Override
+            protected void updateItem(DomainClass item, boolean empty) {
+                super.updateItem(item, empty);
+                if (empty || item == null) {
+                    setText(null);
+                    setGraphic(null);
+                    setTooltip(null);
+                    return;
+                }
+                SweepCensus.Answer answer = census.get(anonymousKeyFor(item.getName()));
+                Label recorded = new Label(answer == null ? "—" : readAnswer(answer));
+                // Muted, and never coloured by what it says. A census is a RECORD and not a verdict:
+                // 49,667 beside Person is what a visitor read last time somebody looked, and painting
+                // it red would be this panel asserting that the number is wrong -- which is the diff's
+                // job, in the other panel, against a previous run rather than against an opinion.
+                recorded.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+                // A COLUMN, not a suffix. ContentDisplay.RIGHT puts the graphic directly after the
+                // text, so every answer started at a different x and 137 rows could not be read down.
+                // The spacer is what makes them line up, which is the whole point of showing them here.
+                Region gap = new Region();
+                HBox.setHgrow(gap, Priority.ALWAYS);
+                HBox row = new HBox(new Label(item.getName()), gap, recorded);
+                row.setAlignment(Pos.CENTER_LEFT);
+                setText(null);
+                setGraphic(row);
+                setTooltip(tooltipFor(item.getName()));
+            }
+        });
+
         List<DomainClass> all = DomainModelDescription.classes(KbsDataSource.ID);
         filter.textProperty().addListener((o, was, is) -> {
             String wanted = is == null ? "" : is.trim().toLowerCase();
@@ -1119,8 +1194,34 @@ public final class KbsCliUiApplication extends Application {
         // The header belongs to the PANEL and not to this view: one bar, naming whichever tool is open,
         // with one way out. Two views each carrying their own header would be two headers to keep in step
         // — and a hide button cannot be in two places anyway, a JavaFX node having one parent.
-        domainTitle = all.size() + " classes";
-        VBox box = new VBox(6, filter, browserSplit, caveat);
+        // NAMED, like every other panel. The header is the only thing telling you which view is open,
+        // and "137 classes" said what was in it without saying what it was.
+        domainTitle = "Domain · " + all.size() + " classes";
+        censusNote = new Label();
+        censusNote.setWrapText(true);
+        censusNote.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+        censusNote.setMaxWidth(Double.MAX_VALUE);
+        censusNote.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
+        refreshCensus();
+        // The census belongs to ONE host, so when the header names another these numbers are the old
+        // host's. Both listeners, because the box is editable: picking a remembered server fires the
+        // value, typing one fires the editor, and a panel that updated on only one of them would show
+        // staging's counts under production's name for whichever way somebody happened to switch.
+        serverBox.valueProperty().addListener((o, was, is) -> refreshCensus());
+        serverBox.getEditor().textProperty().addListener((o, was, is) -> refreshCensus());
+
+        Button copyClasses = new Button("Copy list");
+        copyClasses.setTooltip(new Tooltip("Every class and its last recorded answer, as"
+                                           + " tab-separated text."));
+        copyClasses.setOnAction(e -> copyClassList());
+        // On its own row rather than beside the note: this panel is about 330px wide, and a button
+        // sharing that line took 80 of them off a note that wraps -- five short lines where there were
+        // three. An action at the bottom right is where one goes anyway.
+        Region copySpacer = new Region();
+        HBox.setHgrow(copySpacer, Priority.ALWAYS);
+        HBox copyRow = new HBox(copySpacer, copyClasses);
+
+        VBox box = new VBox(6, filter, browserSplit, censusNote, caveat, copyRow);
         box.setPadding(new Insets(10));
         // Without this the box is as wide as its widest child wants to be, the divider clips it, and the
         // caveat — which does wrap — wraps at a width nobody can see and shows one truncated line.
@@ -1134,6 +1235,191 @@ public final class KbsCliUiApplication extends Application {
         caveat.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
         VBox.setVgrow(browserSplit, Priority.ALWAYS);
         return box;
+    }
+
+    /**
+     * Every class and what was last recorded for it, on the clipboard as tab-separated text.
+     *
+     * <p>Two columns, so it pastes into a spreadsheet, and the FILTER is ignored: this is "the list",
+     * and a Copy that silently handed over the eleven rows somebody had filtered to would be the same
+     * trap as copying the wrong result tab.
+     *
+     * <p>It carries a provenance line, and that is not decoration. These are recorded answers, not live
+     * ones; a column of counts pasted into a document with no host and no date is the stale-number
+     * failure this panel's own note exists to prevent, one copy-paste further from the thing that
+     * could have corrected it. Counts and outcome words only — no rows, nothing about any person —
+     * which is the same thing the census file itself holds.
+     */
+    private void copyClassList() {
+        List<DomainClass> all = DomainModelDescription.classes(KbsDataSource.ID);
+        if (all.isEmpty()) {
+            status.setText("No model is loaded, so there is no list to copy.");
+            return;
+        }
+        StringBuilder text = new StringBuilder();
+        text.append("# ").append(all.size()).append(" classes in the domain model");
+        if (census.isEmpty())
+            text.append(" — nothing recorded")
+                .append(censusHost == null ? "" : " for " + censusHost)
+                .append(", so the second column is empty.\n");
+        else
+            text.append(" — last recorded answers for ").append(censusHost)
+                .append(", ").append(spread()).append(". A RECORD, not a live reading.\n");
+        text.append("class\tread by a caller with no session\n");
+        int recorded = 0;
+        for (DomainClass domainClass : all) {
+            SweepCensus.Answer answer = census.get(anonymousKeyFor(domainClass.getName()));
+            if (answer != null)
+                recorded++;
+            text.append(domainClass.getName()).append('\t')
+                .append(answer == null ? "" : readAnswer(answer)).append('\n');
+        }
+        javafx.scene.input.ClipboardContent content = new javafx.scene.input.ClipboardContent();
+        content.putString(text.toString());
+        javafx.scene.input.Clipboard.getSystemClipboard().setContent(content);
+        status.setText(all.size() + " classes copied, " + recorded + " with a recorded answer.");
+    }
+
+    /** The census key for what a caller with NO SESSION read of this root. */
+    private static String anonymousKeyFor(String entity) {
+        return SweepCensus.keyFor(EntitySweep.probeName(entity, true), SweepCensus.NOBODY);
+    }
+
+    /**
+     * One recorded answer, in words rather than in the census's own spelling.
+     *
+     * <p>The file writes {@code refused:no_session} because a census is compared character by character
+     * and a root moving between the two refusals is a change somebody must see. A reader does not want
+     * that spelling, and does want the distinction, so it is translated here rather than flattened: a
+     * root the deny list covers is denied to EVERY caller, and one the policy turns away answers a
+     * signed-in one. Same two words in the file, opposite meanings on screen.
+     */
+    private static String readAnswer(SweepCensus.Answer answer) {
+        if (answer == null)
+            return "—";
+        if (answer.answered())
+            return String.format("%,d", answer.count());
+        String outcome = answer.outcome();
+        if (SweepCensus.ABSENT.equals(outcome))
+            return "absent";
+        if (!outcome.startsWith("refused"))
+            return outcome;
+        // A word this build does not know is shown as it was written. A census from a later version of
+        // this tool must still read here, which is the same rule its loader follows.
+        return switch (outcome) {
+            case "refused:no_session" -> "refused: no session";
+            case "refused:client_read_denied" -> "denied";
+            case "refused:uncheckable" -> "refused: uncheckable";
+            case "refused" -> "refused";
+            default -> outcome.replace("refused:", "refused: ").replace('_', ' ');
+        };
+    }
+
+    /**
+     * Every caller's recorded answer for one root, each with its own age.
+     *
+     * <p><b>Per answer and not per file</b>, which is not a detail: {@code record()} MERGES, so a
+     * {@code --anonymous-only} run rewrites the signed-out half and leaves the signed-in half at
+     * whatever date it was taken. A single "recorded on" line over the panel would therefore be wrong
+     * for every row the last run did not ask, and wrong in the direction that matters — presenting an
+     * older number as current is the whole failure this column could introduce.
+     */
+    private javafx.scene.control.Tooltip tooltipFor(String entity) {
+        if (census.isEmpty())
+            return null;
+        List<String> lines = new java.util.ArrayList<>();
+        census.forEach((key, answer) -> {
+            String probe = key.substring(0, Math.max(key.lastIndexOf('|'), 0));
+            if (!entity.equals(EntitySweep.entityOf(probe)))
+                return;
+            String who = SweepCensus.askedBySomebody(key)
+                ? "as " + SweepCensus.callerOf(key) : "with no session";
+            lines.add(who + ": " + readAnswer(answer) + "   (" + age(answer.recordedAtMillis()) + ")");
+        });
+        if (lines.isEmpty())
+            return new Tooltip(entity + " — no sweep has recorded this root on "
+                               + (censusHost == null ? "this host" : censusHost) + ".");
+        return new Tooltip(entity + " — last recorded on "
+                           + (censusHost == null ? "this host" : censusHost) + ":\n  "
+                           + String.join("\n  ", lines)
+                           + "\n\nA record, not a live reading. The Sweep panel asks again.");
+    }
+
+    /** How long ago, in the roughest unit that is still true. */
+    private static String age(long millis) {
+        if (millis <= 0)
+            return "date not recorded";
+        long ago = System.currentTimeMillis() - millis;
+        if (ago < 0)
+            return "recorded in the future — check this machine's clock";
+        long minutes = ago / 60000, hours = minutes / 60, days = hours / 24;
+        if (days > 0)
+            return days + (days == 1 ? " day ago" : " days ago");
+        if (hours > 0)
+            return hours + (hours == 1 ? " hour ago" : " hours ago");
+        if (minutes > 0)
+            return minutes + (minutes == 1 ? " minute ago" : " minutes ago");
+        return "just now";
+    }
+
+    /**
+     * Reloads the census when the header names a different host, and says what is there.
+     *
+     * <p>Keyed on the host rather than reloading each time, because the editor fires on every keystroke:
+     * typing one server name would otherwise be a dozen reads of a file, and the answer cannot change
+     * between two letters of the same name.
+     */
+    private void refreshCensus() {
+        ServerEndpoint endpoint = windowServer();
+        String host = endpoint == null ? null : ServerEndpoint.hostLabel(endpoint.describe());
+        if (java.util.Objects.equals(host, censusHost) && !census.isEmpty())
+            return;
+        censusHost = host;
+        census.clear();
+        String note;
+        if (host == null || host.isBlank())
+            note = "Name a server above to see what a sweep last recorded for it.";
+        else {
+            try {
+                census.putAll(new SweepCensus(Path.of("conf"), host).load());
+            } catch (Exception e) {
+                // Said, not swallowed. A census that cannot be read is not a census that is empty, and
+                // the two look identical in a column of dashes -- a symbolic link at that path is
+                // refused by name, and this is where an operator finds out why the numbers went away.
+                note = "The census for " + host + " could not be read: " + e.getMessage();
+                census.clear();
+                sayCensus(note);
+                return;
+            }
+            note = census.isEmpty()
+                ? "No sweep has been recorded for " + host + " yet, so the column is empty. Run one from"
+                  + " the Sweep panel, or `kbs sweep --record`."
+                : census.size() + " answers recorded for " + host + ", " + spread()
+                  + ". These are the LAST RECORDED answers, not live readings — the column says what a"
+                  + " visitor with no session read when somebody last swept.";
+        }
+        sayCensus(note);
+    }
+
+    /** Puts the note on screen and repaints the column that goes with it. */
+    private void sayCensus(String note) {
+        if (censusNote != null)
+            censusNote.setText(note);
+        // The cells are built from the map, so a reload has to make them redraw. refresh() rather than
+        // repopulating the items: the filter owns what is IN the list, and clobbering it here would
+        // undo whatever somebody had typed in the box above.
+        classes.refresh();
+    }
+
+    /**
+     * When the recorded answers were taken — oldest and newest, never one date.
+     *
+     * <p>Because {@code record()} merges, a census routinely holds answers from several runs: a
+     * {@code --anonymous-only} sweep updates half of it and leaves the rest where it was. One date over
+     * the lot would be a claim about rows it does not describe.
+     */
+    private String spread() {
+        return spreadOf(census);
     }
 
     /**
@@ -1172,6 +1458,7 @@ public final class KbsCliUiApplication extends Application {
         // and the panel's own button only ever closes it.
         domainTool.setOnAction(event -> chooseTool(root, answerSplit, "domain"));
         probesTool.setOnAction(event -> chooseTool(root, answerSplit, PANEL_PROBES));
+        sweepTool.setOnAction(event -> chooseTool(root, answerSplit, PANEL_SWEEP));
         settingsTool.setOnAction(event -> chooseTool(root, answerSplit, PANEL_SETTINGS));
         hideBrowser.setOnAction(event ->
             setBrowserShowing(root, browser, answerSplit, layout, false));
@@ -1814,6 +2101,21 @@ public final class KbsCliUiApplication extends Application {
      * re-enabled while a run was still in flight: picking a different scenario mid-run computed that
      * scenario's preconditions and enabled the button over the top of a running one.
      */
+    /**
+     * Takes or releases the one-run-at-a-time mutex, and tells every control that reads it.
+     *
+     * <p>A method rather than an assignment because the flag has readers in two panels now, and the
+     * bug this replaces was exactly a site that set the field and told one of them: the guard in
+     * {@link #syncSweep} was written, was correct, and was never evaluated at the moment a scenario
+     * started — so "Run sweep" stayed live for the whole run. Assigning the field directly is what
+     * made that possible, so there is nowhere left to do it.
+     */
+    private void takeRunMutex(boolean running) {
+        scenarioRunning = running;
+        syncScenarioTrigger();
+        syncSweep();
+    }
+
     private void syncScenarioTrigger() {
         if (scenarioTrigger != null)
             scenarioTrigger.setDisable(scenarioRunning || scenarioBlocked != null);
@@ -1845,15 +2147,21 @@ public final class KbsCliUiApplication extends Application {
         // CallerSession.restore on one session -- so a probe can be answered as the statement's caller
         // while the table reports the scenario's. That is the identity leak this window is arranged
         // against, and every other long path here takes this mutex.
-        scenarioRunning = true;
         setBusy(true);
+        takeRunMutex(true);
         syncRerun();
         ResultView view = targetView(false);
         // WHICH HOST, on the strip, for the reason the terminal prints it before any count: this tool is
         // pointed at production deliberately and legitimately, and what it must not do is look the same
         // while doing it. The per-step callers are the table's own column -- a scenario has three -- but
         // the host is one fact for the whole run, so the strip is where it belongs.
-        ServerEndpoint host = windowServer();
+        // THE HOST THE RUN ASKS. serverFor lets a slot's own server win over the box, because a
+        // session is minted for one host -- so a box naming one server over slots signed in on another
+        // put "asked on <box>" above a run asked somewhere else. For a tool whose whole output is
+        // "which caller could read what, on which host", a heading that is not the host is the shape of
+        // every confusion this file's comments catalogue. Same call the sweep panel uses.
+        ServerEndpoint host = ScenarioRunner.serverFor(scenario, Path.of("conf"), windowServer(),
+                                                       System.currentTimeMillis());
         view.statement = scenario.name() + " — " + scenario.summary()
                          + "\n\nasked on " + (host == null ? "(no server selected)" : host.describe());
         view.statementIsExecutable = false;
@@ -1926,13 +2234,13 @@ public final class KbsCliUiApplication extends Application {
                     settled(view, scenario.name(), tally.title());
                     describe(view, tally.line(scenario.name(), rows.size()));
                 }
-                scenarioRunning = false;
                 setBusy(false);
                 syncRerun();
                 // Re-asked rather than assumed: the scenario selected NOW may not be the one that ran,
                 // and may hold no live session. Enabling it unconditionally offered a run that could only
-                // end in "refused", over a panel already saying "sign in first".
-                syncScenarioTrigger();
+                // end in "refused", over a panel already saying "sign in first" -- which is why the
+                // release goes through takeRunMutex, where syncScenarioTrigger re-asks.
+                takeRunMutex(false);
             });
         }, "kbs-ui-scenario");
         // Daemon, like the query worker beside it. A window closed mid-scenario otherwise leaves the JVM
@@ -1961,6 +2269,590 @@ public final class KbsCliUiApplication extends Application {
         whole.setFont(font);
         whole.setWrappingWidth(width);
         return (int) Math.ceil(whole.getLayoutBounds().getHeight() / lineHeight);
+    }
+
+    // ───────────────────────────────── The sweep panel ─────────────────────────────────
+
+    /** Whether to ask as a caller with no session — the half that needs only a host. */
+    private final CheckBox sweepAnonymous = new CheckBox("a caller with no session");
+
+    /** Whether to ask as every slot holding a live session. */
+    private final CheckBox sweepSignedIn = new CheckBox("each signed-in caller");
+
+    private final Button sweepRun = new Button("Run sweep");
+    private final Button sweepRecord = new Button("Record this run");
+    private Label sweepNote, sweepProgress, sweepAgainst;
+    private final ListView<SweepCensus.Difference> sweepDiff = new ListView<>();
+
+    /** This run's answers, kept between the run and the record that may follow it. */
+    private final java.util.Map<String, SweepCensus.Answer> sweptAnswers = new java.util.LinkedHashMap<>();
+
+    /** The model's entity list AS THIS RUN SAW IT, so a record can forget the roots that have left. */
+    private java.util.Set<String> sweptEntities = java.util.Set.of();
+
+    /** How many steps broke in the tool — the number that decides whether a FIRST census may be written. */
+    private int sweptBroke;
+    /**
+     * How many steps the run SET OUT to ask, so a first census can refuse a run with holes in it.
+     *
+     * <p>Counting what broke is not enough, which is how the first version of the guard missed its own
+     * case: a step that is SKIPPED, and one that answers with no count, both record nothing and
+     * increment nothing. A first census written with those holes reports the missing roots as
+     * {@code NEW} on every later run — deliberately not a finding — so a root that was wide open reads
+     * as a clean run for as long as nobody re-records. Comparing what was answered against what was
+     * planned catches every way of not answering, including a run that stopped half way.
+     */
+    private int sweptPlanned;
+
+    /** The host this run asked, which is the census it may be recorded into and no other. */
+    private String sweptHost;
+
+    private boolean sweepRunning;
+
+    /**
+     * Every root in the model, asked and compared — the panel the diff lives in.
+     *
+     * <h3>Why this is a fourth view and not a third tab of the probes panel</h3>
+     *
+     * <p>Three reasons, and none of them is room. The probes panel's content model is "pick a scenario,
+     * see its probes, read a verdict per probe from its invariants" — and a sweep has <b>no</b>
+     * invariants, deliberately: {@code Event} and {@code Organization} are SUPPOSED to answer a visitor,
+     * so asserting across the model would assert working pages shut. Its verdict is the diff against the
+     * last recording, and there is nowhere in a per-probe verdict column for a diff to go.
+     *
+     * <p>Second, that panel's scenario list is uniformly {@link Scenarios#all()}, and the sweep must not
+     * be in it: {@link Scenarios} is built at class-initialisation, before the model has loaded, so a
+     * registered sweep would be built from an empty model and report a clean run over nothing. The guard
+     * against that is {@code EntitySweepCheck}, which pins that no registered scenario holds a generated
+     * probe — putting the sweep in the list to get it on screen would park a special case directly beside
+     * the check that exists to prevent it. {@link EntitySweep#scenario} is called HERE, at the moment of
+     * the run, with the model this process actually loaded.
+     *
+     * <p>Third, the probes panel is already the fullest in the window; its preview alone grows past the
+     * panel's width. Adding the controls, the progress, the diff and the record action to it would be
+     * four more things in the view that had run out of room first.
+     */
+    private javafx.scene.Node buildSweepPanel() {
+        Label title = new Label("Every root in the model, counted and compared");
+        title.setWrapText(true);
+        title.setStyle("-fx-font-weight: bold;");
+
+        sweepNote = new Label("Asks `select count(1) as n from <root>` for every entity the model knows,"
+            + " then reports what MOVED since the last recording. There are no invariants here: some"
+            + " roots are supposed to answer a visitor, so the verdict is the comparison and not an"
+            + " assertion.");
+        sweepNote.setWrapText(true);
+        sweepNote.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+        sweepNote.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
+
+        sweepAnonymous.setSelected(true);
+        sweepSignedIn.setSelected(true);
+        sweepAnonymous.selectedProperty().addListener((o, was, is) -> syncSweep());
+        sweepSignedIn.selectedProperty().addListener((o, was, is) -> syncSweep());
+        // AND THE SERVER, which the first version left out and a headless probe caught: everything this
+        // panel says depends on the host -- whether a run can start at all, and which census a record
+        // would go into. Without these the panel kept whatever it worked out when the window opened, so
+        // naming a server left Run disabled under "Name a server above" with one sitting in the box.
+        // Both properties, for the reason the Domain panel gives: the box is editable, so picking a
+        // remembered server and typing one fire different ones.
+        serverBox.valueProperty().addListener((o, was, is) -> syncSweep());
+        serverBox.getEditor().textProperty().addListener((o, was, is) -> syncSweep());
+
+        sweepProgress = new Label();
+        sweepProgress.setWrapText(true);
+        sweepProgress.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
+        sweepRun.setOnAction(event -> runSweep());
+        sweepRecord.setOnAction(event -> recordSweep());
+        sweepRecord.setDisable(true);
+
+        sweepAgainst = new Label();
+        sweepAgainst.setWrapText(true);
+        sweepAgainst.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+        sweepAgainst.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
+
+        sweepDiff.setPlaceholder(new Label("Run a sweep to compare it with the last recording."));
+        sweepDiff.setMinHeight(80);
+        sweepDiff.setCellFactory(list -> new ListCell<>() {
+            @Override
+            protected void updateItem(SweepCensus.Difference item, boolean empty) {
+                super.updateItem(item, empty);
+                setText(empty || item == null ? null : item.describe());
+                setWrapText(true);
+                // A FINDING IS PAINTED AND THE REST IS NOT, because the five reported kinds are the
+                // only lines here anybody has to act on. The scoped drift sits in the same list under
+                // its own heading row and is deliberately NOT painted as a finding: it is not judged,
+                // and a colour would be this panel judging it.
+                setStyle(empty || item == null || !item.change().worthReporting()
+                         ? "" : "-fx-text-fill: " + Theme.problemInk() + "; -fx-font-weight: bold;");
+            }
+        });
+        VBox.setVgrow(sweepDiff, Priority.ALWAYS);
+
+        HBox actions = new HBox(6, sweepRun, sweepRecord);
+        VBox box = new VBox(6, title, sweepNote, sweepAnonymous, sweepSignedIn, actions, sweepProgress,
+                            sweepAgainst, sweepDiff);
+        box.setPadding(new Insets(10));
+        box.setMinWidth(0);
+        sweepDiff.setMinWidth(0);
+        syncSweep();
+        return box;
+    }
+
+    /**
+     * Says what a run would ask, and whether it can be asked at all, before anybody presses anything.
+     *
+     * <p>The terminal prints the size of a sweep BEFORE the run, on the grounds that an operator who
+     * learns it from the wait has already spent it. The same applies here with more force: a window
+     * gives no hint that 274 counts are in flight.
+     */
+    private void syncSweep() {
+        if (sweepProgress == null)
+            return;
+        // Resolved ONCE and handed down. sweepSlots() opens the session cache, which takes its lock
+        // and may REWRITE the file to prune expired slots; this method runs on every keystroke in the
+        // server box, and it used to do that twice per stroke -- here and again inside sayCensusAge.
+        List<String> slots = sweepSlots();
+        int entities = DomainModelDescription.classes(KbsDataSource.ID).size();
+        String blocked = null;
+        if (!sweepAnonymous.isSelected() && !sweepSignedIn.isSelected())
+            blocked = "Pick at least one caller: with neither, a sweep asks nothing at all.";
+        else if (sweepSignedIn.isSelected() && slots.isEmpty() && !sweepAnonymous.isSelected())
+            blocked = "No slot holds a live session, so there is no signed-in caller to ask as."
+                      + " Sign in, or ask as a caller with no session.";
+        else if (entities == 0)
+            blocked = "The domain model is not loaded, so there is no root to ask about.";
+        else if (windowServer() == null)
+            blocked = "Name a server above: a sweep asks one, and its census belongs to that host alone.";
+        // A SCENARIO COUNTS AS A RUN. The mutex is scenarioRunning, which runSweep takes as well, and
+        // this is the half that was missing: without it the Sweep button stayed live while a scenario
+        // was running, and pressing it would have put two runs on one connection -- the identity leak
+        // through CallerSession.restore that the mutex exists to prevent.
+        if (blocked == null && scenarioRunning && !sweepRunning)
+            blocked = "A scenario is running. One run at a time: both sign in on the same connection.";
+        sweepRun.setDisable(sweepRunning || blocked != null);
+        if (blocked != null)
+            sweepProgress.setText(blocked);
+        else if (!sweepRunning) {
+            int steps = sweepStepCount(entities, slots);
+            sweepProgress.setText(steps + " counts — " + entities + " roots over "
+                + describeSweepCallers(slots)
+                + ". Some are over millions of rows. Start it deliberately; this is not a check to put"
+                + " in a loop.");
+        }
+        sayCensusAge(slots);
+    }
+
+    /**
+     * How many counts a run would be — the same arithmetic for the line that predicts it and the one
+     * that counts it down.
+     *
+     * <p>Not {@code scenario.probes().size()}, which was the first spelling and is wrong the moment
+     * there is more than one caller: the signed-in probe is ONE probe asked once per slot, so a
+     * two-slot run has more steps than probes. The two lines disagreeing would mean a progress line
+     * that stops at "137 of 137" with 137 still to go, or runs past its own total.
+     *
+     * <p>Exact rather than an estimate, because a swept probe names no arm — {@code Probe.audience} is
+     * null for every one of them — so no step is skipped as inapplicable the way a curated catalogue's
+     * front-office probe is for a back-office caller.
+     */
+    private int sweepStepCount(int entities, List<String> slots) {
+        return entities * ((sweepAnonymous.isSelected() ? 1 : 0)
+                           + (sweepSignedIn.isSelected() ? slots.size() : 0));
+    }
+
+    /** Which callers a run would ask as, in words rather than as two booleans. */
+    private String describeSweepCallers(List<String> slots) {
+        boolean signedIn = sweepSignedIn.isSelected() && !slots.isEmpty();
+        if (signedIn && sweepAnonymous.isSelected())
+            return "the signed-out caller and " + String.join(", ", slots);
+        if (signedIn)
+            return String.join(", ", slots);
+        // Said rather than silently dropped: the box is ticked and there is nobody to ask as, so a run
+        // that quietly swept only the signed-out half would answer a narrower question under the name
+        // of the wider one -- which is the fault the terminal's own --anonymous-only line exists for.
+        return "the signed-out caller"
+               + (sweepSignedIn.isSelected() ? " only — no slot holds a live session" : "");
+    }
+
+    /** Every slot holding a live session, which is what a sweep asks as unless told otherwise. */
+    private List<String> sweepSlots() {
+        try {
+            return new SessionCache(Path.of("conf")).slots(System.currentTimeMillis())
+                .stream().map(SessionCache.Slot::name).toList();
+        } catch (Exception e) {
+            return List.of();
+        }
+    }
+
+    /** Which census a record would go into, and how old what is in it is. */
+    /**
+     * Which host's census a sweep over these slots belongs to.
+     *
+     * <p>One method and not two readings of the same rule, for the reason {@code SweepCensus.answerFor}
+     * is one method: the run writes the file and the line above the button says which file that will be,
+     * and a panel whose prediction and whose write disagreed would record a measurement under a name
+     * nobody chose. The rule itself lives in {@code ScenarioRunner.serverForSlots} — a slot's own server
+     * wins over the box, because a session is minted for one host — so this adds only the label.
+     */
+    private String censusHostLabel(List<String> slots, ServerEndpoint box) {
+        ServerEndpoint where = ScenarioRunner.serverForSlots(slots == null ? List.of() : slots,
+            Path.of("conf"), box, System.currentTimeMillis());
+        return where == null ? null : ServerEndpoint.hostLabel(where.describe());
+    }
+
+    /** For the callers that are not the per-keystroke path and have no slot list to hand. */
+    private void sayCensusAge() {
+        sayCensusAge(sweepSlots());
+    }
+
+    private void sayCensusAge(List<String> slots) {
+        if (sweepAgainst == null)
+            return;
+        // A RUN'S SUMMARY OUTRANKS THIS. One label carries two things: before a run, which census a
+        // record would go into; after one, what the diff found. finishSweep calls syncSweep to settle
+        // the controls, and without this line that call painted the census age over the finding count
+        // and over "this diff is over a run that STOPPED" -- the two sentences the panel exists to say.
+        // runSweep clears sweptAnswers before each run, so the pre-run text comes back on its own.
+        if (!sweptAnswers.isEmpty())
+            return;
+        ServerEndpoint endpoint = windowServer();
+        String host = censusHostLabel(
+            sweepSignedIn != null && sweepSignedIn.isSelected() ? slots : List.of(), endpoint);
+        if (host == null) {
+            sweepAgainst.setText("");
+            censusAgeHost = null;
+            return;
+        }
+        // The census file is re-read only when the host changes, for the reason refreshCensus is
+        // guarded the same way: this runs per keystroke, and a file read per character typed is work
+        // nobody asked for.
+        if (host.equals(censusAgeHost))
+            return;
+        censusAgeHost = host;
+        try {
+            SweepCensus census = new SweepCensus(Path.of("conf"), host);
+            java.util.Map<String, SweepCensus.Answer> recorded = census.load();
+            sweepAgainst.setText((recorded.isEmpty()
+                ? "Nothing recorded for " + host + " yet, so a first run has nothing to compare with."
+                  + " Recording one makes the NEXT run the one that can report movement."
+                : "Against " + census.file() + " — " + recorded.size() + " answers, "
+                  + spreadOf(recorded) + ".") + sharedCensusCaveat(host));
+        } catch (Exception e) {
+            censusAgeHost = null;   // unread is not "already said", so the next sync tries again
+            sweepAgainst.setText("The census for " + host + " could not be read: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Said on screen because the label is a CLASSIFICATION, not a server.
+     *
+     * <p>{@code ServerEndpoint.hostLabel} answers "local" for localhost, 127.0.0.1, ::1 and anything
+     * under .localhost or .test, and "staging" for any host whose name contains "staging" — it was
+     * written to decide "is this production?", and the census borrowed it for a file name. So two
+     * different local databases share one census: a diff between them is a list of findings about
+     * nothing, and — the direction that matters — a genuinely open root on one can read as UNCHANGED
+     * because the other happened to record the same number. Keying the census on host and port would
+     * be the fix, and it is {@code hostLabel}'s to make rather than this panel's. Until then the panel
+     * says so, because a census presented as this server's when it is every local server's is the
+     * stale-number failure in another shape.
+     */
+    private static String sharedCensusCaveat(String host) {
+        return "local".equals(host)
+               ? "  Note: every local server shares this census — hostLabel does not keep the port."
+               : "";
+    }
+
+    /** What a swept step is shown as — no verdict column, because a generated probe carries none. */
+    private static final String[] SWEEP_COLUMNS = {"root", "caller", "answer", "ms"};
+
+    /**
+     * Runs the sweep off the FX thread, into the results table and the diff.
+     *
+     * <p>Takes the SAME mutex a scenario does, and for the same reason: {@code ClientRuntime} wraps this
+     * process's single bus, so a statement started during a sweep would close the bus the sweep is using
+     * and both would call {@code CallerSession.restore} on one session — a root could then be counted as
+     * the statement's caller while the table reported the sweep's, which is the identity leak this window
+     * is arranged against.
+     */
+    private void runSweep() {
+        // NOT LEFT TO THE BUTTON. A disabled button is a statement about the last time something
+        // called syncSweep, and this mutex is what keeps two runs off one connection -- where both
+        // threads call CallerSession.restore on one session and a count can be answered as the other
+        // run's caller, then written into the census as the answer for a caller with no session. A
+        // wrong number in an audit file outlives the window, so the flag is read here as well.
+        if (scenarioRunning || sweepRunning) {
+            sweepProgress.setText("✖ Another run is in flight. One at a time: both sign in on the"
+                                  + " same connection.");
+            return;
+        }
+        List<DomainClass> classes = DomainModelDescription.classes(KbsDataSource.ID);
+        List<String> entities = classes.stream().map(DomainClass::getName).toList();
+        List<String> slots = sweepSignedIn.isSelected() ? sweepSlots() : List.of();
+        Scenario scenario;
+        try {
+            // Built HERE and never registered, from the model this process has actually loaded. See the
+            // panel's own javadoc, and EntitySweep.scenario, which refuses an empty model rather than
+            // reporting a clean run over nothing.
+            scenario = EntitySweep.scenario(entities, slots, sweepAnonymous.isSelected());
+        } catch (RuntimeException e) {
+            sweepProgress.setText("✖ " + e.getMessage());
+            return;
+        }
+        ServerEndpoint asked = windowServer();
+        String missing = ScenarioRunner.missingPreconditions(scenario, Path.of("conf"), asked,
+                                                             System.currentTimeMillis());
+        if (missing != null) {
+            sweepProgress.setText("✖ " + missing);
+            return;
+        }
+        sweepRunning = true;
+        setBusy(true);
+        syncRerun();
+        takeRunMutex(true);
+        sweepRun.setDisable(true);
+        // Cleared before the run and not after it: what is on screen must never be a mixture of this
+        // run's rows and the last one's, and a run that breaks part way leaves the half it reached.
+        sweptAnswers.clear();
+        sweptEntities = java.util.Set.copyOf(entities);
+        sweptBroke = 0;
+        sweptPlanned = sweepStepCount(entities.size(), slots);
+        // THE HOST THE RUN ASKS, not the one in the box, and through the same method as the line that
+        // predicted it above the button. KbsCli.sweep takes its host from the same rule.
+        sweptHost = censusHostLabel(slots, asked);
+        sweepDiff.getItems().clear();
+        sweepRecord.setDisable(true);
+
+        ResultView view = targetView(false);
+        // sweepStepCount and not probes().size(): the signed-in probe is ONE probe asked once per
+        // slot, so the two disagree the moment more than one caller is named. Its javadoc says why.
+        view.statement = "sweep — " + sweepStepCount(entities.size(), slots) + " counts over "
+                         + entities.size() + " roots\n\nasked on "
+                         + (sweptHost == null ? "(no server selected)" : sweptHost);
+        view.statementIsExecutable = false;
+        view.origin = ResultOrigin.NONE;
+        view.originLive = false;
+        view.showStatement(showStatement.isSelected());
+        retitle(view, "sweep", "running…");
+        describe(view, "Counting every root in the model…");
+
+        long now = System.currentTimeMillis();
+        List<String[]> rows = new java.util.ArrayList<>();
+        int[] counted = {0, 0, 0};   // answered, refused, absent
+        int total = sweepStepCount(entities.size(), slots);
+        ServerEndpoint windowEndpoint = asked;
+        Thread worker = new Thread(() -> {
+            String failure = null;
+            try {
+                ScenarioRunner.run(scenario, Path.of("conf"), windowEndpoint, KbsDataSource.ID,
+                    timeoutMillis, java.util.Map.of(),
+                    endpoint -> KbsCliUiVariablesResolver.connect(endpoint, timeoutMillis),
+                    outcome -> {
+                        // THE SAME MAPPING THE TERMINAL USES, not a second reading of it here: the two
+                        // front ends write into one file, and a window that spelled a refusal
+                        // differently would make every root read as RECLASSIFIED on the first run
+                        // after switching. See SweepCensus.answerFor.
+                        SweepCensus.Answer answer = SweepCensus.answerFor(outcome, now);
+                        String key = SweepCensus.keyFor(outcome.step().probe().name(),
+                                                        outcome.step().caller());
+                        if (answer != null)
+                            sweptAnswers.put(key, answer);
+                        if (SweepCensus.brokeInTheTool(outcome))
+                            sweptBroke++;
+                        else if (answer != null && answer.answered())
+                            counted[0]++;
+                        else if (answer != null && SweepCensus.ABSENT.equals(answer.outcome()))
+                            counted[2]++;
+                        else if (answer != null)
+                            counted[1]++;
+                        rows.add(sweepRowOf(outcome, answer));
+                        int done = rows.size();
+                        Platform.runLater(() -> sweepProgress.setText(
+                            done + " of " + total + " counted — " + counted[0] + " answered, "
+                            + counted[1] + " refused, " + counted[2] + " absent, "
+                            + sweptBroke + " broke"));
+                    });
+            } catch (Exception e) {
+                failure = String.valueOf(e.getMessage());
+            }
+            String refusal = failure;
+            Platform.runLater(() -> finishSweep(view, rows, refusal, counted));
+        });
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    /** One swept step as a row: what was asked, by whom, and what came back. */
+    private static String[] sweepRowOf(ScenarioRunner.Outcome outcome, SweepCensus.Answer answer) {
+        String entity = EntitySweep.entityOf(outcome.step().probe().name());
+        return new String[]{
+            entity == null ? outcome.step().probe().name() : entity,
+            outcome.step().callerLabel(),
+            answer == null
+                // A step with no answer is a step this tool failed on, or one it never asked. Shown as
+                // what it was rather than as a blank: a blank in a column of counts reads as zero.
+                ? outcome.status().name() + (outcome.note() == null ? "" : ": " + outcome.note())
+                : readAnswer(answer),
+            outcome.status() == ScenarioRunner.Status.SKIPPED ? "" : String.valueOf(outcome.millis())};
+    }
+
+    /** Shows the run, then the diff against what was recorded for this host. */
+    private void finishSweep(ResultView view, List<String[]> rows, String refusal, int[] counted) {
+        results.getSelectionModel().select(view.tab);
+        view.showRows();
+        String tally = counted[0] + " answered, " + counted[1] + " refused, " + counted[2]
+                       + " absent from the database, " + sweptBroke + " broke";
+        if (refusal != null && rows.isEmpty()) {
+            view.clearRows();
+            settled(view, "sweep", "refused");
+            describe(view, "✖ " + refusal);
+        } else {
+            show(view, new Result(SWEEP_COLUMNS, rows, rows.size() + " step"
+                 + (rows.size() == 1 ? "" : "s") + " — " + tally));
+            settled(view, "sweep", refusal == null ? tally : "stopped at " + rows.size());
+            describe(view, refusal == null
+                ? tally + "."
+                : PROBLEM_MARK + " The run stopped after " + rows.size() + " step"
+                  + (rows.size() == 1 ? "" : "s") + ": " + refusal
+                  + " — what is below is part of a run, not a result.");
+        }
+        showSweepDiff(refusal != null);
+        sweepRunning = false;
+        setBusy(false);
+        syncRerun();
+        takeRunMutex(false);
+    }
+
+    /**
+     * The diff, with the five reported kinds first and a scoped caller's drift under its own heading.
+     *
+     * <p>Why the scoped drift is listed rather than counted: a signed-out count moving is traffic —
+     * people are booking — but a SIGNED-IN caller's count is their own scope, so {@code Person|fo} going
+     * from 1 to 49,667 is read enforcement lost wearing the same MOVED label as a booking arriving. It is
+     * not judged, because calling it a finding needs a threshold and every one available today is
+     * guessed; it is also not folded into a bracketed count, because that is how it would go out unseen.
+     */
+    private void showSweepDiff(boolean partial) {
+        sweepDiff.getItems().clear();
+        if (sweptHost == null) {
+            sweepDiff.setPlaceholder(new Label("This run named no host, so there is no census to"
+                                               + " compare it with."));
+            return;
+        }
+        java.util.Map<String, SweepCensus.Answer> recorded;
+        try {
+            recorded = new SweepCensus(Path.of("conf"), sweptHost).load();
+        } catch (Exception e) {
+            sweepDiff.setPlaceholder(new Label("The census for " + sweptHost + " could not be read: "
+                                               + e.getMessage()));
+            return;
+        }
+        // A RECORD IS OFFERED EVEN AFTER A PARTIAL RUN, except where it would establish a first census:
+        // record() merges, so a broken step keeps the answer already recorded rather than punching a
+        // hole in it. recordSweep() makes that distinction, because it is the one that knows whether
+        // anything was recorded before.
+        sweepRecord.setDisable(sweptAnswers.isEmpty());
+        if (recorded.isEmpty()) {
+            sweepDiff.setPlaceholder(new Label("Nothing was recorded for " + sweptHost + " before, so"
+                + " this run is a first census rather than a comparison. Record it, and the next run is"
+                + " the one that can report movement."));
+            sayCensusAge();
+            return;
+        }
+        List<SweepCensus.Difference> differences = SweepCensus.diff(recorded, sweptAnswers);
+        List<SweepCensus.Difference> findings = differences.stream()
+            .filter(d -> d.change().worthReporting()).toList();
+        List<SweepCensus.Difference> drift = SweepCensus.scopedDrift(differences);
+        List<SweepCensus.Difference> rest = SweepCensus.quietRest(differences);
+        long unchanged = differences.stream()
+            .filter(d -> d.change() == SweepCensus.Change.UNCHANGED).count();
+        sweepDiff.getItems().addAll(findings);
+        sweepDiff.getItems().addAll(drift);
+        StringBuilder note = new StringBuilder();
+        if (findings.isEmpty())
+            note.append("Nothing moved — ").append(unchanged)
+                .append(" root/caller pairs answered what they answered last time.");
+        else
+            note.append(findings.size()).append(findings.size() == 1 ? " finding" : " findings")
+                .append(" — a root that changed what a caller can see at all.");
+        if (!drift.isEmpty())
+            note.append("  Below them, ").append(drift.size())
+                .append(" signed-in caller's count changed: NOT judged, because that count is the"
+                        + " caller's own scope and nothing here says what the slice should be.");
+        if (!rest.isEmpty()) {
+            java.util.Map<SweepCensus.Change, Long> byKind = new java.util.LinkedHashMap<>();
+            for (SweepCensus.Difference difference : rest)
+                byKind.merge(difference.change(), 1L, Long::sum);
+            note.append("  (").append(byKind.entrySet().stream()
+                    .map(e -> e.getValue() + " " + e.getKey().label())
+                    .collect(java.util.stream.Collectors.joining(", ")))
+                .append(" — not findings.)");
+        }
+        if (partial)
+            note.append("  This diff is over a run that STOPPED, so a root it never reached is missing"
+                        + " from it rather than unchanged.");
+        sweepAgainst.setText(note.toString());
+        sweepDiff.setPlaceholder(new Label("Nothing moved."));
+    }
+
+    /**
+     * Writes this run into the census — unless it would establish a FIRST one with holes in it.
+     *
+     * <p>That exception is the whole reason this is not a one-line handler. A later run that breaks on a
+     * step keeps the recorded answer, because {@code record()} merges, so the hole is temporary. A FIRST
+     * census has nothing to merge with: the steps that broke are simply absent, and they come back as
+     * {@code NEW} on the next run — which is deliberately not a finding. A root that was wide open would
+     * then read as a clean run for as long as nobody re-recorded.
+     */
+    private void recordSweep() {
+        if (sweptHost == null || sweptAnswers.isEmpty())
+            return;
+        try {
+            SweepCensus census = new SweepCensus(Path.of("conf"), sweptHost);
+            boolean first = census.load().isEmpty();
+            int missing = sweptPlanned - sweptAnswers.size();
+            if (first && missing > 0) {
+                sweepAgainst.setText("✖ This run answered " + sweptAnswers.size() + " of "
+                    + sweptPlanned + " steps, so it cannot be the first census for " + sweptHost + ": "
+                    + missing + " root/caller pair(s) are missing"
+                    + (sweptBroke > 0 ? " (" + sweptBroke + " broke)" : "")
+                    + ", and a missing answer comes back as 'new' rather than as a finding — so a root"
+                    + " that opened would read as a clean run. Nothing was written. Sweep again.");
+                return;
+            }
+            List<String> forgotten = census.record(sweptAnswers, sweptEntities);
+            StringBuilder said = new StringBuilder("Recorded " + sweptAnswers.size()
+                + " answers as the new census for " + sweptHost + ".");
+            if (first)
+                said.append(" Nothing was recorded here before, so this is the census the NEXT run is"
+                            + " judged against rather than a comparison.");
+            if (!forgotten.isEmpty())
+                said.append(" Forgot ").append(forgotten.size())
+                    .append(" answer(s) for roots the model no longer has.");
+            sweepAgainst.setText(said.toString());
+            sweepRecord.setDisable(true);
+            // The Domain panel reads the same file, and it has just changed. Without this its column
+            // keeps the pre-run numbers until the host is switched and switched back.
+            censusHost = null;
+            refreshCensus();
+        } catch (Exception e) {
+            sweepAgainst.setText("✖ Nothing was written: " + e.getMessage());
+        }
+    }
+
+    /** The spread of dates in a census, for a line that must not present one date for many runs. */
+    private String spreadOf(java.util.Map<String, SweepCensus.Answer> answers) {
+        long oldest = Long.MAX_VALUE, newest = 0;
+        for (SweepCensus.Answer answer : answers.values()) {
+            long at = answer.recordedAtMillis();
+            if (at <= 0)
+                continue;
+            oldest = Math.min(oldest, at);
+            newest = Math.max(newest, at);
+        }
+        if (newest == 0)
+            return "none of them carrying a date";
+        return oldest == newest || age(oldest).equals(age(newest))
+               ? "all " + age(newest) : "from " + age(oldest) + " to " + age(newest);
     }
 
     private static final String[] SCENARIO_COLUMNS =
@@ -2235,10 +3127,19 @@ public final class KbsCliUiApplication extends Application {
         styleTools();
         if (caveat != null)
             caveat.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+        // EVERY muted label, including the sweep panel's and the census note's. A style string is baked
+        // in at the moment it is built, so a label styled with Theme.muted() during a LIGHT startup kept
+        // #555555 when the window went dark -- 1.42:1 on #3c3f41, measured off a screenshot, where the
+        // same words in light mode are fine. Nothing is wrong with the colour; it was the other theme's.
         for (Label quiet : new Label[]{settingsNote, anonymousRowsState, rememberedState, caretPosition,
-                                       rerunNote, scenarioNotes, probeNotes})
+                                       rerunNote, scenarioNotes, probeNotes,
+                                       censusNote, sweepNote, sweepAgainst})
             if (quiet != null)
                 quiet.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+        // The census column's labels are built per cell from Theme at RENDER time, so rows already on
+        // screen keep the old theme's grey until something re-renders them.
+        if (classes != null)
+            classes.refresh();
         // A refusal already on screen keeps the colours it was drawn in, so it is re-stated here --
         // otherwise the one red thing in the window stays light-theme red on a dark bar.
         styleStatus();
@@ -2294,18 +3195,21 @@ public final class KbsCliUiApplication extends Application {
         // looking at cannot afford a default that is also an answer.
         domainTool.setSelected(showing && PANEL_DOMAIN.equals(openPanel));
         probesTool.setSelected(showing && PANEL_PROBES.equals(openPanel));
+        sweepTool.setSelected(showing && PANEL_SWEEP.equals(openPanel));
         settingsTool.setSelected(showing && PANEL_SETTINGS.equals(openPanel));
         domainTool.setTooltip(new Tooltip(domainTool.isSelected()
             ? "Hide the Domain panel" : "Show the Domain panel"));
         probesTool.setTooltip(new Tooltip(probesTool.isSelected()
             ? "Hide the read-scope probes" : "Show the read-scope probes"));
+        sweepTool.setTooltip(new Tooltip(sweepTool.isSelected()
+            ? "Hide the sweep" : "Show the sweep: every root in the model, counted and compared"));
         settingsTool.setTooltip(new Tooltip(settingsTool.isSelected() ? "Hide Settings" : "Show Settings"));
         styleTools();
         panelTitle.setText(titleOfPanel(openPanel));
     }
 
     private static final String PANEL_DOMAIN = "domain", PANEL_PROBES = "probes",
-                                PANEL_SETTINGS = "settings";
+                                PANEL_SETTINGS = "settings", PANEL_SWEEP = "sweep";
 
     /** Which view a remembered panel name means — anything unrecognised falls back to the domain. */
     private javafx.scene.Node panelFor(String tool) {
@@ -2313,6 +3217,8 @@ public final class KbsCliUiApplication extends Application {
             return settingsPanel;
         if (PANEL_PROBES.equals(tool))
             return probesPanel;
+        if (PANEL_SWEEP.equals(tool))
+            return sweepPanel;
         return domainPanel;
     }
 
@@ -2321,6 +3227,8 @@ public final class KbsCliUiApplication extends Application {
             return "Settings";
         if (PANEL_PROBES.equals(tool))
             return "Read scope";
+        if (PANEL_SWEEP.equals(tool))
+            return "Sweep";
         return domainTitle;
     }
 
@@ -2332,7 +3240,7 @@ public final class KbsCliUiApplication extends Application {
      * theme has, without either needing to know what the other knows.
      */
     private void styleTools() {
-        for (ToggleButton tool : new ToggleButton[]{domainTool, probesTool, settingsTool}) {
+        for (ToggleButton tool : new ToggleButton[]{domainTool, probesTool, sweepTool, settingsTool}) {
             String fill = tool.isSelected()
                 ? "-fx-background-color: " + Theme.toolSelected() + "; -fx-background-radius: 5;"
                 : "-fx-background-color: transparent;";
@@ -2360,15 +3268,16 @@ public final class KbsCliUiApplication extends Application {
         // showing, because a default set afterwards wins however correct the thing it replaced was.
         domainTool.setGraphic(Icons.domain(18));
         probesTool.setGraphic(Icons.probes(18));
+        sweepTool.setGraphic(Icons.sweep(18));
         settingsTool.setGraphic(Icons.settings(18));
-        for (ToggleButton tool : new ToggleButton[]{domainTool, probesTool, settingsTool}) {
+        for (ToggleButton tool : new ToggleButton[]{domainTool, probesTool, sweepTool, settingsTool}) {
             tool.setPrefSize(32, 32);
             tool.setMinSize(32, 32);
             tool.setMaxSize(32, 32);
             // Focus is painted by styleTools(), so it has to be told when focus moves.
             tool.focusedProperty().addListener((o, was, focused) -> styleTools());
         }
-        toolBar = new HBox(new VBox(4, domainTool, probesTool, settingsTool));
+        toolBar = new HBox(new VBox(4, domainTool, probesTool, sweepTool, settingsTool));
         ((VBox) toolBar.getChildren().get(0)).setAlignment(Pos.TOP_CENTER);
         toolBar.setPadding(new Insets(6, 4, 6, 4));
         restyleToolBar();
@@ -3172,7 +4081,10 @@ public final class KbsCliUiApplication extends Application {
 
     /** A run is in flight, or is not. Rerun follows through {@link #syncRerun}. */
     private void setRunning(boolean running) {
-        run.setDisable(running);
+        // COMPOSED with the session-wide hold rather than overwriting it. setBusy(true) disables Run
+        // for the length of a scenario or a sweep; a statement finishing used to re-enable it anyway,
+        // so one statement started during a long run left Run live for the rest of it.
+        run.setDisable(running || sessionBusy);
     }
 
     /**

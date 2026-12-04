@@ -145,8 +145,31 @@ public final class ScenarioRunner {
      */
     public static ServerEndpoint serverFor(Scenario scenario, Path confDirectory,
                                            ServerEndpoint explicitEndpoint, long nowMillis) {
-        for (SessionCache.Entry entry : sessionsFor(scenario, confDirectory, nowMillis).values())
-            return ServerEndpoint.parse(entry.server());
+        return serverForSlots(scenario.requiredSlots(), confDirectory, explicitEndpoint, nowMillis);
+    }
+
+    /**
+     * The same answer for a run that has not been built yet, from the slots it would name.
+     *
+     * <p>Here because a front end has to be able to say which host a run will ask BEFORE it starts —
+     * the window names the census a record would go into while the operator is still choosing. Working
+     * that out from the server box instead is the mistake this exists to stop: the box is what the
+     * operator typed, and {@link #run} asks whatever the slots say. A window that labelled its census
+     * from the box could record a staging measurement into production's file, and every later
+     * comparison would be against a census taken somewhere else.
+     */
+    public static ServerEndpoint serverForSlots(List<String> slots, Path confDirectory,
+                                                ServerEndpoint explicitEndpoint, long nowMillis) {
+        SessionCache cache = new SessionCache(confDirectory);
+        for (String slot : slots) {
+            try {
+                SessionCache.Entry entry = cache.load(nowMillis, slot);
+                if (entry != null)
+                    return ServerEndpoint.parse(entry.server());
+            } catch (Exception unreadable) {
+                // Unreadable means unavailable, as in sessionsFor -- the precondition is what reports it.
+            }
+        }
         return explicitEndpoint;
     }
 

@@ -1,8 +1,10 @@
-package org.kadampabookings.kbs.cli;
+package org.kadampabookings.kbs.cli.readscope;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
@@ -12,7 +14,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 
-import org.kadampabookings.kbs.cli.readscope.EntitySweep;
 import java.util.Set;
 import java.util.TreeSet;
 
@@ -42,7 +43,7 @@ import java.util.TreeSet;
  * <h3>What is in it</h3>
  *
  * <p>Counts and refusals, keyed by probe and caller. No rows, no identities, nothing about any person —
- * the same category as {@link BaselineStore}, and like it, it does not need the session cache's treatment.
+ * the same category as {@code BaselineStore}, and like it, it does not need the session cache's treatment.
  * What it DOES carry is a map of which roots answer a caller with no session, which is a description of
  * this deployment's exposure; it lives in {@code conf/} beside the rest rather than anywhere it would be
  * committed.
@@ -73,6 +74,60 @@ public final class SweepCensus {
     /** Whether a step that broke broke because the model names a table the database does not have. */
     public static boolean saysTableIsAbsent(String failure) {
         return failure != null && failure.contains(UNDEFINED_TABLE_SQLSTATE);
+    }
+
+    /**
+     * What the census records for one step of a run, or null when a step records nothing.
+     *
+     * <h3>Why this is not written out at the call site</h3>
+     *
+     * <p>Because there are two front ends now, and the mapping from "what the server did" to "what goes
+     * in the census" is the part that must not drift between them. A terminal and a window that disagreed
+     * about whether a refusal is recorded as {@code refused} or as {@code refused:no_session} would write
+     * two incompatible censuses into the same file, and every root would read as RECLASSIFIED on the
+     * first run after switching front end — an always-loud diff, manufactured by the tool.
+     *
+     * <p>The three rules it carries, each with a reason that is not obvious from the outside:
+     *
+     * <ul>
+     *   <li><b>A refusal records WHICH refusal.</b> A root that moves between the no-session policy and
+     *       the deny list has changed cover rather than traffic, and a census that wrote only
+     *       {@code refused} could not show it — that is {@link Change#RECLASSIFIED}'s whole subject.</li>
+     *   <li><b>An absent table is recorded, a broken step is not.</b> SQLSTATE 42P01 is the model and the
+     *       database disagreeing, which is a finding; anything else that failed is this tool breaking,
+     *       and recording it would turn our own failure into next run's movement.</li>
+     *   <li><b>A skip records nothing</b>, for the same reason: a step that did not happen has no answer,
+     *       and writing one would make the next run report it as having moved.</li>
+     * </ul>
+     */
+    public static Answer answerFor(ScenarioRunner.Outcome outcome, long atMillis) {
+        if (outcome == null)
+            return null;
+        return switch (outcome.status()) {
+            case ASKED -> outcome.count() == null ? null : Answer.counted(outcome.count(), atMillis);
+            case REFUSED -> {
+                ReadPolicy.Refusal why = ReadPolicy.reasonIn(outcome.note());
+                yield Answer.unanswered(why == null ? "refused" : "refused:" + why.name().toLowerCase(),
+                                        atMillis);
+            }
+            case FAILED -> saysTableIsAbsent(outcome.note())
+                           ? Answer.unanswered(ABSENT, atMillis) : null;
+            default -> null;
+        };
+    }
+
+    /**
+     * Whether this step broke in the tool, as opposed to answering, being refused, or naming a table the
+     * database does not have.
+     *
+     * <p>Told apart because the two have opposite consequences for a FIRST census: a run with broken
+     * steps must not establish one, since the answers it is missing come back as {@link Change#NEW} —
+     * deliberately not a finding — so a root that was wide open would read as a clean run for as long as
+     * nobody re-recorded. An absent table is a recorded answer and does not spoil a baseline.
+     */
+    public static boolean brokeInTheTool(ScenarioRunner.Outcome outcome) {
+        return outcome != null && outcome.status() == ScenarioRunner.Status.FAILED
+               && !saysTableIsAbsent(outcome.note());
     }
 
     /**
@@ -408,9 +463,28 @@ public final class SweepCensus {
             properties.setProperty(key, answer.value());
             properties.setProperty(key + ".at", String.valueOf(answer.recordedAtMillis()));
         });
-        try (var out = Files.newOutputStream(file)) {
+        // WRITTEN BESIDE AND MOVED ONTO, not truncated in place, for the reason SessionCache.write
+        // gives next door and one more that is specific to this file. Files.newOutputStream truncates
+        // first, so a store() that fails part way leaves a SHORT census -- and load() tolerates
+        // unreadable lines by design, so it parses the remains as a valid census rather than refusing
+        // them. A census truncated to nothing reads as "no census yet", which makes the next run a
+        // first census: a root that OPENED is then reported as 'new', which is deliberately not a
+        // finding. The caller is told "nothing was written" while something was. One step for any
+        // reader instead, and the pending file is owner-only before it holds anything.
+        Path pending = file.resolveSibling(
+            file.getFileName() + ".writing." + ProcessHandle.current().pid());
+        Files.deleteIfExists(pending);
+        Files.createFile(pending, PosixFilePermissions.asFileAttribute(OWNER_ONLY));
+        try (var out = Files.newOutputStream(pending)) {
             properties.store(out, "What every root answered, per caller, on this server."
                                   + " Counts and refusals only - no rows, nothing about any person.");
+        }
+        try {
+            Files.move(pending, file, StandardCopyOption.ATOMIC_MOVE,
+                       StandardCopyOption.REPLACE_EXISTING);
+        } catch (AtomicMoveNotSupportedException e) {
+            // Nothing here runs across filesystems, so this is a floor rather than a path anyone takes.
+            Files.move(pending, file, StandardCopyOption.REPLACE_EXISTING);
         }
         // Re-applied rather than assumed: a file that already existed was created by an earlier version
         // of this tool, or restored from a backup, and would keep whatever mode it arrived with.

@@ -2,6 +2,8 @@ package org.kadampabookings.kbs.cli;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
@@ -195,8 +197,58 @@ public final class OptionSurfaceCheck {
         check("while scenario, which re-declares neither, still has neither",
               !scenario.containsKey("as") && !scenario.containsKey("audience"));
 
+        System.out.println();
+        System.out.println();
+        System.out.println("And a combination that cannot be meant is REFUSED, not silently resolved");
+        // Declaring an option is half of it. sweep took --as together with --anonymous-only and then
+        // threw the slots away: the run asked as nobody, said nothing about it, and recorded a census
+        // under a question the operator had not asked. --signed-in-only with no live session was the
+        // same shape from the other side -- it reached EntitySweep and came back as "a sweep with
+        // neither ... would ask nothing at all", which is true and useless. Both are pinned by RUNNING
+        // the command, because a refusal nobody triggers is a sentence, not a guard.
+        check("--as together with --anonymous-only is refused",
+              sweepRefuses("--anonymous-only", "--as", "bo").contains("Drop one"));
+        check("and the message names both options",
+              sweepRefuses("--anonymous-only", "--as", "bo").contains("--anonymous-only")
+              && sweepRefuses("--anonymous-only", "--as", "bo").contains("--as"));
+        check("--signed-in-only with no live session is refused where the reason is known",
+              sweepRefuses("--signed-in-only").contains("none does"));
+        check("and it says what to do about it",
+              sweepRefuses("--signed-in-only").contains("signin"));
+        // NOT pinned here: that the refusal arrives before EntitySweep's own "would ask nothing at
+        // all". This process has no domain model -- codecs register at boot level 2 -- so removing the
+        // guard above gets the empty-model refusal instead, and the check would pass either way. It
+        // would read like a guard and catch nothing.
+        check("the two caller flags still contradict each other",
+              sweepRefuses("--anonymous-only", "--signed-in-only").contains("contradict"));
+
         System.out.println("OptionSurfaceCheck: " + pass + " passed, " + fail + " failed");
         System.exit(fail == 0 ? 0 : 1);
+    }
+
+    /**
+     * What `sweep` says when it refuses these arguments, or "" when it did not refuse them.
+     *
+     * <p>Reflection rather than a visibility change: the command methods are private and stay private,
+     * and a check that needed production code opened up to be checkable would be buying the pin with
+     * the thing it is pinning. The conf directory is a throwaway, so no slot holds a session in it --
+     * which is the state the --signed-in-only case is about.
+     */
+    private static String sweepRefuses(String... args) {
+        try {
+            Path throwaway = Files.createTempDirectory("sweep-args-check");
+            List<String> all = new ArrayList<>(List.of(args));
+            all.add("--conf-dir");
+            all.add(throwaway.toString());
+            java.lang.reflect.Method sweep = KbsCli.class.getDeclaredMethod("sweep", String[].class);
+            sweep.setAccessible(true);
+            sweep.invoke(null, (Object) all.toArray(new String[0]));
+            return "";
+        } catch (java.lang.reflect.InvocationTargetException refused) {
+            return String.valueOf(refused.getCause() == null ? "" : refused.getCause().getMessage());
+        } catch (Exception other) {
+            return "";
+        }
     }
 
     /** A command with no declaration must be refused loudly rather than parsed as taking nothing. */

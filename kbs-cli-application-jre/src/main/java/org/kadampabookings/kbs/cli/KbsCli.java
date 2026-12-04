@@ -44,6 +44,7 @@ import org.kadampabookings.kbs.cli.readscope.RehearsalMatrix;
 import org.kadampabookings.kbs.cli.readscope.Scenario;
 import org.kadampabookings.kbs.cli.readscope.ScenarioPlan;
 import org.kadampabookings.kbs.cli.readscope.ScenarioRunner;
+import org.kadampabookings.kbs.cli.readscope.SweepCensus;
 import org.kadampabookings.kbs.cli.readscope.Scenarios;
 
 import java.io.Console;
@@ -1073,11 +1074,25 @@ public final class KbsCli {
         // would be asking for what 'status' already knows, and a sweep that silently asked as ONE caller
         // because that is what --as takes would answer a narrower question under the same name.
         List<String> slots = new ArrayList<>(parsed.values("as"));
+        // REFUSED RATHER THAN QUIETLY DROPPED. --as names callers to ask as and --anonymous-only asks
+        // with no session at all; the earlier version took both and threw the slots away, so a sweep
+        // asked for as three callers answered as none and said nothing about it.
+        if (anonymousOnly && !slots.isEmpty())
+            throw new IllegalArgumentException("--as names a caller to ask as, and --anonymous-only asks"
+                + " with no session at all. Drop one: they cannot both be meant.");
         if (slots.isEmpty() && !anonymousOnly)
             for (SessionCache.Slot slot : cache.slots(now))
                 slots.add(slot.name());
         if (anonymousOnly)
             slots = List.of();
+        // Said here, where the reason is known. Left to EntitySweep.scenario this came back as "a sweep
+        // with neither the signed-out nor the signed-in probes would ask nothing at all", which is true
+        // and tells the operator nothing about what to do -- and the accurate sentence further down,
+        // about no slot holding a live session, was never reached.
+        if (signedInOnly && slots.isEmpty())
+            throw new IllegalArgumentException("--signed-in-only asks as the slots holding a live"
+                + " session, and none does. 'signin' first, or drop the flag to sweep the signed-out"
+                + " caller.");
 
         List<DomainClass> classes = DomainModelDescription.classes(DATA_SOURCE_ID);
         List<String> entities = classes.stream().map(DomainClass::getName).toList();
@@ -1136,36 +1151,29 @@ public final class KbsCli {
             outcome -> {
                 tally[outcome.status().ordinal()]++;
                 String key = SweepCensus.keyFor(outcome.step().probe().name(), outcome.step().caller());
+                // WHAT GETS RECORDED is SweepCensus.answerFor and not a switch here, because the window
+                // records into the same file and the two must not spell an answer differently -- see that
+                // method. What stays here is what a TERMINAL says while the run goes by, which is the
+                // handful that did not answer: a sweep printing all 137 would bury its own five
+                // interesting lines under a hundred and thirty-two dull ones.
+                SweepCensus.Answer answer = SweepCensus.answerFor(outcome, now);
+                if (answer != null)
+                    current.put(key, answer);
                 switch (outcome.status()) {
-                    case ASKED -> {
-                        if (outcome.count() != null)
-                            current.put(key, SweepCensus.Answer.counted(outcome.count(), now));
-                    }
-                    case REFUSED -> {
-                        // WHICH refusal, through ReadPolicy rather than by a second reading of the same
-                        // sentences here. A root that moves between the three has changed, and a census
-                        // that wrote only "refused" could not show it.
-                        ReadPolicy.Refusal why = ReadPolicy.reasonIn(outcome.note());
-                        String outcomeWord = why == null ? "refused" : "refused:" + why.name().toLowerCase();
-                        current.put(key, SweepCensus.Answer.unanswered(outcomeWord, now));
-                        notable.add("  " + outcome.step().probe().name() + "  " + outcomeWord);
-                    }
+                    case REFUSED -> notable.add("  " + outcome.step().probe().name() + "  "
+                                                + answer.value());
                     case FAILED -> {
-                        if (SweepCensus.saysTableIsAbsent(outcome.note())) {
+                        if (SweepCensus.brokeInTheTool(outcome))
+                            notable.add("  " + outcome.step().probe().name() + "  BROKE: " + outcome.note());
+                        else {
                             // NOT this tool breaking, and not counted as such. The model names a table
                             // the database does not have, which is a finding about the model.
                             absent[0]++;
-                            current.put(key, SweepCensus.Answer.unanswered(SweepCensus.ABSENT, now));
                             notable.add("  " + outcome.step().probe().name()
                                         + "  absent — the model names a table the database does not have");
-                        } else {
-                            notable.add("  " + outcome.step().probe().name() + "  BROKE: " + outcome.note());
                         }
                     }
                     default -> {
-                        // A skip is NOT recorded. Recording a step that did not happen would make the
-                        // next run report it as having moved, which is a finding manufactured by this
-                        // tool out of its own failure to ask.
                     }
                 }
             });

@@ -201,9 +201,20 @@ final class Theme {
         return DARK.get() ? "#6FA8DC" : "#3D7EB5";
     }
 
-    /** Secondary text — the browser's caveat, and anything else deliberately quieter. */
+    /**
+     * Secondary text — the browser's caveat, and anything else deliberately quieter.
+     *
+     * <p>Quieter, not unreadable. #9aa0a6 on the panel's #3c3f41 measures 4.02:1, under the 4.5:1 WCAG
+     * AA asks of body text, and these labels are body text: they are the sentences explaining what a
+     * sweep costs and which census a record would go into. #a6acb2 measures 4.63:1 on that background
+     * and 5.9:1 on the #2b2b2b of the lists and the editor, while staying clearly below the #BBBBBB of
+     * ordinary text — which is the whole job of a muted colour.
+     *
+     * <p>Measured off screenshots rather than reasoned about, because the first version of this was
+     * reasoned about and the sentences came out at 1.42:1.
+     */
     static String muted() {
-        return DARK.get() ? "#9aa0a6" : "#555555";
+        return DARK.get() ? "#a6acb2" : "#555555";
     }
 
     /**

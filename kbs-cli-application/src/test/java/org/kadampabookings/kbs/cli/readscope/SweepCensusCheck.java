@@ -1,4 +1,4 @@
-package org.kadampabookings.kbs.cli;
+package org.kadampabookings.kbs.cli.readscope;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -273,6 +273,35 @@ public class SweepCensusCheck {
                   refusesIO(viaLink::load));
             check("the file it pointed at is untouched",
                   Files.readString(elsewhere).equals("x=1\n"));
+
+            section("A census is replaced in ONE step, so a half-written one is never a census");
+            // The write goes to a pending file and is MOVED onto the census, because
+            // Files.newOutputStream truncates first: a store() that died part way would leave a SHORT
+            // file, and load() tolerates unreadable lines by design, so it would parse the remains as a
+            // valid census. Truncated to nothing it reads as "no census yet", which makes the next run
+            // a first census -- and a root that OPENED then arrives as 'new', which is not a finding.
+            //
+            // NOT PINNED HERE: the atomicity itself. Provoking a crash between truncate and flush needs
+            // a fault-injection seam in production code, and a seam added to prove this would be worth
+            // less than the property. What IS pinned is the half that a later run can observe.
+            SweepCensus replaced = new SweepCensus(directory, "atomic");
+            replaced.record(Map.of(SweepCensus.keyFor("p", null), counted(1)));
+            Path pending = replaced.file().resolveSibling(
+                replaced.file().getFileName() + ".writing." + ProcessHandle.current().pid());
+            check("a record leaves no pending file behind", !Files.exists(pending));
+            // A run that died mid-write leaves one. The next record must go through anyway -- otherwise
+            // one crash makes every later sweep on that host unrecordable until somebody deletes a file
+            // they have never heard of.
+            Files.writeString(pending, "junk from a run that died\n");
+            replaced.record(Map.of(SweepCensus.keyFor("q", null), counted(2)));
+            check("a leftover from a run that died does not block the next record",
+                  replaced.load().containsKey(SweepCensus.keyFor("q", null)));
+            check("the earlier answer is still there, because record merges",
+                  replaced.load().containsKey(SweepCensus.keyFor("p", null)));
+            check("and the leftover is gone", !Files.exists(pending));
+            check("the census is still owner-only after being replaced",
+                  Files.getPosixFilePermissions(replaced.file()).equals(
+                      java.nio.file.attribute.PosixFilePermissions.fromString("rw-------")));
         } finally {
             try (var walk = Files.walk(directory)) {
                 walk.sorted(java.util.Comparator.reverseOrder()).forEach(path -> {
@@ -293,6 +322,53 @@ public class SweepCensusCheck {
         check("and neither is nothing at all", !SweepCensus.saysTableIsAbsent(null));
 
         System.out.println();
+        section("What a run RECORDS is one mapping, because two front ends write the same file");
+        long at = 1_700_000_000_000L;
+        // A terminal and a window that spelled a refusal differently would write two incompatible
+        // censuses into one file, and every root would read as RECLASSIFIED on the first run after
+        // somebody switched front end -- an always-loud diff manufactured by the tool itself.
+        check("an answered step records its count",
+              valueOf(SweepCensus.answerFor(outcome(ScenarioRunner.Status.ASKED, 42L, null), at))
+                  .equals("42"));
+        check("a refusal records WHICH refusal, so a change of cover is visible",
+              valueOf(SweepCensus.answerFor(outcome(ScenarioRunner.Status.REFUSED, null,
+                  "Server error: " + ReadPolicy.DENY_REFUSAL), at)).equals("refused:client_read_denied"));
+        check("and the no-session policy's refusal is a different word",
+              valueOf(SweepCensus.answerFor(outcome(ScenarioRunner.Status.REFUSED, null,
+                  "Server error: " + ReadPolicy.REFUSAL), at)).equals("refused:no_session"));
+        check("a refusal this build cannot name is still recorded, as 'refused'",
+              valueOf(SweepCensus.answerFor(outcome(ScenarioRunner.Status.REFUSED, null,
+                  "turned away for reasons of its own"), at)).equals("refused"));
+        check("a table the database does not have is recorded as absent, not as a break",
+              valueOf(SweepCensus.answerFor(outcome(ScenarioRunner.Status.FAILED, null,
+                  "ERROR: relation \"food\" does not exist (" + SweepCensus.UNDEFINED_TABLE_SQLSTATE
+                  + ")"), at)).equals(SweepCensus.ABSENT));
+        check("a step that broke records NOTHING — our own failure must not become next run's movement",
+              SweepCensus.answerFor(outcome(ScenarioRunner.Status.FAILED, null, "bus closed"), at) == null);
+        check("and neither does a skip, which did not happen at all",
+              SweepCensus.answerFor(outcome(ScenarioRunner.Status.SKIPPED, null, "no live session"), at)
+                  == null);
+        check("an ASKED step with no count records nothing rather than a zero",
+              SweepCensus.answerFor(outcome(ScenarioRunner.Status.ASKED, null, null), at) == null);
+        check("every recorded answer carries the time it was taken",
+              SweepCensus.answerFor(outcome(ScenarioRunner.Status.ASKED, 1L, null), at)
+                  .recordedAtMillis() == at);
+        check("and nothing at all is not an answer",
+              SweepCensus.answerFor(null, at) == null);
+
+        section("A step that BROKE is told from one that found no table, because a first census turns on it");
+        check("a failure that is not 42P01 broke in the tool",
+              SweepCensus.brokeInTheTool(outcome(ScenarioRunner.Status.FAILED, null, "bus closed")));
+        check("a failure that IS 42P01 did not — it is the model and the database disagreeing",
+              !SweepCensus.brokeInTheTool(outcome(ScenarioRunner.Status.FAILED, null,
+                  "relation does not exist (" + SweepCensus.UNDEFINED_TABLE_SQLSTATE + ")")));
+        check("a refusal is not a break",
+              !SweepCensus.brokeInTheTool(outcome(ScenarioRunner.Status.REFUSED, null, "refused")));
+        check("an answer is not a break",
+              !SweepCensus.brokeInTheTool(outcome(ScenarioRunner.Status.ASKED, 7L, null)));
+        check("and nothing at all is not a break",
+              !SweepCensus.brokeInTheTool(null));
+
         System.out.println("SweepCensusCheck: " + pass + " passed, " + fail + " failed");
         if (fail > 0)
             System.exit(1);
@@ -325,6 +401,19 @@ public class SweepCensusCheck {
         } catch (Exception other) {
             return false;
         }
+    }
+
+    /** A step's outcome, built here because a check cannot have a server produce one. */
+    static ScenarioRunner.Outcome outcome(ScenarioRunner.Status status, Long count, String note) {
+        ScenarioPlan.Step step = new ScenarioPlan.Step(
+            EntitySweep.probeFor("Person", true), SweepCensus.NOBODY, false,
+            ScenarioPlan.Reason.ASKED, null);
+        return new ScenarioRunner.Outcome(step, status, count, 1, note, null, List.of());
+    }
+
+    /** An answer's recorded value, or a word no comparison will match when there is no answer. */
+    static String valueOf(SweepCensus.Answer answer) {
+        return answer == null ? "(nothing recorded)" : answer.value();
     }
 
     interface ThrowingRunnable {
