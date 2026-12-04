@@ -32,7 +32,10 @@ import org.kadampabookings.kbs.cli.readscope.EntitySweep;
 import org.kadampabookings.kbs.cli.readscope.SweepCensus;
 import org.kadampabookings.kbs.cli.readscope.VisibilityDeclaration;
 import org.kadampabookings.kbs.cli.config.KbsDataSource;
+import javafx.animation.Animation;
+import javafx.animation.Interpolator;
 import javafx.animation.PauseTransition;
+import javafx.animation.RotateTransition;
 import javafx.application.Application;
 import javafx.application.Platform;
 import javafx.beans.property.BooleanProperty;
@@ -334,6 +337,41 @@ public final class KbsCliUiApplication extends Application {
     private static final String PROBLEM_COLOUR = "#b91c1c";
 
     private final Label status = new Label();
+
+    /**
+     * The arc that turns beside the status line while something is in flight.
+     *
+     * <p>ONE node, held and re-used, because a JavaFX node has a single parent and the animation is
+     * attached to the instance: building a fresh one per run would leave a transition pointing at a
+     * node nothing shows any more.
+     *
+     * <p>It is the LABEL's graphic rather than a node of its own in the bar. The bar lays its items out
+     * with eight pixels between them, so a separate spinner would float a word away from the sentence it
+     * qualifies, and it would have to be unmanaged as well as hidden or it would hold that gap open all
+     * day. As a graphic it sits inside the label, moves with it, and disappears completely.
+     */
+    private final javafx.scene.Node statusSpinner = Icons.spinner(13);
+
+    /**
+     * What turns it, owned here rather than inside {@link Icons} so that it runs only while a run does.
+     *
+     * <p>A second of linear rotation, repeating. LINEAR and not the default EASE_BOTH: an eased spinner
+     * slows to a stop at the top of every turn, which reads as a program hesitating rather than working
+     * — the opposite of what it is there to say. FROM and TO angles rather than {@code byAngle}, so the
+     * node's rotation is a known value at every moment, including the one a check reads.
+     */
+    private final RotateTransition statusSpin = new RotateTransition(Duration.seconds(1), statusSpinner);
+
+    /**
+     * An operation with no result tab of its own — a sign-out is the only one today.
+     *
+     * <p>Separate from {@link ResultView#running} because it is true of the WINDOW: the bar says
+     * "Signing out…" over whatever tab happens to be in front, and that tab's own run finished long ago.
+     * Without this the one operation that takes a visible moment and writes to the bar directly would be
+     * the one operation with no spinner.
+     */
+    private boolean windowOperationRunning;
+
     private final Button run = new Button("Run");
     private final Button copy = new Button("Copy");
 
@@ -566,6 +604,20 @@ public final class KbsCliUiApplication extends Application {
          * still in flight.
          */
         boolean answered;
+
+        /**
+         * Whether a run is in flight FOR THIS TAB, which is what puts the spinner beside the status line.
+         *
+         * <p>Not the negation of {@link #answered}: a tab that has never been run has answered nothing
+         * either, and a spinner over "Nothing run yet." would be the window claiming to be busy while it
+         * sat idle. The two are set by the same pair of methods — {@link #running} raises this, and
+         * {@link #settled}, through which every ending already passes, lowers it.
+         *
+         * <p>Per TAB and not per window, because the bar is per tab: during a batch, clicking back to the
+         * answer that already landed shows its row count, and a spinner over a finished count would say
+         * that count is still arriving. The tab being filled is the one that spins.
+         */
+        boolean running;
 
         ResultView() {
             table.setPlaceholder(new Label("Nothing run yet."));
@@ -898,6 +950,14 @@ public final class KbsCliUiApplication extends Application {
         // so padding inside it would shift the text sideways by eight pixels every time a refusal
         // arrived or cleared. Constant geometry, colours that change.
         status.setPadding(new Insets(3, 8, 3, 8));
+        // The spinner's own geometry, set once. The gap is the same six pixels Copy and Rerun put
+        // between their icon and their word, so the bar reads as one row whichever of the three is
+        // currently wearing a picture.
+        status.setGraphicTextGap(6);
+        statusSpin.setFromAngle(0);
+        statusSpin.setToAngle(360);
+        statusSpin.setInterpolator(Interpolator.LINEAR);
+        statusSpin.setCycleCount(Animation.INDEFINITE);
         // A hairline so it reads as a bar under the rows rather than a stray button floating below them.
         restyleResultBar();
         // Everything the status line does with its own text happens here, driven off the text property
@@ -1817,6 +1877,60 @@ public final class KbsCliUiApplication extends Application {
     }
 
     /**
+     * Puts the spinner beside the status line, or takes it away, and turns the animation on and off with it.
+     *
+     * <p>The animation is STOPPED and not merely hidden. An indefinite transition goes on being
+     * interpolated every pulse for as long as it is playing, whether or not anything is looking at it, so
+     * a spinner left playing under a finished result is a window that never goes idle. Rotation is put
+     * back to zero on the way out, because {@code stop()} leaves the node at whatever angle it had
+     * reached and the next run would start from there — invisible, but it makes the node's state depend
+     * on how long the last run took, which is the kind of thing a check cannot pin.
+     *
+     * <p>Nothing guards against being asked twice, and that was measured rather than assumed. Every
+     * progress line in a batch re-describes its tab, so this is called once per statement with the same
+     * answer — and {@code play()} on a RUNNING animation is a no-op in JavaFX, where {@code
+     * playFromStart()} is the one that would jerk the arc back to the top. A guard written here for that
+     * was deleted when a deletion probe showed it changed nothing: a guard that cannot fail its own case
+     * is weight the next reader has to understand before they can ignore it.
+     */
+    private void spinStatus(boolean spinning) {
+        status.setGraphic(spinning ? statusSpinner : null);
+        if (spinning)
+            statusSpin.play();
+        else {
+            statusSpin.stop();
+            statusSpinner.setRotate(0);
+        }
+    }
+
+    /**
+     * Asks whether anything the bar is currently describing is still happening.
+     *
+     * <p>ONE place, called wherever the bar's text can change — a description, an ending, a tab switch —
+     * rather than a {@code spinStatus(true)} written beside each of the five runs that start one. The
+     * spinner is then a function of state and not of the order in which things were remembered, which is
+     * what the "Running 3 of 3…" bug taught this bar about writing to it from the call site.
+     */
+    private void syncStatusSpinner() {
+        ResultView view = currentView();
+        spinStatus(windowOperationRunning || (view != null && view.running));
+    }
+
+    /**
+     * Names a tab that has a run IN FLIGHT and says so in the bar — the mirror of {@link #settled}.
+     *
+     * <p>The two existed as a {@code retitle} and a {@code describe} written next to each other at five
+     * call sites, which is exactly as reliable as remembering to write both. Here the tab's title, its
+     * description and the fact that it is running are one statement, so a sixth run cannot arrive
+     * spinning and never stop, or stop and never have spun.
+     */
+    private void running(ResultView view, String caller, String what, String message) {
+        view.running = true;
+        retitle(view, caller, what);
+        describe(view, message);
+    }
+
+    /**
      * Says what a RESULT is: on its own tab, and in the bar when that tab is the one in front.
      *
      * <p>The only way a tab's description is set. Everything else written to the bar — progress through
@@ -1826,8 +1940,10 @@ public final class KbsCliUiApplication extends Application {
      */
     private void describe(ResultView view, String message) {
         view.message = message;
-        if (view == currentView())
+        if (view == currentView()) {
             status.setText(message);
+            syncStatusSpinner();
+        }
     }
 
     /** Re-reads the caret and says where it is. The wording is StatementBlocks', so it can be checked. */
@@ -2420,8 +2536,7 @@ public final class KbsCliUiApplication extends Application {
         view.origin = ResultOrigin.NONE;
         view.originLive = false;
         view.showStatement(showStatement.isSelected());
-        retitle(view, scenario.name(), "running…");
-        describe(view, "Running the '" + scenario.name() + "' scenario…");
+        running(view, scenario.name(), "running…", "Running the '" + scenario.name() + "' scenario…");
         List<String[]> rows = new java.util.ArrayList<>();
         Tally tally = new Tally();
         // Resolved on the FX thread above: the server box is a control and the worker must not touch it.
@@ -3037,8 +3152,7 @@ public final class KbsCliUiApplication extends Application {
         view.origin = ResultOrigin.NONE;
         view.originLive = false;
         view.showStatement(showStatement.isSelected());
-        retitle(view, "sweep", "running…");
-        describe(view, "Counting every root in the model…");
+        running(view, "sweep", "running…", "Counting every root in the model…");
 
         long now = System.currentTimeMillis();
         List<String[]> rows = new java.util.ArrayList<>();
@@ -4378,7 +4492,9 @@ public final class KbsCliUiApplication extends Application {
         if (slot == null || anonymousCaller)
             return;
         signOut.setDisable(true);
+        windowOperationRunning = true;
         status.setText("Signing out…");
+        syncStatusSpinner();
         new Thread(() -> {
             try {
                 SessionCache cache = new SessionCache(Path.of("conf"));
@@ -4391,7 +4507,9 @@ public final class KbsCliUiApplication extends Application {
                 }
                 cache.clear(slot);
                 Platform.runLater(() -> {
+                    windowOperationRunning = false;
                     status.setText("Signed out of '" + slot + "'; its token is gone from the cache.");
+                    syncStatusSpinner();
                     refreshSlots();
                 });
             } catch (Exception e) {
@@ -4404,7 +4522,9 @@ public final class KbsCliUiApplication extends Application {
                     // Nothing further to try; the message below says what happened.
                 }
                 Platform.runLater(() -> {
+                    windowOperationRunning = false;
                     status.setText("✖ " + e.getMessage() + " — the cached token was removed anyway.");
+                    syncStatusSpinner();
                     refreshSlots();
                 });
             }
@@ -4485,6 +4605,9 @@ public final class KbsCliUiApplication extends Application {
         copy.setDisable(!view.hasSomethingToCopy());
         refreshRerunable();
         status.setText(view.message);
+        // The bar follows the tab, so the spinner has to as well: clicking from the statement being run
+        // to the one that already answered must stop it, and clicking back must start it again.
+        syncStatusSpinner();
     }
 
     /**
@@ -4551,6 +4674,10 @@ public final class KbsCliUiApplication extends Application {
      */
     private void settled(ResultView view, String caller, String what) {
         view.answered = true;
+        // Here and not in each of the eleven endings, for the reason the javadoc above gives: this is
+        // the funnel every one of them already passes through, so there is no ending that can forget it
+        // and leave a tab spinning over an answer that arrived.
+        view.running = false;
         // The session that just answered is live by definition; asking the cache again here would only
         // be a chance to disagree with what the run itself proved.
         view.originLive = true;
@@ -4558,6 +4685,10 @@ public final class KbsCliUiApplication extends Application {
         if (view == currentView()) {
             pin.setDisable(false);
             syncRerun();
+            // Every ending writes its own description a moment after this and would sync there too. It
+            // is here as well because that is a convention rather than a rule, and the failure if one
+            // ending ever skips it is an arc turning forever over a finished result.
+            syncStatusSpinner();
         }
     }
 
@@ -4699,8 +4830,7 @@ public final class KbsCliUiApplication extends Application {
         view.origin = anonymous ? ResultOrigin.visitor(endpoint.describe())
                                 : ResultOrigin.of(selectedSlot, under);
         view.showStatement(showStatement.isSelected());
-        retitle(view, callerLabel(), "analyzing…");
-        describe(view, "Analyzing as " + callerName + "…");
+        running(view, callerLabel(), "analyzing…", "Analyzing as " + callerName + "…");
         // CLEAR THE PREVIOUS ANSWER FIRST. An analysis takes seconds, and for those seconds the pane would
         // otherwise show the plan of whoever was analysed last — under a status line naming somebody else.
         showInPlanPane(view, "Analyzing as " + callerName + "…",
@@ -5102,10 +5232,11 @@ public final class KbsCliUiApplication extends Application {
             captureOrigin(view);
             view.typedParameters = bound.get(i).typed();
             view.showStatement(showStatement.isSelected());
-            retitle(view, ranAs, i == 0 ? "running…" : "queued…");
             // Its OWN description from the start, so clicking a tab that has not had its turn says so
-            // rather than showing whatever the bar last happened to hold.
-            describe(view, i == 0 ? "Running…" : "Queued…");
+            // rather than showing whatever the bar last happened to hold. A QUEUED tab counts as running
+            // and spins: it is waiting on this batch, and a still arc over "Queued…" would read as a
+            // batch that had stalled rather than one that has not reached this statement yet.
+            running(view, ranAs, i == 0 ? "running…" : "queued…", i == 0 ? "Running…" : "Queued…");
             views.add(view);
         }
         results.getSelectionModel().select(views.get(0).tab);
@@ -5125,8 +5256,7 @@ public final class KbsCliUiApplication extends Application {
                         // makes the progress line a statement about this tab rather than about whichever
                         // one the last result happened to leave selected.
                         results.getSelectionModel().select(view.tab);
-                        retitle(view, ranAs, "running…");
-                        describe(view, "Running " + number + " of " + total + "…");
+                        running(view, ranAs, "running…", "Running " + number + " of " + total + "…");
                     });
                 // ONE STATEMENT AHEAD OF THE SCREEN AND NO MORE. Without this the thread runs the whole
                 // batch while the answers queue up behind the UI -- which is merely untidy until a

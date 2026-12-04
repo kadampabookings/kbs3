@@ -274,6 +274,19 @@ final class Icons {
         "M22 12 a10 10 0 1 1 -20 0 a10 10 0 1 1 20 0",
         "M8 12h8"};
 
+    /**
+     * lucide-react v0.474.0 "loader-circle" — something is in flight, and the window is waiting on it.
+     *
+     * <p>Path data in the original, so like {@link #ROTATE_CW} this will diff against lucide character
+     * for character. Three quarters of a circle: the GAP is the whole icon, because a shape that is
+     * rotationally symmetric cannot be seen to turn, and a spinner that cannot be seen to turn is a
+     * decoration that says nothing.
+     *
+     * <p>Not {@code ROTATE_CW}, which is the Rerun button's arrow and already means "ask again". Two
+     * controls three inches apart must not wear the same picture for "press me" and "wait".
+     */
+    private static final String[] LOADER_CIRCLE = {"M21 12a9 9 0 1 1-6.219-8.56"};
+
     private Icons() {
     }
 
@@ -340,6 +353,19 @@ final class Icons {
     /** The sweep panel's tool in the vertical bar. */
     static Node sweep(double size) {
         return icon(size, false, RADAR);
+    }
+
+    /**
+     * The status bar's spinner: an arc the caller turns, rather than a picture that turns itself.
+     *
+     * <p>The rotation is deliberately NOT built in here. An animation that started with the node would
+     * run for as long as the window is open whether or not anything is happening, and it would be
+     * invisible to a check — what the operator is owed is that it turns while a run is in flight and
+     * stops when the run ends, which is a statement about the WINDOW. So the window owns the
+     * transition and this owns the shape.
+     */
+    static Node spinner(double size) {
+        return icon(size, false, LOADER_CIRCLE);
     }
 
     /** Ask this tab's own statement again. */
