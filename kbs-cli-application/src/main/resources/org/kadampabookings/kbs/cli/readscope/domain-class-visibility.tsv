@@ -97,8 +97,8 @@ Letter	bo	-
 LetterType	bo	-	
 List	bo	-	
 ListItem	bo	-	
-LtTestEvent	none	-	KBS2 only - not used by KBS3.
-LtTestSet	none	-	KBS2 only - not used by KBS3.
+LtTestEvent	none	-	Deprecated; removable from the domain model. KBSX (KBS3 experimental), not KBS2.
+LtTestSet	none	-	Deprecated; removable from the domain model. KBSX (KBS3 experimental), not KBS2.
 MagicLink	reviewed	-	Governed by its own read rule.
 Mail	bo	-	Written by the front office; read in the back office.
 MailAccount	bo	-	
