@@ -366,6 +366,30 @@ public final class ScenarioRunner {
         return session;
     }
 
+    /**
+     * Every slot this scenario needs, with the arm its session is signed in as.
+     *
+     * <h3>Why this is the CONFIRMED arm and not a guess</h3>
+     *
+     * <p>Because a run that got this far proved it. {@link #confirmed} calls
+     * {@code CallerSession.confirmAudience} on every session restore — which reads the audience back off
+     * the token the server minted — and throws when it is not the one {@link ScenarioPlan} assumed from
+     * the cache. So for a run that completed, the cache's record and the server's token agree about every
+     * slot, and this map is as good as the token.
+     *
+     * <p>Read AFTER a run, from the same cache the run read, rather than returned by {@link #run}:
+     * changing that signature would reach every front end for a value only the sweep records. The window
+     * between the two is this process, and a sign-in in that window would be a different run.
+     *
+     * @return slot name to arm, in the scenario's own slot order; slots with no session are absent
+     */
+    public static Map<String, Audience> confirmedArms(Scenario scenario, Path confDirectory) {
+        Map<String, Audience> arms = new LinkedHashMap<>();
+        sessionsFor(scenario, confDirectory, System.currentTimeMillis())
+            .forEach((slot, entry) -> arms.put(slot, entry.audience()));
+        return arms;
+    }
+
     /** Every slot the scenario needs, with what the cache holds for it — absent ones simply missing. */
     private static Map<String, SessionCache.Entry> sessionsFor(Scenario scenario, Path confDirectory,
                                                                long nowMillis) {

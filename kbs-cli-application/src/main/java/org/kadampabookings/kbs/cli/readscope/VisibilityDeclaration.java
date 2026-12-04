@@ -20,7 +20,7 @@ import java.util.Set;
  *
  * <p>The census answers "what moved since last time". That is the right question for a regression and the
  * wrong one for a standing fault: a root that was open in November and is open in December reads as
- * {@code UNCHANGED}, so the instrument goes quiet on exactly the 81 roots that are open and should not be.
+ * {@code UNCHANGED}, so the instrument goes quiet on exactly the 82 roots that are open and should not be.
  * A declaration supplies the term neither the census nor the production log holds — what SHOULD be
  * readable — and the join of the two is the finding.
  *
@@ -30,16 +30,22 @@ import java.util.Set;
  * purpose: {@code Event}, {@code Organization} and {@code Site} answer a caller with no session because
  * the public booking pages read them, and asserting the model shut would assert working pages shut — the
  * mistake already recorded against {@code documents-without-session} and {@code attendances-without-session}.
- * Turning 81 standing violations into 81 failing assertions would make the tool permanently red, which is
+ * Turning 82 standing violations into 82 failing assertions would make the tool permanently red, which is
  * the same mistake wearing a different hat: a control that shouts about known state has no signal left for
  * new state. So a violation is REPORTED, in a column, and the exit code is not its business.
  *
- * <p><b>It judges the signed-out answer only.</b> A caller slot is a label the operator typed:
- * {@code --as fo} does not prove the session behind it is a front-office member, and the server cannot
- * tell the two apart either — the front office and the back office both sign in as
- * {@code ModalityUserPrincipal}, so {@code ClientReadInventory}'s caller kind cannot separate them. The one
- * caller whose kind is established by construction is the one with no session at all. Judging a named slot
- * against {@code bo} would be asserting something nobody can observe.
+ * <p><b>No verdict here depends on WHICH client asked.</b> A caller slot is a label the operator typed:
+ * {@code --as super} does not prove the session behind it belongs to a platform administrator, and
+ * {@code ClientReadInventory}'s caller kind cannot separate a front office from a back office either —
+ * both sign in as {@code ModalityUserPrincipal}. A verdict resting on the slot would be asserting
+ * something nobody here can observe, so there is none.
+ *
+ * <p><b>What that leaves is the tier where it does not matter.</b> {@code none} and {@code server} say NO
+ * CLIENT may read the root, so a signed-in caller being answered is the same finding whichever caller it
+ * was — {@link #clientVerdictFor} judges those and nothing else, and names the slot as evidence rather
+ * than as a premise. The measurements for the wider tiers have been in the census since the first sweep
+ * and were never judged; {@link Audience} says what each of them would still take, and which takes
+ * nothing but a decision.
  *
  * <h3>The one thing worth refusing on</h3>
  *
@@ -77,8 +83,44 @@ public final class VisibilityDeclaration {
     /**
      * Who a class is declared readable by.
      *
-     * <p>Ordered widest-first, because the only ordering question this vocabulary has to answer is whether
-     * a caller with no session is inside the audience, and {@link #PUBLIC} is the only value for which it is.
+     * <h3>The order is a lattice, and it is load-bearing</h3>
+     *
+     * <p>Declared widest-first: {@code public} ⊂ {@code g} ⊂ {@code fo} ⊂ {@code bo} ⊂
+     * {@code super} ⊂ {@code server}. A root the front office may read, the back office may read; a
+     * root refused to the back office is refused to the front office. {@link #NONE} and {@link #REVIEWED}
+     * sit outside it — {@code none} is "nothing reads it", and {@code reviewed} is a root governed by a
+     * rule this file does not restate.
+     *
+     * <p><b>The chain holds for ANSWERABILITY and not for rows.</b> A member reads their own booking at a
+     * centre whose staff cannot read it, so {@code bo ⊇ fo} is false of row sets and true of "did the
+     * server answer at all". Only the second is ever a verdict here, which is what makes the chain safe to
+     * use: every judgement below is about a refusal, never about a count.
+     *
+     * <h3>Which tiers {@link #clientVerdictFor} judges, and on what</h3>
+     *
+     * <ul>
+     *   <li><b>{@code none} and {@code server}</b> — judged with or without an arm. They say NO CLIENT
+     *       may read the root, so the existence of a session is the whole premise: the finding is the
+     *       same whether the client was the front office, the back office or a platform
+     *       administrator.</li>
+     *   <li><b>{@code public}, {@code g}, {@code fo}, {@code bo}</b> — judged whenever the caller's ARM
+     *       is known, which is what {@link Arm} is for. The arm is not a slot name: {@code
+     *       CallerSession.confirmAudience} reads it back off the token the server minted and aborts the
+     *       run when it is not the one the plan assumed, so a recorded arm has been proved. Against the
+     *       chain above, a declared tier at or below the arm means the caller is INSIDE the audience, so
+     *       a refusal is the finding; above it means the caller is outside, so an answer is.</li>
+     *   <li><b>{@code super}</b> — judged for a front-office arm (which is below it, so an answer is a
+     *       violation) and NOT judged for a back-office one. That is the single undecidable cell in the
+     *       table: the confirmed audience is front office or back office, and whether a given back-office
+     *       session is also a platform administrator is not in the token. A verdict there would be
+     *       asserting a slot name back at whoever typed it.</li>
+     *   <li><b>{@code reviewed}</b> — never judged here by anything; its own rule governs and the note
+     *       names it.</li>
+     * </ul>
+     *
+     * <p><b>Without an arm, only the first bullet applies.</b> A census recorded before the arm was
+     * written into it carries none, and every reader then judges exactly the tier it judged before —
+     * narrower, never wrong.
      */
     public enum Audience {
         /** A caller with no session may read it. */
@@ -112,6 +154,56 @@ public final class VisibilityDeclaration {
                     "line " + line + ": '" + token + "' is not a read audience. One of:"
                     + " public, g, fo, bo, super, server, none, reviewed");
             };
+        }
+    }
+
+    /**
+     * The arm a signed-in caller's session was CONFIRMED to be, and the widest declared tier it is
+     * therefore known to be inside.
+     *
+     * <h3>Two values, because the server mints two</h3>
+     *
+     * <p>{@code dev.webfx.stack.db.query.cli.Audience} has exactly {@code fo} and {@code bo} — they are
+     * the codes the server signs into the token's {@code $aud} claim. This enum is the same vocabulary
+     * seen from the judging side, deliberately re-declared rather than depended on: a declaration file is
+     * not a client of the session layer, and {@code VisibilityDeclarationCheck} pins the two codes.
+     *
+     * <p><b>A back-office arm reaches {@code bo} and stops there.</b> It may belong to a platform super
+     * administrator and it may not, and nothing in the token says which — which is why {@code super} is
+     * the one tier a back-office caller is not judged on. Reading it as {@link Audience#SUPER} here would
+     * turn every super-declared root into a verdict about a guess.
+     */
+    public enum Arm {
+        /** A signed-in front-office member. */
+        FRONT_OFFICE("fo", Audience.FRONT_OFFICE),
+        /** A back-office session, super administrator or not. */
+        BACK_OFFICE("bo", Audience.BACK_OFFICE);
+
+        private final String code;
+        private final Audience reaches;
+
+        Arm(String code, Audience reaches) {
+            this.code = code;
+            this.reaches = reaches;
+        }
+
+        /** The code the server signs into a token and the census records. */
+        public String code() {
+            return code;
+        }
+
+        /** The widest declared tier this arm is KNOWN to be inside. */
+        public Audience reaches() {
+            return reaches;
+        }
+
+        /** The arm this code names, or null when it names none — an unrecorded arm included. */
+        public static Arm ofCode(String code) {
+            if (code != null)
+                for (Arm arm : values())
+                    if (arm.code.equals(code.strip()))
+                        return arm;
+            return null;
         }
     }
 
@@ -165,6 +257,53 @@ public final class VisibilityDeclaration {
         /** Declared {@code reviewed}: its own rule governs, and this file does not second-guess it. */
         NOT_JUDGED,
         /** No row in the declaration. The one case worth refusing on. */
+        UNDECLARED
+    }
+
+    /**
+     * What the join says about one root, given whether a SIGNED-IN client could read it.
+     *
+     * <p>Separate from {@link Verdict} because it answers a different question on a different warrant.
+     * {@code Verdict} judges the one caller whose kind is established by construction — the one with no
+     * session at all. This judges callers whose kind rests on something else, so it judges only the tier
+     * where nothing rests on it: {@code none} and {@code server} say NO CLIENT may read the root, and a
+     * client reading it is the same finding whether that client was the front office, the back office or
+     * a platform administrator.
+     *
+     * <p>The gap it closes is not a missing measurement. The sweep has always ASKED every root as every
+     * signed-in slot and recorded every answer in the census; what it never did was judge that half, so
+     * a root declared readable by nothing at all answering a member's session produced no verdict and no
+     * line of output. On the staging census of December 2026 that was 33 roots out of 33.
+     */
+    public enum ClientVerdict {
+        /**
+         * The caller is OUTSIDE the declared audience, and it was answered anyway.
+         *
+         * <p>Without an arm this is the {@code none}/{@code server} tier alone — no client at all may
+         * read the root and one did. With an arm it is every tier above the caller's: a front-office
+         * session answered by a root declared {@code bo} is the same statement one step in.
+         */
+        SERVED_TO_A_CLIENT,
+        /** The caller is outside the declared audience, and the server refused it. The control works. */
+        CLOSED_TO_CLIENTS,
+        /** The caller is INSIDE the declared audience, and it was answered. As declared. */
+        ALLOWED_TO_A_CLIENT,
+        /**
+         * The caller is inside the declared audience, and the server REFUSED it.
+         *
+         * <p>The opposite finding from {@link #CLOSED_TO_CLIENTS} and not a stronger form of it — the
+         * same pair {@link Verdict#REFUSED_THOUGH_PUBLIC} and {@link Verdict#CLOSED} make one tier out.
+         * A root declared {@code bo} that refuses a confirmed back-office session is a staff screen that
+         * does not work, reported as a control doing its job if the two were folded together.
+         */
+        REFUSED_THOUGH_PERMITTED,
+        /**
+         * Not judged: {@code reviewed} at any time, {@code super} asked by a back-office arm, and —
+         * when no arm was recorded — every tier except {@code none} and {@code server}. {@link Audience}
+         * says why each of those is where it is.
+         */
+        NOT_JUDGED,
+        /** No row in the declaration, which {@link #undeclared} reports and the sweep refuses on. */
         UNDECLARED
     }
 
@@ -318,5 +457,78 @@ public final class VisibilityDeclaration {
             // refused is the opposite finding, and folding the two lost it.
             return entry.read() == Audience.PUBLIC ? Verdict.REFUSED_THOUGH_PUBLIC : Verdict.CLOSED;
         return entry.read() == Audience.PUBLIC ? Verdict.ALLOWED : Verdict.VIOLATES;
+    }
+
+    /**
+     * What to say about one root, given whether a SIGNED-IN client read it, when its arm is not known.
+     *
+     * <p>Judges the {@code none}/{@code server} tier and nothing else — the tier whose verdict turns on a
+     * session having existed and not on whose. Everything else comes back {@link ClientVerdict#NOT_JUDGED},
+     * which is what a census recorded before arms were written into it can honestly say.
+     *
+     * @param answered true when the caller got an answer — whatever the count. WHICH caller is reportage
+     *                 at this tier and not part of the judgement.
+     */
+    public ClientVerdict clientVerdictFor(String className, boolean answered) {
+        return clientVerdictFor(className, answered, null);
+    }
+
+    /**
+     * The same, for a caller whose ARM the run confirmed.
+     *
+     * <p>The whole rule, and it is the chain in {@link Audience} applied once: a declared tier AT OR
+     * BELOW the arm means the caller is inside the audience, so a REFUSAL is the finding; a tier above
+     * the arm means the caller is outside, so an ANSWER is. {@code none} and {@code server} are above
+     * every arm, which is why they judge the same with an arm and without one.
+     *
+     * <p>Two cells are not judged, and both are honest rather than cautious. {@code reviewed} is governed
+     * by a rule this file does not restate. {@code super} asked by a BACK-OFFICE arm is undecidable: the
+     * token says back office, not whether this back office is a platform administrator, and either
+     * verdict would be a statement about the slot name instead of the session. A front-office arm on the
+     * same root IS judged, because front office is below {@code super} whatever else is true.
+     *
+     * @param arm the confirmed arm, or null when none was recorded — see the two-argument form
+     */
+    public ClientVerdict clientVerdictFor(String className, boolean answered, Arm arm) {
+        Entry entry = entryFor(className);
+        if (entry == null)
+            return ClientVerdict.UNDECLARED;
+        Audience declared = entry.read();
+        if (declared == Audience.REVIEWED)
+            return ClientVerdict.NOT_JUDGED;
+        // ABOVE EVERY ARM, so these two need none: no client may read the root, and one either did or
+        // did not. This is the whole of what the two-argument form judges.
+        if (declared == Audience.NONE || declared == Audience.SERVER)
+            return answered ? ClientVerdict.SERVED_TO_A_CLIENT : ClientVerdict.CLOSED_TO_CLIENTS;
+        if (arm == null)
+            return ClientVerdict.NOT_JUDGED;
+        if (declared == Audience.SUPER && arm == Arm.BACK_OFFICE)
+            return ClientVerdict.NOT_JUDGED;   // the one undecidable cell; the javadoc above says why
+        // THE CHAIN, as one comparison. Ordinals are the lattice order and VisibilityDeclarationCheck
+        // asserts they stay that way, so this is the declared order and not an accident of listing.
+        boolean inside = declared.ordinal() <= arm.reaches().ordinal();
+        if (inside)
+            return answered ? ClientVerdict.ALLOWED_TO_A_CLIENT
+                            : ClientVerdict.REFUSED_THOUGH_PERMITTED;
+        return answered ? ClientVerdict.SERVED_TO_A_CLIENT : ClientVerdict.CLOSED_TO_CLIENTS;
+    }
+
+    /** Whether {@link #clientVerdictFor} judges this root at all for a caller whose arm is not known. */
+    public boolean judgesClients(String className) {
+        return judgesClients(className, null);
+    }
+
+    /**
+     * Whether {@link #clientVerdictFor} reaches a verdict on this root for a caller with this arm.
+     *
+     * <p>Derived from {@code clientVerdictFor} rather than restating which tiers are judged, so the two
+     * cannot drift. It exists so a caller can tell a root that REFUSED a client from one no step ever
+     * asked: both arrive at {@code clientVerdictFor} with {@code answered} false, and without this a
+     * sweep's own gap is reported as a control working. A root nothing asked is neither open nor shut and
+     * has to be named as neither.
+     */
+    public boolean judgesClients(String className, Arm arm) {
+        ClientVerdict verdict = clientVerdictFor(className, false, arm);
+        return verdict != ClientVerdict.NOT_JUDGED && verdict != ClientVerdict.UNDECLARED;
     }
 }

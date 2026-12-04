@@ -167,6 +167,21 @@ final class Theme {
         return DARK.get() ? Color.web("#F87171") : Color.web("#B3261E");
     }
 
+    /**
+     * A mark that is a DECLARATION with no measurement behind it — drawn, and drawn quiet.
+     *
+     * <p>Derived from {@link #muted()} rather than picked beside it, so the grey of an unmeasured lock
+     * and the grey of the number next to it cannot drift apart.
+     *
+     * <p>It exists because of the rule {@link #successBackground} states: marking only what is BAD
+     * teaches people to read the absence of red as success, and the absence of red is also what a run
+     * that measured nothing looks like. A root nobody has swept on this host has a declared shape and
+     * no verdict, and showing it in green would invent one.
+     */
+    static Color mutedMark() {
+        return Color.web(muted());
+    }
+
     /** The hairline above the result bar and down the side of the tool bar. */
     static String hairline() {
         return DARK.get() ? "#282828" : "#d0d0d0";

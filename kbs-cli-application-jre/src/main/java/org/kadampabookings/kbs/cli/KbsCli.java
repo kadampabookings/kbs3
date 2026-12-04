@@ -61,6 +61,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -1153,6 +1154,16 @@ public final class KbsCli {
         // Entity -> did the signed-out probe answer. Only the signed-out half goes in here; see the
         // comment at the point it is filled.
         Map<String, Boolean> anonymousAnswered = new LinkedHashMap<>();
+        // The SIGNED-IN half: entity -> slot -> did that slot get an answer. Kept per SLOT rather than
+        // as one boolean per entity, because the verdict is now per caller: with the arms confirmed, a
+        // root declared `bo` answering `fo` is a finding and the same root answering `bo` is not, so an
+        // entity that collapsed its slots into "somebody read it" could not tell the two apart.
+        Map<String, Map<String, Boolean>> answeredByClient = new LinkedHashMap<>();
+        // Every entity a signed-in step was RUN for, asked or not. The difference between this and the
+        // keys above is the sweep's own gaps -- a step that was skipped or broke -- and they have to be
+        // nameable: a root in the judged tier that fell out of both "read it" and "refused it" used to
+        // be reported by nothing at all, so a root the sweep never reached read like a root that is shut.
+        Set<String> sweptByAClient = new LinkedHashSet<>();
         int[] absent = {0};
         int[] tally = new int[4];   // asked, refused, skipped, failed
         List<ScenarioRunner.Outcome> outcomes = ScenarioRunner.run(
@@ -1169,9 +1180,9 @@ public final class KbsCli {
                 SweepCensus.Answer answer = SweepCensus.answerFor(outcome, now);
                 if (answer != null)
                     current.put(key, answer);
-                // The declaration judges the SIGNED-OUT half only, so only that half is collected -- the
-                // reason is in VisibilityDeclaration: a caller slot is a label the operator typed, and the
-                // server cannot tell a front office from a back office either. ASKED and REFUSED are the
+                // BOTH halves are collected, and they are judged by different rules -- the signed-out
+                // one against the whole declaration, the signed-in one against the none/server tier
+                // alone. VisibilityDeclaration says why the wider tiers wait. ASKED and REFUSED are the
                 // two states that mean something here; a step that was skipped or broke was not asked, and
                 // recording it as "did not answer" would read as a closed root.
                 if (outcome.step().probe().anonymous()) {
@@ -1180,6 +1191,19 @@ public final class KbsCli {
                         anonymousAnswered.put(swept, Boolean.TRUE);
                     else if (swept != null && outcome.status() == ScenarioRunner.Status.REFUSED)
                         anonymousAnswered.put(swept, Boolean.FALSE);
+                } else {
+                    // The same two states mean something, for the same reason. What is NOT recorded is
+                    // the count: this half is judged on refused-or-not alone, so a number here would be
+                    // a number nothing reads -- and the census already has every one of them.
+                    String swept = EntitySweep.entityOf(outcome.step().probe().name());
+                    if (swept != null)
+                        sweptByAClient.add(swept);
+                    if (swept != null && (outcome.status() == ScenarioRunner.Status.ASKED
+                                          || outcome.status() == ScenarioRunner.Status.REFUSED))
+                        answeredByClient
+                            .computeIfAbsent(swept, entity -> new LinkedHashMap<>())
+                            .put(outcome.step().caller(),
+                                 outcome.status() == ScenarioRunner.Status.ASKED);
                 }
                 switch (outcome.status()) {
                     case REFUSED -> notable.add("  " + outcome.step().probe().name() + "  "
@@ -1221,10 +1245,28 @@ public final class KbsCli {
         // the tool permanently red, which is the "asserting a working page shut" mistake in another hat.
         // The ONE refusal is a class the model holds and the declaration does not: that is "nobody has
         // said", which is unambiguous, and is how Food and FoodGroup sat in the model unexamined.
+        // THE ARMS, read back from the same cache the run read and proved. ScenarioRunner.confirmedArms
+        // says why a completed run makes this as good as the token: every restore re-asked the server
+        // which audience it minted, and a mismatch aborts. Without them only the none/server tier is
+        // judgeable, which is exactly what this reported before they were carried.
+        Map<String, VisibilityDeclaration.Arm> arms = new LinkedHashMap<>();
+        Map<String, String> armCodes = new LinkedHashMap<>();
+        ScenarioRunner.confirmedArms(scenario, confDirectory).forEach((slot, audience) -> {
+            armCodes.put(slot, audience.tokenCode());
+            VisibilityDeclaration.Arm arm = VisibilityDeclaration.Arm.ofCode(audience.tokenCode());
+            if (arm != null)
+                arms.put(slot, arm);
+        });
+
         boolean undeclaredRefusal = false;
-        if (!anonymousAnswered.isEmpty()) {
+        if (!anonymousAnswered.isEmpty() || !sweptByAClient.isEmpty()) {
             String override = parsed.value("declared", null);
             Set<String> undeclared = declaration.undeclared(entities);
+            // HOISTED ABOVE BOTH HALVES. It used to be printed inside the signed-out one, so a
+            // --signed-in-only run judged nothing, said nothing about the declaration, and read exactly
+            // like a run that had found nothing wrong.
+            System.out.println("Against the declaration (" + declaration.size() + " classes, "
+                + (override == null ? "bundled" : override) + "):");
             List<String> violations = new ArrayList<>();
             int allowed = 0, closed = 0, notJudgedRefused = 0, notJudgedAnswered = 0;
             List<String> publicButRefused = new ArrayList<>();
@@ -1253,9 +1295,10 @@ public final class KbsCli {
                     case UNDECLARED -> { } // counted by undeclared() above, which refuses below
                 }
             }
-            System.out.println("Against the declaration (" + declaration.size() + " classes, "
-                + (override == null ? "bundled" : override) + "):");
-            if (violations.isEmpty())
+            if (anonymousAnswered.isEmpty())
+                System.out.println("  the signed-out caller was not swept, so nothing here is judged"
+                                   + " about what a caller with no session reads.");
+            else if (violations.isEmpty())
                 System.out.println("  no root answered a caller with no session that the declaration"
                                    + " says should not.");
             else {
@@ -1268,10 +1311,79 @@ public final class KbsCli {
                     + " server REFUSED -- the public pages reading them do not work:");
                 publicButRefused.forEach(System.out::println);
             }
-            System.out.println("  " + allowed + " declared public and answered, " + closed
-                + " declared narrower and refused, "
-                + (notJudgedRefused + notJudgedAnswered) + " governed by their own rule and not judged"
-                + " here (" + notJudgedRefused + " refused, " + notJudgedAnswered + " answered).");
+            if (!anonymousAnswered.isEmpty())
+                System.out.println("  " + allowed + " declared public and answered, " + closed
+                    + " declared narrower and refused, "
+                    + (notJudgedRefused + notJudgedAnswered) + " governed by their own rule and not"
+                    + " judged here (" + notJudgedRefused + " refused, " + notJudgedAnswered
+                    + " answered).");
+
+            // THE SIGNED-IN HALF. Only the roots declared `none` or `server` are judged, and that is the
+            // whole of what makes this sound: those two say no client may read the root AT ALL, so the
+            // verdict rests on a session having existed and not on which arm it was -- which is why it
+            // can stand on a slot name nobody verified, where a bo-versus-fo verdict could not. The
+            // wider tiers, and what each would still take, are in VisibilityDeclaration.Audience.
+            if (!sweptByAClient.isEmpty()) {
+                // ONE LINE PER (root, slot) THAT IS A FINDING, because the verdict is now per caller:
+                // the same root can be outside one arm's audience and inside another's.
+                List<String> servedToAClient = new ArrayList<>();
+                List<String> refusedThoughPermitted = new ArrayList<>();
+                int closedToClients = 0, allowedToClients = 0, notJudgedForClients = 0;
+                // The third state, and the one that was missing. Each of these is a root the declaration
+                // DOES judge, whose every signed-in step was skipped or broke: it neither answered nor
+                // refused, so it belongs in no tally and is named instead.
+                List<String> silentToClients = new ArrayList<>();
+                for (String swept : sweptByAClient) {
+                    Map<String, Boolean> bySlot = answeredByClient.get(swept);
+                    if (bySlot == null || bySlot.isEmpty()) {
+                        if (arms.values().stream().anyMatch(arm -> declaration.judgesClients(swept, arm))
+                            || declaration.judgesClients(swept))
+                            silentToClients.add(swept);
+                        continue;
+                    }
+                    String declared = declaration.entryFor(swept) == null ? "nothing"
+                        : declaration.entryFor(swept).read().name().toLowerCase().replace('_', '-');
+                    for (Map.Entry<String, Boolean> slot : bySlot.entrySet()) {
+                        VisibilityDeclaration.Arm arm = arms.get(slot.getKey());
+                        String who = slot.getKey() + (arm == null ? "" : " (" + arm.code() + ")");
+                        switch (declaration.clientVerdictFor(swept, slot.getValue(), arm)) {
+                            case SERVED_TO_A_CLIENT -> servedToAClient.add("  " + swept + "  declared "
+                                + declared + ", which " + who + " is outside — and it answered");
+                            case REFUSED_THOUGH_PERMITTED -> refusedThoughPermitted.add("  " + swept
+                                + "  declared " + declared + ", which " + who + " is inside — and it"
+                                + " REFUSED, so the page reading it does not work");
+                            case CLOSED_TO_CLIENTS -> closedToClients++;
+                            case ALLOWED_TO_A_CLIENT -> allowedToClients++;
+                            // UNDECLARED is reported and refused on below; NOT_JUDGED is `reviewed`,
+                            // `super` asked by a back office, and every tier when no arm was recorded.
+                            default -> notJudgedForClients++;
+                        }
+                    }
+                }
+                if (servedToAClient.isEmpty())
+                    System.out.println("  no root answered a signed-in caller the declaration puts"
+                        + " outside it.");
+                else {
+                    System.out.println("  " + servedToAClient.size() + " root/caller pair(s) answered a"
+                        + " caller the declaration puts OUTSIDE the root's audience:");
+                    servedToAClient.forEach(System.out::println);
+                }
+                if (!refusedThoughPermitted.isEmpty()) {
+                    System.out.println("  " + refusedThoughPermitted.size() + " root/caller pair(s)"
+                        + " REFUSED a caller the declaration puts inside the root's audience:");
+                    refusedThoughPermitted.forEach(System.out::println);
+                }
+                System.out.println("  " + allowedToClients + " pair(s) answered a caller that may read"
+                    + " the root, " + closedToClients + " refused one that may not, "
+                    + notJudgedForClients + " not judged"
+                    + (arms.isEmpty()
+                       ? " — NO ARM was recorded for any slot, so only `none` and `server` were judged"
+                       : " (`reviewed`, and `super` asked by a back office)") + ".");
+                if (!silentToClients.isEmpty())
+                    System.out.println("  " + silentToClients.size() + " root(s) the declaration judges"
+                        + " were neither answered nor refused by any signed-in caller, so they are"
+                        + " judged neither way: " + String.join(", ", silentToClients) + ".");
+            }
             // A count of zero is an ANSWER, and on staging it usually means the anonymiser emptied the
             // table rather than that the root is closed. Said once, here, rather than left to be assumed.
             System.out.println("  A count of zero is still an answer: on an anonymised copy an empty table"
@@ -1313,7 +1425,7 @@ public final class KbsCli {
                 return EXIT_ERROR;
             }
             if (parsed.flag("record")) {
-                census.record(current, Set.copyOf(entities));
+                census.record(current, Set.copyOf(entities), armCodes);
                 System.out.println("Nothing was recorded for "
                     + (host == null ? "this host" : host) + " before, so this run is the first census"
                     + " rather than a comparison: " + current.size() + " answers in " + census.file()
@@ -1374,7 +1486,7 @@ public final class KbsCli {
             // The model's entity list goes with the answers so a root that has LEFT the model is dropped
             // rather than merged forward. Without it a removed class sits here as a "not asked" line on
             // every run from now on -- Food and FoodGroup did exactly that when they were removed.
-            List<String> forgotten = census.record(current, Set.copyOf(entities));
+            List<String> forgotten = census.record(current, Set.copyOf(entities), armCodes);
             System.out.println();
             System.out.println("Recorded " + current.size() + " answers as the new census.");
             if (!forgotten.isEmpty())

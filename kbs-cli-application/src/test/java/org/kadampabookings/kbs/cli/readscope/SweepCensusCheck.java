@@ -1,5 +1,6 @@
 package org.kadampabookings.kbs.cli.readscope;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
@@ -167,6 +168,59 @@ public class SweepCensusCheck {
             check("and no caller is recorded as nobody",
                   SweepCensus.keyFor("p", null).endsWith("|" + SweepCensus.NOBODY)
                   && SweepCensus.keyFor("p", " ").endsWith("|" + SweepCensus.NOBODY));
+
+            section("The confirmed ARM rides with the answers, and is not one of them");
+            // WHY IT IS IN THE FILE AT ALL: a slot NAME is whatever an operator typed, so a recorded
+            // census could only ever be judged on the tier that needs no audience. The arm was proved
+            // during the run -- CallerSession.confirmAudience reads it back off the token the server
+            // minted and aborts on a mismatch -- and was then thrown away with the process.
+            SweepCensus armed = new SweepCensus(directory, "armed");
+            Map<String, SweepCensus.Answer> armedAnswers = new LinkedHashMap<>();
+            armedAnswers.put(SweepCensus.keyFor("sweep:Person", "bo"), counted(7));
+            armed.record(armedAnswers, null, Map.of("bo", "bo", "fo", "fo"));
+            check("the arms come back as they went in",
+                  codesOf(armed).equals(Map.of("bo", "bo", "fo", "fo")));
+            check("and they are NOT answers -- an arm line read as a root would be diffed as one",
+                  armed.load().size() == 1
+                  && armed.load().containsKey(SweepCensus.keyFor("sweep:Person", "bo")));
+            check("so a census with arms diffs clean against its own answers",
+                  SweepCensus.diff(armed.load(), armedAnswers).stream()
+                             .allMatch(d -> d.change() == SweepCensus.Change.UNCHANGED));
+            // MERGED LIKE THE ANSWERS, for the same reason: `--anonymous-only --record` asks no slot,
+            // and dropping the arms it did not ask would quietly narrow every later judgement back to
+            // the tier that needs none.
+            Map<String, SweepCensus.Answer> anonOnlyRun = new LinkedHashMap<>();
+            anonOnlyRun.put(SweepCensus.keyFor("sweep:Event@nobody", null), counted(3));
+            armed.record(anonOnlyRun);
+            check("a narrowed run keeps the arms it did not ask about",
+                  codesOf(armed).equals(Map.of("bo", "bo", "fo", "fo")));
+            armed.record(anonOnlyRun, null, Map.of("fo", "bo"));
+            check("and a run that proved a different arm for a slot overwrites that one only",
+                  codesOf(armed).equals(Map.of("bo", "bo", "fo", "bo")));
+            SweepCensus armless = new SweepCensus(directory, "armless");
+            armless.record(armedAnswers);
+            check("a census written without arms simply has none, which is the narrower judgement",
+                  armless.armsOf().isEmpty() && armless.load().size() == 1);
+
+            // WHEN IT WAS PROVED IS PART OF THE ARM, because a slot's name is a label an operator can
+            // repoint. `bo` signed in as the back office last month and as the front office today is
+            // one slot with two arms, and the answers from each run must be judged by the arm that was
+            // live when they were taken. An arm applies FORWARD only: an older answer falls back to the
+            // tier that needs no arm, which is narrower and never wrong.
+            SweepCensus.RecordedArm proved = new SweepCensus.RecordedArm("bo", 1_700_000_000_000L);
+            check("an arm judges an answer recorded at the same moment",
+                  SweepCensus.armApplies(proved, counted(1)));
+            check("and one recorded after it",
+                  SweepCensus.armApplies(proved,
+                      SweepCensus.Answer.counted(1, 1_700_000_000_001L)));
+            check("but NOT one taken before it, which the slot may have been a different arm for",
+                  !SweepCensus.armApplies(proved,
+                      SweepCensus.Answer.counted(1, 1_699_999_999_999L)));
+            check("and no arm judges anything",
+                  !SweepCensus.armApplies(null, counted(1))
+                  && !SweepCensus.armApplies(proved, null));
+            check("the stamp written is the newest answer of the run that proved it",
+                  armed.armsOf().get("fo").recordedAtMillis() == 1_700_000_000_000L);
 
             section("A scoped caller's drift reads apart from the signed-out half");
             // Both are MOVED and neither is a finding, but only one of them is traffic. The signed-out
@@ -372,6 +426,13 @@ public class SweepCensusCheck {
         System.out.println("SweepCensusCheck: " + pass + " passed, " + fail + " failed");
         if (fail > 0)
             System.exit(1);
+    }
+
+    /** Just the codes, for the cases that are about which arm and not about when it was proved. */
+    static Map<String, String> codesOf(SweepCensus census) throws IOException {
+        Map<String, String> codes = new LinkedHashMap<>();
+        census.armsOf().forEach((slot, arm) -> codes.put(slot, arm.code()));
+        return codes;
     }
 
     static SweepCensus.Answer counted(long n) {

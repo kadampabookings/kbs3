@@ -227,6 +227,53 @@ final class Icons {
         "M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z",
         "M15 12 a3 3 0 1 1 -6 0 a3 3 0 1 1 6 0"};
 
+    /**
+     * lucide-react v0.474.0 "lock" and "lock-open" — the declared visibility of one root, in the Domain
+     * list and nowhere else.
+     *
+     * <p>Both begin as a {@code <rect width=18 height=11 x=3 y=11 rx=2 ry=2>}, hand-converted the way
+     * {@link #SETTINGS}'s circle was: start at {@code (x+rx, y)} and walk the four sides, each corner a
+     * 2-unit arc. The shackle is the part that differs — closed, it comes back down to {@code v4};
+     * open, it stops at {@code 9.9-1}, which is lucide's own asymmetry and not a truncation.
+     *
+     * <p><b>The glyph carries the DECLARATION, never the measurement.</b> The count beside it already
+     * says what was read; a lock that repeated that would be a second copy of one fact and no copy of
+     * the other. See {@code VisibilityMark}, which is the only place either is turned into a picture.
+     */
+    private static final String[] LOCK_BODY = {
+        "M5 11 h14 a2 2 0 0 1 2 2 v7 a2 2 0 0 1 -2 2 h-14 a2 2 0 0 1 -2 -2 v-7 a2 2 0 0 1 2 -2 Z"};
+
+    private static final String[] LOCK = {LOCK_BODY[0], "M7 11V7a5 5 0 0 1 10 0v4"};
+
+    private static final String[] LOCK_OPEN = {LOCK_BODY[0], "M7 11V7a5 5 0 0 1 9.9-1"};
+
+    /**
+     * lucide-react v0.474.0 "circle-help" — a root the declaration says NOTHING about.
+     *
+     * <p>Deliberately not a lock in any colour. "Nobody has said" is not an expectation that can agree
+     * or disagree with a measurement, and it is the one state the sweep REFUSES on — the Food/FoodGroup
+     * case. Drawn as a different shape so it cannot be read as a quiet verdict.
+     *
+     * <p>Its {@code <circle cx=12 cy=12 r=10>} is written out in {@link #SETTINGS}'s form, and
+     * {@code M12 17h.01} is a zero-length segment that the round cap draws as the question mark's dot.
+     */
+    private static final String[] CIRCLE_HELP = {
+        "M22 12 a10 10 0 1 1 -20 0 a10 10 0 1 1 20 0",
+        "M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3",
+        "M12 17h.01"};
+
+    /**
+     * lucide-react v0.474.0 "circle-minus" — a root this judgement deliberately does not reach.
+     *
+     * <p>The opposite of {@link #CIRCLE_HELP} and easy to confuse with it, which is why they are
+     * different shapes: this one means somebody DID decide — `reviewed`, governed by its own scope —
+     * or that the caller on screen is one the declaration does not judge for this root yet. A gap in
+     * the file and a deliberate abstention must not look alike.
+     */
+    private static final String[] CIRCLE_MINUS = {
+        "M22 12 a10 10 0 1 1 -20 0 a10 10 0 1 1 20 0",
+        "M8 12h8"};
+
     private Icons() {
     }
 
@@ -315,6 +362,26 @@ final class Icons {
         return icon(size, false, PANEL_LEFT_CLOSE);
     }
 
+    /** Declared readable by the caller on screen. The INK is the verdict — see {@code VisibilityMark}. */
+    static Node lockOpen(double size, Color ink) {
+        return icon(size, false, ink, LOCK_OPEN);
+    }
+
+    /** Declared NOT readable by the caller on screen. */
+    static Node lockClosed(double size, Color ink) {
+        return icon(size, false, ink, LOCK);
+    }
+
+    /** No row in the declaration at all. */
+    static Node undeclared(double size, Color ink) {
+        return icon(size, false, ink, CIRCLE_HELP);
+    }
+
+    /** A root the declaration deliberately does not judge for this caller. */
+    static Node notJudged(double size, Color ink) {
+        return icon(size, false, ink, CIRCLE_MINUS);
+    }
+
     /**
      * One icon, scaled from lucide's 24-unit box into a square of {@code size}.
      *
@@ -332,6 +399,19 @@ final class Icons {
      */
     private static Node icon(double size, boolean filled, String... paths) {
         return icon(size, filled, Theme.INK, paths);
+    }
+
+    /**
+     * The same icon in ONE colour rather than a theme property.
+     *
+     * <p>For an ink that is a VERDICT: it comes from {@link Theme} like every other colour here, but it
+     * is re-decided per cell rather than bound, because which of three colours applies depends on the
+     * row and not only on the theme. {@code restyleChrome} already calls {@code classes.refresh()} on a
+     * flip, which re-runs the cell and re-asks Theme — the same arrangement the result tables' verdict
+     * marks use, and the reason a bound property would buy nothing here.
+     */
+    private static Node icon(double size, boolean filled, Color ink, String... paths) {
+        return icon(size, filled, new javafx.beans.property.SimpleObjectProperty<>(ink), paths);
     }
 
     private static Node icon(double size, boolean filled,

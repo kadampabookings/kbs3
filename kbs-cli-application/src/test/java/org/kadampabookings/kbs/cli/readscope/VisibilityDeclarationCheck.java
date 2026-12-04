@@ -106,6 +106,134 @@ public class VisibilityDeclarationCheck {
               tiny.entryFor("Keyed").bounded() == VisibilityDeclaration.Bounded.TOKEN
               && tiny.verdictFor("Keyed", true) == VisibilityDeclaration.Verdict.ALLOWED);
 
+        section("With NO arm recorded: the one tier that needs no audience, and nothing else");
+        // THE GAP THIS CLOSES: the sweep asked every root as every signed-in slot from its first run and
+        // recorded every answer, and judged none of them -- so a root declared readable by NOTHING that
+        // answered a member's session produced no verdict and no line. 33 of 33 on the December census.
+        VisibilityDeclaration tiers = parse("""
+            class\tread\tbounded\tnote
+            Nobodys\tnone\t-\tnothing in KBS3 reads it
+            Serverly\tserver\t-\tthe server reads it on a caller's behalf
+            Backish\tbo\t-\tthe back office
+            Openly\tpublic\t-\tthe booking pages
+            Platformly\tsuper\t-\tplatform administrators only
+            Theirs\treviewed\t-\tits own scope governs
+            """);
+        check("declared none and a client read it: served, which is the finding",
+              tiers.clientVerdictFor("Nobodys", true)
+              == VisibilityDeclaration.ClientVerdict.SERVED_TO_A_CLIENT);
+        check("declared server is the same finding -- both say NO CLIENT, and the sweep asks as clients",
+              tiers.clientVerdictFor("Serverly", true)
+              == VisibilityDeclaration.ClientVerdict.SERVED_TO_A_CLIENT);
+        check("declared none and every client refused: closed",
+              tiers.clientVerdictFor("Nobodys", false)
+              == VisibilityDeclaration.ClientVerdict.CLOSED_TO_CLIENTS);
+        // The line between what an armless census can carry and what it cannot. `bo` answering a
+        // front-office session IS a finding -- see the next section -- but saying so needs the ARM, and
+        // a census recorded before arms were written into it has none. Narrower, never wrong.
+        check("declared bo and a client read it: NOT judged without an arm, whatever that client was",
+              tiers.clientVerdictFor("Backish", true)
+              == VisibilityDeclaration.ClientVerdict.NOT_JUDGED);
+        check("nor is public, nor reviewed",
+              tiers.clientVerdictFor("Openly", true)
+              == VisibilityDeclaration.ClientVerdict.NOT_JUDGED
+              && tiers.clientVerdictFor("Theirs", false)
+                 == VisibilityDeclaration.ClientVerdict.NOT_JUDGED);
+        check("a class with no row is undeclared here as well, never 'closed'",
+              tiers.clientVerdictFor("Unheard", false)
+              == VisibilityDeclaration.ClientVerdict.UNDECLARED);
+        // THE TWO METHODS MUST NOT BE INTERCHANGEABLE, and this is the row that proves it: the same
+        // class, the same answer, two different verdicts, because they judge two different callers.
+        // Reusing Verdict for the signed-in half would have made `bo` answering a member read VIOLATES
+        // -- the right finding on the wrong warrant, asserted from a slot name nobody verified.
+        check("the same root and the same answer get different verdicts from the two methods",
+              tiers.verdictFor("Backish", true) == VisibilityDeclaration.Verdict.VIOLATES
+              && tiers.clientVerdictFor("Backish", true)
+                 == VisibilityDeclaration.ClientVerdict.NOT_JUDGED);
+
+        section("With the arm confirmed: the chain decides, and the one cell it cannot");
+        VisibilityDeclaration.Arm fo = VisibilityDeclaration.Arm.FRONT_OFFICE;
+        VisibilityDeclaration.Arm bo = VisibilityDeclaration.Arm.BACK_OFFICE;
+        check("the two arm codes are the ones the server signs into a token",
+              fo.code().equals("fo") && bo.code().equals("bo")
+              && VisibilityDeclaration.Arm.ofCode("bo") == bo
+              && VisibilityDeclaration.Arm.ofCode("super") == null
+              && VisibilityDeclaration.Arm.ofCode(null) == null);
+        check("declared bo, answered a front office: the caller is OUTSIDE, so it is the finding",
+              tiers.clientVerdictFor("Backish", true, fo)
+              == VisibilityDeclaration.ClientVerdict.SERVED_TO_A_CLIENT);
+        check("declared bo, answered a back office: inside, so as declared",
+              tiers.clientVerdictFor("Backish", true, bo)
+              == VisibilityDeclaration.ClientVerdict.ALLOWED_TO_A_CLIENT);
+        check("declared bo, REFUSED to a back office: inside and refused, so the page does not work",
+              tiers.clientVerdictFor("Backish", false, bo)
+              == VisibilityDeclaration.ClientVerdict.REFUSED_THOUGH_PERMITTED);
+        check("declared bo, refused to a front office: outside and refused, the control holding",
+              tiers.clientVerdictFor("Backish", false, fo)
+              == VisibilityDeclaration.ClientVerdict.CLOSED_TO_CLIENTS);
+        // THE PAIR THAT MUST NOT FOLD TOGETHER, one tier in from REFUSED_THOUGH_PUBLIC/CLOSED. One
+        // refusal is a control doing its job and the other is a staff screen that cannot read its own
+        // table; the arm is the only thing that tells them apart.
+        check("so ONE root's two refusals are opposite verdicts, decided only by the arm",
+              tiers.clientVerdictFor("Backish", false, bo)
+              != tiers.clientVerdictFor("Backish", false, fo));
+        check("a wider root is satisfied by any arm: public answered a front office is as declared",
+              tiers.clientVerdictFor("Openly", true, fo)
+              == VisibilityDeclaration.ClientVerdict.ALLOWED_TO_A_CLIENT
+              && tiers.clientVerdictFor("Openly", true, bo)
+                 == VisibilityDeclaration.ClientVerdict.ALLOWED_TO_A_CLIENT);
+        check("none and server are above every arm, so they judge the same with one and without",
+              tiers.clientVerdictFor("Nobodys", true, bo)
+              == VisibilityDeclaration.ClientVerdict.SERVED_TO_A_CLIENT
+              && tiers.clientVerdictFor("Serverly", true, fo)
+                 == VisibilityDeclaration.ClientVerdict.SERVED_TO_A_CLIENT);
+        check("reviewed is judged by nothing, arm or no arm",
+              tiers.clientVerdictFor("Theirs", true, bo)
+              == VisibilityDeclaration.ClientVerdict.NOT_JUDGED);
+        // THE ONE UNDECIDABLE CELL. A back-office token says back office; whether that session is also
+        // a platform administrator is not in it, so either verdict would be a statement about the slot
+        // name somebody typed. A front-office arm on the same root IS decidable, because fo is below
+        // super whatever else is true -- and losing that was the cost of the old blanket NOT_JUDGED.
+        check("declared super asked by a BACK OFFICE: not judged, because the token does not say",
+              tiers.clientVerdictFor("Platformly", true, bo)
+              == VisibilityDeclaration.ClientVerdict.NOT_JUDGED
+              && tiers.clientVerdictFor("Platformly", false, bo)
+                 == VisibilityDeclaration.ClientVerdict.NOT_JUDGED);
+        check("declared super answered a FRONT office: judged, and it is the finding",
+              tiers.clientVerdictFor("Platformly", true, fo)
+              == VisibilityDeclaration.ClientVerdict.SERVED_TO_A_CLIENT);
+        check("declared super refused to a front office: judged, and it is the control",
+              tiers.clientVerdictFor("Platformly", false, fo)
+              == VisibilityDeclaration.ClientVerdict.CLOSED_TO_CLIENTS);
+        check("judgesClients is DERIVED from clientVerdictFor rather than restating the tiers",
+              tiers.judgesClients("Backish", fo) && tiers.judgesClients("Backish", bo)
+              && !tiers.judgesClients("Backish", null)
+              && tiers.judgesClients("Nobodys", null)
+              && !tiers.judgesClients("Platformly", bo) && tiers.judgesClients("Platformly", fo)
+              && !tiers.judgesClients("Theirs", fo) && !tiers.judgesClients("Unheard", fo));
+
+        section("The audience order IS the lattice, so the next tier can rest on it");
+        // Declared in the javadoc as public < g < fo < bo < super < server, and read off the ordinals by
+        // anything that judges a wider tier later. A reordering that looked like tidying would silently
+        // invert it, which is exactly the shape of thing this file's other checks exist for.
+        check("public is the widest",
+              VisibilityDeclaration.Audience.PUBLIC.ordinal()
+              < VisibilityDeclaration.Audience.GUEST.ordinal());
+        check("and the chain runs g < fo < bo < super < server",
+              VisibilityDeclaration.Audience.GUEST.ordinal()
+              < VisibilityDeclaration.Audience.FRONT_OFFICE.ordinal()
+              && VisibilityDeclaration.Audience.FRONT_OFFICE.ordinal()
+                 < VisibilityDeclaration.Audience.BACK_OFFICE.ordinal()
+              && VisibilityDeclaration.Audience.BACK_OFFICE.ordinal()
+                 < VisibilityDeclaration.Audience.SUPER.ordinal()
+              && VisibilityDeclaration.Audience.SUPER.ordinal()
+                 < VisibilityDeclaration.Audience.SERVER.ordinal());
+        check("none and reviewed sit outside it, after every tier that is in it",
+              VisibilityDeclaration.Audience.NONE.ordinal()
+              > VisibilityDeclaration.Audience.SERVER.ordinal()
+              && VisibilityDeclaration.Audience.REVIEWED.ordinal()
+                 > VisibilityDeclaration.Audience.NONE.ordinal());
+
         section("A file that cannot be trusted is refused rather than half-read");
         check("no rows at all is refused", refuses(() -> parse("# nothing but a comment\n")));
         check("and the refusal says an empty one would find nothing",

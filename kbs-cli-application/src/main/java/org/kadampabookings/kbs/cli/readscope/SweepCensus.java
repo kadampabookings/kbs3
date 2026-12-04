@@ -58,6 +58,55 @@ public final class SweepCensus {
     public static final String NOBODY = "nobody";
 
     /**
+     * What a slot's CONFIRMED ARM is recorded under: {@code arm.<slot>}, holding {@code fo} or {@code bo}.
+     *
+     * <h3>Why the census has to carry it</h3>
+     *
+     * <p>A slot name is whatever an operator typed — {@code bo}, {@code fo}, {@code super}, {@code david}.
+     * The arm is not: {@code CallerSession.confirmAudience} reads it back off the token the server minted
+     * and the run aborts when it is not the one asked for, so by the time a sweep records anything, every
+     * slot's arm has been proved. Until this key existed that proof was thrown away with the process, and
+     * a RECORDED census could only ever be judged on the one tier that needs no audience — which is
+     * exactly what the reports said, in two places, for as long as it was missing.
+     *
+     * <p>A census written before this key simply has no arms. That is a narrower judgement, not a wrong
+     * one: {@link #armsOf} returns an empty map, and every reader falls back to the {@code none}/{@code
+     * server} tier it judged before. Re-record to widen it.
+     */
+    public static final String ARM_PREFIX = "arm.";
+
+    /** The key one slot's confirmed arm is recorded under. */
+    public static String armKeyFor(String slot) {
+        return ARM_PREFIX + (slot == null || slot.isBlank() ? NOBODY : slot);
+    }
+
+    /**
+     * One slot's arm and WHEN it was proved.
+     *
+     * <h3>Why the time is not decoration</h3>
+     *
+     * <p>Because the census merges and the arms merge with it. A slot signed in as the back office in
+     * November and as the front office in December keeps its November ANSWERS for every root December
+     * did not ask — and judging those under December's arm would say a front-office session read a root
+     * that a back-office session read. The verdict would be about a caller that never asked.
+     *
+     * <p>So an arm applies to an answer only when the answer is at least as new as the arm:
+     * {@link #armApplies}. An older answer falls back to the tier that needs no arm, which is narrower
+     * and never wrong — the same trade the whole arm namespace makes when it is absent.
+     */
+    public record RecordedArm(String code, long recordedAtMillis) {}
+
+    /**
+     * Whether this arm may judge this answer: only when the answer is no older than the arm.
+     *
+     * <p>Equal is the normal case, not an edge one — a run writes its answers and its arms in the same
+     * call, with one timestamp.
+     */
+    public static boolean armApplies(RecordedArm arm, Answer answer) {
+        return arm != null && answer != null && answer.recordedAtMillis() >= arm.recordedAtMillis();
+    }
+
+    /**
      * What the database says when the MODEL names a table it does not have.
      *
      * <p>Found by the first sweep ever run: {@code Food} and {@code FoodGroup} are in the domain model and
@@ -375,7 +424,10 @@ public final class SweepCensus {
         // Sorted, because Properties is a Hashtable and a census that reorders itself between two
         // readings is one nobody trusts -- the same reason DomainModelDescription sorts its classes.
         for (String name : new TreeSet<>(properties.stringPropertyNames())) {
-            if (name.endsWith(".at"))
+            // NOT ANSWERS. `.at` is the timestamp of the line above it; the arm namespace says what a
+            // slot was signed in as. Both would otherwise land in this map as roots nothing can parse,
+            // be diffed as keys, and have callerOf() read a caller out of their own name.
+            if (name.endsWith(".at") || name.startsWith(ARM_PREFIX))
                 continue;
             String value = properties.getProperty(name, "").strip();
             long at = parseLong(properties.getProperty(name + ".at", "0"));
@@ -397,6 +449,31 @@ public final class SweepCensus {
     }
 
     /**
+     * Every slot's confirmed arm, as the run that recorded them proved it — empty for a census written
+     * before {@link #ARM_PREFIX} existed, which is the signal to judge only the tier that needs no arm.
+     *
+     * <p>An arm line with no {@code .at} beside it reads as proved at zero, so it judges every answer in
+     * the file. That is the right reading of the only files that can hold one: written before the stamp
+     * existed, where the arms recorded the run that had just produced every answer there.
+     */
+    public Map<String, RecordedArm> armsOf() throws IOException {
+        Map<String, RecordedArm> arms = new LinkedHashMap<>();
+        refuseSymbolicLink();
+        if (!Files.exists(file))
+            return arms;
+        Properties properties = read();
+        for (String name : new TreeSet<>(properties.stringPropertyNames())) {
+            if (!name.startsWith(ARM_PREFIX) || name.endsWith(".at"))
+                continue;
+            String value = properties.getProperty(name, "").strip();
+            if (!value.isBlank())
+                arms.put(name.substring(ARM_PREFIX.length()),
+                         new RecordedArm(value, parseLong(properties.getProperty(name + ".at", "0"))));
+        }
+        return arms;
+    }
+
+    /**
      * Merges these answers into the census, KEEPING what this run did not ask.
      *
      * <p>Merged rather than replaced, because a run can legitimately be narrower than the one before it.
@@ -410,7 +487,7 @@ public final class SweepCensus {
      * deleting the file is one command. The other direction loses measurements nobody can retake.
      */
     public void record(Map<String, Answer> answers) throws IOException {
-        record(answers, null);
+        record(answers, null, Map.of());
     }
 
     /**
@@ -434,6 +511,20 @@ public final class SweepCensus {
      */
     public List<String> record(Map<String, Answer> answers, Set<String> entitiesStillInModel)
             throws IOException {
+        return record(answers, entitiesStillInModel, Map.of());
+    }
+
+    /**
+     * The same, recording what each slot's session was CONFIRMED to be.
+     *
+     * <p>Merged like the answers, and for the same reason: a narrowed run asks fewer slots, and dropping
+     * the arms it did not ask would quietly take the wider judgement away from every root it did not
+     * touch. An arm this run proved overwrites the one recorded before it.
+     *
+     * @param arms slot name to arm code ({@code fo} or {@code bo}), empty when nothing was signed in
+     */
+    public List<String> record(Map<String, Answer> answers, Set<String> entitiesStillInModel,
+                               Map<String, String> arms) throws IOException {
         refuseSymbolicLink();
         Files.createDirectories(file.getParent());
         // Created owner-only BEFORE anything is written, so the content is never briefly world-readable.
@@ -462,6 +553,23 @@ public final class SweepCensus {
         answers.forEach((key, answer) -> {
             properties.setProperty(key, answer.value());
             properties.setProperty(key + ".at", String.valueOf(answer.recordedAtMillis()));
+        });
+        // The arms this run proved, over the ones recorded before it. Written AFTER load() has been
+        // replayed above -- which skips this namespace -- so the previous file's arms are restored here
+        // rather than by that loop. Each carries the time it was proved, which is what stops it from
+        // judging answers taken before it: see RecordedArm.
+        armsOf().forEach((slot, arm) -> {
+            properties.setProperty(armKeyFor(slot), arm.code());
+            properties.setProperty(armKeyFor(slot) + ".at", String.valueOf(arm.recordedAtMillis()));
+        });
+        long armsProvedAt = answers.values().stream()
+                                   .mapToLong(Answer::recordedAtMillis).max()
+                                   .orElse(System.currentTimeMillis());
+        arms.forEach((slot, arm) -> {
+            if (arm != null && !arm.isBlank()) {
+                properties.setProperty(armKeyFor(slot), arm);
+                properties.setProperty(armKeyFor(slot) + ".at", String.valueOf(armsProvedAt));
+            }
         });
         // WRITTEN BESIDE AND MOVED ONTO, not truncated in place, for the reason SessionCache.write
         // gives next door and one more that is specific to this file. Files.newOutputStream truncates
