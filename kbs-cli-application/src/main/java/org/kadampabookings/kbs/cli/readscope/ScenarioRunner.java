@@ -7,6 +7,7 @@ import dev.webfx.stack.db.query.cli.DqlResult;
 import dev.webfx.stack.db.query.cli.DqlRunner;
 import dev.webfx.stack.db.query.cli.ServerEndpoint;
 import dev.webfx.stack.db.query.cli.SessionCache;
+import org.kadampabookings.kbs.cli.config.AuthorizationPushSink;
 import org.kadampabookings.kbs.cli.analyze.DqlAnalyze;
 
 import java.nio.file.Path;
@@ -198,6 +199,16 @@ public final class ScenarioRunner {
         if (endpoint == null && !steps.isEmpty())
             throw new IllegalStateException("No slot records a server this tool can parse.");
         try (ClientRuntime runtime = connector.connect(endpoint)) {
+            // REDUNDANT TODAY, AND KEPT. Both front ends already install the sink at their own single
+            // connect door -- KbsCli.connected and KbsCliUiVariablesResolver.connect -- so this adds
+            // nothing to either. It is here because it is the only FRONT-END-AGNOSTIC point: Connector is
+            // "supplied by each front end", and a third one would arrive through this line before anybody
+            // thought about grants pushes. A scenario is also where the push actually floods, since every
+            // step changes caller and the server pushes on each change, so if exactly one place were to
+            // have it, this is the one. install() is idempotent, so the overlap costs a boolean read.
+            // INSIDE the try, after the connection: registering earlier CREATES the bus, which is what
+            // broke `describe` and sent the window to localhost:80. See AuthorizationPushSink.
+            AuthorizationPushSink.install();
             for (ScenarioPlan.Step step : steps) {
                 Outcome outcome = execute(scenario, step, sessions, baselines, dataSourceId,
                                           timeoutMillis, parameters);

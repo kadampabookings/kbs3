@@ -6,6 +6,7 @@ import dev.webfx.stack.db.query.cli.ServerEndpoint;
 import dev.webfx.stack.db.query.cli.ServerHistory;
 
 import java.nio.file.Path;
+import org.kadampabookings.kbs.cli.config.AuthorizationPushSink;
 import org.kadampabookings.kbs.cli.config.KbsDataSource;
 
 import java.util.Optional;
@@ -70,6 +71,12 @@ public final class KbsCliUiVariablesResolver extends VariablesResolverBase {
     static ClientRuntime connect(ServerEndpoint chosen, long timeoutMillis) {
         use(chosen);
         ClientRuntime runtime = ClientRuntime.connect(chosen, KbsDataSource.ID, timeoutMillis);
+        // AFTER the connection, never before it. Registering a bus endpoint CREATES the bus, and the bus
+        // substitutes BUS_SERVER_* when it is created -- so doing this at window start resolved the server
+        // to nothing, fell back to localhost:80, and left the window in a reconnect loop. That is this
+        // class's own documented failure reached by a new route: not a fifth caller of ClientRuntime.connect,
+        // but something that made the bus before `use(chosen)` had been told anything.
+        AuthorizationPushSink.install();
         // Remembered HERE, after it answered, because this is the one place that knows a server worked.
         // A list that also kept every typo would need pruning by hand.
         new ServerHistory(Path.of("conf")).remember(chosen.describe());

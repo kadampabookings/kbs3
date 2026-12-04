@@ -209,7 +209,7 @@ public final class KbsCli {
         // clears, never from the command line. It mints a session, so it IS a credential; that it is six
         // digits and dies in minutes makes it short-lived, not harmless.
         char[] secret = null;
-        try (ClientRuntime runtime = ClientRuntime.connect(endpoint, DATA_SOURCE_ID, timeout(parsed))) {
+        try (ClientRuntime runtime = connected(endpoint, parsed)) {
             // REQUESTING AND REDEEMING HAPPEN IN ONE RUN, and the server requires it. A code is looked up by
             // value AND by the loginRunId that asked for it - "the entry tab MUST be the request tab", which
             // is what stops two people sharing six digits in the same minute and is what makes the attempt cap
@@ -342,7 +342,7 @@ public final class KbsCli {
         // No flag to bypass the prompt, as signIn has none: an escape hatch for scripting is exactly how
         // the value gets back onto a command line, and nothing here runs unattended.
         char[] cartSecret = null;
-        try (ClientRuntime runtime = ClientRuntime.connect(endpoint, DATA_SOURCE_ID, timeout(parsed))) {
+        try (ClientRuntime runtime = connected(endpoint, parsed)) {
             cartSecret = ConsolePrompt.readPassword("Cart uuid (from the booking's link): ");
             if (cartSecret == null || cartSecret.length == 0)
                 throw new IllegalArgumentException(
@@ -422,7 +422,7 @@ public final class KbsCli {
         // what the slot will record, so it is what the occupancy check compares.
         String slot = slotToWrite(parsed, cache, label, audience, SlotNames.Purpose.ORDINARY, endpoint);
 
-        try (ClientRuntime runtime = ClientRuntime.connect(endpoint, DATA_SOURCE_ID, timeout(parsed))) {
+        try (ClientRuntime runtime = connected(endpoint, parsed)) {
             Object reply = CallerSession.callWithAudience(
                 new RequestDeviceLoginCredentials(audience.backofficeFlag()), audience, timeout(parsed),
                 "Requesting a device login");
@@ -590,7 +590,7 @@ public final class KbsCli {
                                + " server-side; it will expire on its own.");
             return EXIT_OK;
         }
-        try (ClientRuntime runtime = ClientRuntime.connect(endpoint, DATA_SOURCE_ID, timeout(parsed))) {
+        try (ClientRuntime runtime = connected(endpoint, parsed)) {
             CallerSession.restore(entry, timeout(parsed)).signOut(timeout(parsed));
             System.out.println("Signed out of '" + slotName + "', and its token is gone.");
         } catch (RuntimeException e) {
@@ -625,7 +625,7 @@ public final class KbsCli {
                                + " server-side; the sessions will expire on their own.");
             return EXIT_OK;
         }
-        try (ClientRuntime runtime = ClientRuntime.connect(endpoint, DATA_SOURCE_ID, timeout(parsed))) {
+        try (ClientRuntime runtime = connected(endpoint, parsed)) {
             for (SessionCache.Slot slot : reachable) {
                 try {
                     CallerSession.restore(slot.entry(), timeout(parsed)).signOut(timeout(parsed));
@@ -988,7 +988,7 @@ public final class KbsCli {
         System.out.println();
         List<ScenarioRunner.Outcome> outcomes = ScenarioRunner.run(
             scenario, confDirectory, asked, DATA_SOURCE_ID, timeout(parsed), values,
-            endpoint -> ClientRuntime.connect(endpoint, DATA_SOURCE_ID, timeout(parsed)),
+            endpoint -> connected(endpoint, parsed),
             outcome -> {
                 if (outcome.step().structural()) {
                     notApplicable[0]++;
@@ -1157,7 +1157,7 @@ public final class KbsCli {
         int[] tally = new int[4];   // asked, refused, skipped, failed
         List<ScenarioRunner.Outcome> outcomes = ScenarioRunner.run(
             scenario, confDirectory, asked, DATA_SOURCE_ID, timeout(parsed), Map.of(),
-            endpoint -> ClientRuntime.connect(endpoint, DATA_SOURCE_ID, timeout(parsed)),
+            endpoint -> connected(endpoint, parsed),
             outcome -> {
                 tally[outcome.status().ordinal()]++;
                 String key = SweepCensus.keyFor(outcome.step().probe().name(), outcome.step().caller());
@@ -1397,6 +1397,29 @@ public final class KbsCli {
     }
 
     /**
+     * Connects, and registers the authorization-push sink on the connection it just made.
+     *
+     * <p><b>One door, because eleven call sites is how a convention dies.</b> Every command here opened its
+     * own {@code ClientRuntime.connect(endpoint, DATA_SOURCE_ID, timeout(parsed))}, and adding the sink to
+     * each would have worked until the twelfth was written without it. {@code KbsCliUiVariablesResolver}
+     * records the same lesson from the other front end, where a fourth caller forgot to tell the resolver
+     * its server and the window fell back to localhost:80.
+     *
+     * <p><b>After the connection, never before.</b> Registering a bus endpoint CREATES the bus, and the bus
+     * substitutes {@code BUS_SERVER_*} at creation — so installing the sink at application start made
+     * {@code describe}, which is documented to need no server and no session, open a connection, and left
+     * the window reconnecting to localhost. Both were measured, and both are why this lives here rather
+     * than in {@code KbsCliJob}.
+     */
+    private static ClientRuntime connected(ServerEndpoint endpoint, CliArgs parsed) {
+        ClientRuntime runtime = ClientRuntime.connect(endpoint, DATA_SOURCE_ID, timeout(parsed));
+        // Fully qualified, as DATA_SOURCE_ID's KbsDataSource is a few lines up: this file names the config
+        // package rather than importing from it.
+        org.kadampabookings.kbs.cli.config.AuthorizationPushSink.install();
+        return runtime;
+    }
+
+    /**
      * The declaration this run judges against: the one bundled with the tool, or the working copy
      * {@code --declared} names.
      *
@@ -1560,7 +1583,7 @@ public final class KbsCli {
         BaselineStore baselines = new BaselineStore(logDirectory);
         String baselineKey = BaselineStore.keyFor(probe.name(), parameters);
 
-        try (ClientRuntime runtime = ClientRuntime.connect(server, DATA_SOURCE_ID, timeout(parsed))) {
+        try (ClientRuntime runtime = connected(server, parsed)) {
             if (anonymous)
                 // Declining to open this tool's cache was never enough: the WebFX client restores a SECOND
                 // copy from local storage in its own constructor. See CallerSession.forgetInheritedSession.
@@ -2882,7 +2905,7 @@ public final class KbsCli {
         if (parameters.length > 0)
             System.out.println("with     " + Arrays.toString(parameters));
 
-        try (ClientRuntime runtime = ClientRuntime.connect(server, DATA_SOURCE_ID, timeout(parsed))) {
+        try (ClientRuntime runtime = connected(server, parsed)) {
             // 1 — as the administrator
             CallerSession.restore(admin, timeout(parsed));
             DqlAnalyze.arm(statement, timeout(parsed));
@@ -3004,7 +3027,7 @@ public final class KbsCli {
         ServerEndpoint server = anonymous ? endpointOf(parsed.value("server", null)) : ServerEndpoint.parse(entry.server());
         String callerName = anonymous ? ANONYMOUS_CALLER : entry.username();
 
-        try (ClientRuntime runtime = ClientRuntime.connect(server, DATA_SOURCE_ID, timeout(parsed))) {
+        try (ClientRuntime runtime = connected(server, parsed)) {
             if (anonymous) {
                 // See CallerSession.forgetInheritedSession: not opening this tool's cache left a second,
                 // unmentioned copy in local storage, which the client restores before any of this runs.
