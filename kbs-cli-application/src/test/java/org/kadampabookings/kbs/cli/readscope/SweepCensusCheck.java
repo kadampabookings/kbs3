@@ -222,6 +222,32 @@ public class SweepCensusCheck {
             check("the stamp written is the newest answer of the run that proved it",
                   armed.armsOf().get("fo").recordedAtMillis() == 1_700_000_000_000L);
 
+            // AND IT MOVES ONLY WHEN THE ARM DOES. `--anonymous-only --record` proves the arms and
+            // asks almost nothing, so stamping every re-record with the new run's time pushed the
+            // stamp past every signed-in answer already in the file and un-judged all of them -- the
+            // silent narrowing this method's merge exists to prevent, by the one door it had left.
+            SweepCensus steady = new SweepCensus(directory, "steady");
+            Map<String, SweepCensus.Answer> first = new LinkedHashMap<>();
+            first.put(SweepCensus.keyFor("sweep:Person", "bo"), counted(7));
+            steady.record(first, null, Map.of("bo", "bo"));
+            long provedAt = steady.armsOf().get("bo").recordedAtMillis();
+            Map<String, SweepCensus.Answer> later = new LinkedHashMap<>();
+            later.put(SweepCensus.keyFor("sweep:Event@nobody", null),
+                      SweepCensus.Answer.counted(3, 1_700_000_900_000L));
+            steady.record(later, null, Map.of("bo", "bo"));
+            check("re-proving the SAME arm keeps the stamp it was first proved at",
+                  steady.armsOf().get("bo").recordedAtMillis() == provedAt);
+            check("so the earlier answers it judges are still judged by it",
+                  SweepCensus.armApplies(steady.armsOf().get("bo"),
+                                         steady.load().get(SweepCensus.keyFor("sweep:Person", "bo"))));
+            steady.record(later, null, Map.of("bo", "fo"));
+            check("but a slot repointed at another arm takes the new run's time",
+                  steady.armsOf().get("bo").recordedAtMillis() == 1_700_000_900_000L
+                  && steady.armsOf().get("bo").code().equals("fo"));
+            check("and the answers taken before that are no longer judged by it, which is the point",
+                  !SweepCensus.armApplies(steady.armsOf().get("bo"),
+                                          steady.load().get(SweepCensus.keyFor("sweep:Person", "bo"))));
+
             section("A scoped caller's drift reads apart from the signed-out half");
             // Both are MOVED and neither is a finding, but only one of them is traffic. The signed-out
             // answer moves because people are booking; a signed-in caller's answer is their own scope,

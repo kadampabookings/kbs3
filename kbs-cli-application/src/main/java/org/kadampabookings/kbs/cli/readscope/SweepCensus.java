@@ -558,7 +558,8 @@ public final class SweepCensus {
         // replayed above -- which skips this namespace -- so the previous file's arms are restored here
         // rather than by that loop. Each carries the time it was proved, which is what stops it from
         // judging answers taken before it: see RecordedArm.
-        armsOf().forEach((slot, arm) -> {
+        Map<String, RecordedArm> alreadyProved = armsOf();
+        alreadyProved.forEach((slot, arm) -> {
             properties.setProperty(armKeyFor(slot), arm.code());
             properties.setProperty(armKeyFor(slot) + ".at", String.valueOf(arm.recordedAtMillis()));
         });
@@ -566,10 +567,20 @@ public final class SweepCensus {
                                    .mapToLong(Answer::recordedAtMillis).max()
                                    .orElse(System.currentTimeMillis());
         arms.forEach((slot, arm) -> {
-            if (arm != null && !arm.isBlank()) {
-                properties.setProperty(armKeyFor(slot), arm);
-                properties.setProperty(armKeyFor(slot) + ".at", String.valueOf(armsProvedAt));
-            }
+            if (arm == null || arm.isBlank())
+                return;
+            properties.setProperty(armKeyFor(slot), arm);
+            // THE STAMP MOVES ONLY WHEN THE ARM DOES, and that is the whole of this branch. A slot
+            // re-proved as the SAME arm is the same evidence, so answers taken under the earlier
+            // proof are still judged by it. Stamping every re-record with this run's time instead
+            // made a narrowed run -- `--anonymous-only --record`, which proves the arms and asks
+            // almost nothing -- push the stamp past every signed-in answer in the file, and all of
+            // them fell back to the `none`/`server` tier. That is exactly the silent narrowing the
+            // merge in this method exists to prevent, arriving by the one door it had left open.
+            RecordedArm before = alreadyProved.get(slot);
+            long at = before != null && before.code().equals(arm) ? before.recordedAtMillis()
+                                                                  : armsProvedAt;
+            properties.setProperty(armKeyFor(slot) + ".at", String.valueOf(at));
         });
         // WRITTEN BESIDE AND MOVED ONTO, not truncated in place, for the reason SessionCache.write
         // gives next door and one more that is specific to this file. Files.newOutputStream truncates

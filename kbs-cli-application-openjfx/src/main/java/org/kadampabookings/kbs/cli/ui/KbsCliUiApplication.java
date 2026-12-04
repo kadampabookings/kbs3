@@ -2673,6 +2673,65 @@ public final class KbsCliUiApplication extends Application {
     private record DeclaredLine(String text, boolean heading, boolean finding) {}
 
     /**
+     * One recorded answer as the declaration block reads it: what came back, under WHICH census key.
+     *
+     * <p>The key is carried rather than rebuilt because the status bar has to intersect the
+     * declaration's findings with the diff's movements, and those two speak in census keys. Rebuilding
+     * one from an entity and a slot would be a second spelling of {@code SweepCensus.keyFor}, which is
+     * the shape of mistake that makes two panels disagree about the same root.
+     */
+    private record SweptAnswer(String key, boolean answered) {}
+
+    /**
+     * What the diff found, for the status bar — returned rather than recomputed.
+     *
+     * <h3>Why the panels hand this back instead of the bar working it out again</h3>
+     *
+     * <p>Because a second pass over {@code sweptAnswers} asking {@code VisibilityDeclaration} the same
+     * questions would be a second opinion to keep in step, which is the trap this window's javadocs
+     * keep naming. Each panel already reaches these conclusions to draw itself; the bar only chooses a
+     * colour and a sentence from them.
+     *
+     * @param opened   census keys that moved THE WRONG WAY — opened or widened. Not every reported
+     *                 change: a root that CLOSED is also worth reporting and is not a reason to go red
+     * @param moved    how many pairs changed at all in a way the diff reports, worsening or not
+     * @param compared whether there was a census to compare with at all. A first run has nothing
+     *                 moved because nothing COULD have moved, which is a different statement and must
+     *                 not be read as a clean comparison
+     */
+    record DiffTally(java.util.Set<String> opened, int moved, boolean compared) {
+
+        static DiffTally none() {
+            return new DiffTally(java.util.Set.of(), 0, false);
+        }
+    }
+
+    /**
+     * What this run is against the declaration, for the status bar. See {@link DiffTally} for why it is
+     * returned and not recomputed.
+     *
+     * @param findingKeys census keys that are a finding in either direction — served to a caller
+     *                    outside the audience, or refused one inside it. Keys, so the bar can
+     *                    intersect them with {@link DiffTally#opened}: a root that opened and is
+     *                    declared public is a page starting to WORK, and must not be painted as a fault
+     * @param findings    how many there are, standing ones included. This number does not get smaller
+     *                    by being ignored, which is why it is said in words and never in the colour
+     * @param undeclared  classes in the model with no row at all — the one thing {@code kbs sweep}
+     *                    calls a refusal rather than a finding, and the bar agrees with it
+     * @param incomplete  why this run cannot be called clean even if it found nothing: a half nobody
+     *                    swept, a slot with no confirmed arm, a table the database does not have.
+     *                    Empty when the run was complete, which is the ONLY way to a green bar
+     */
+    record DeclarationTally(java.util.Set<String> findingKeys, int findings, int undeclared,
+                            List<String> incomplete) {
+
+        static DeclarationTally none() {
+            return new DeclarationTally(java.util.Set.of(), 0, 0,
+                                        List.of("this run recorded no answer"));
+        }
+    }
+
+    /**
      * What this run says against the DECLARATION, which is a different question from the diff above it.
      *
      * <p>The diff answers "what moved since last time", so a root wrongly open in November and wrongly
@@ -3374,23 +3433,27 @@ public final class KbsCliUiApplication extends Application {
         view.showRows();
         String tally = counted[0] + " answered, " + counted[1] + " refused, " + counted[2]
                        + " absent from the database, " + sweptBroke + " broke";
-        if (refusal != null && rows.isEmpty()) {
+        // A RUN THAT PRODUCED NOTHING AT ALL has its own ending: there is no result to judge, so the
+        // refusal IS the message and sweepVerdict is never asked for one.
+        boolean nothingRan = refusal != null && rows.isEmpty();
+        if (nothingRan) {
             view.clearRows();
             settled(view, "sweep", "refused");
-            describe(view, "✖ " + refusal);
+            describe(view, PROBLEM_MARK + " " + refusal);
         } else {
             show(view, new Result(SWEEP_COLUMNS, rows, rows.size() + " step"
                  + (rows.size() == 1 ? "" : "s") + " — " + tally, SWEEP_VERDICT_COLUMN,
                  SWEEP_ICON_COLUMN, java.util.Map.copyOf(marks)));
             settled(view, "sweep", refusal == null ? tally : "stopped at " + rows.size());
-            describe(view, refusal == null
-                ? tally + "."
-                : PROBLEM_MARK + " The run stopped after " + rows.size() + " step"
-                  + (rows.size() == 1 ? "" : "s") + ": " + refusal
-                  + " — what is below is part of a run, not a result.");
         }
-        showSweepDiff(refusal != null);
-        showSweepDeclaration(refusal != null);
+        // READ BEFORE THE BAR IS WRITTEN, which is the order this used to be in backwards. These two
+        // panels are what work out whether anything is WRONG; a bar written before them could only
+        // ever have reported the tally -- how many answered and how many refused -- which says
+        // nothing about whether any of those answers should have been given.
+        DiffTally moved = showSweepDiff(refusal != null);
+        DeclarationTally judged = showSweepDeclaration(refusal != null);
+        if (!nothingRan)
+            describe(view, sweepVerdict(moved, judged, refusal, rows.size(), tally));
         // HERE, because this is the sweep's settled(): a refusal, a run that stopped part way and a run
         // that finished all arrive through it, so there is no ending that leaves a bar behind.
         showSweepBar(false);
@@ -3398,6 +3461,114 @@ public final class KbsCliUiApplication extends Application {
         setBusy(false);
         syncRerun();
         takeRunMutex(false);
+    }
+
+    /**
+     * What a finished sweep says in one line — and therefore what colour the bar is.
+     *
+     * <h3>Three states, and why two would be wrong</h3>
+     *
+     * <p>{@code styleStatus} already paints a message starting with {@link #PROBLEM_MARK} as a red
+     * badge and one starting with {@link #SUCCESS_MARK} as a green one, so this method chooses nothing
+     * but words. The choosing is the whole of it:
+     *
+     * <ul>
+     *   <li><b>Red</b> — something to look at NOW: a class with no row in the declaration (the one
+     *       thing {@code kbs sweep} calls a refusal rather than a finding, and exits 2 on), a pair that
+     *       OPENED or WIDENED and is a finding, a step that broke, or a run that stopped.</li>
+     *   <li><b>Green</b> — the run was complete, every caller judged, and it found nothing: no
+     *       finding, nothing moved, against a census there WAS to compare with.</li>
+     *   <li><b>Plain</b> — everything else, with the text saying which. The standing findings
+     *       unchanged, a half nobody swept, a slot with no arm, a first census.</li>
+     * </ul>
+     *
+     * <h3>Why red is not simply "there are findings"</h3>
+     *
+     * <p>Because there are 82 of them today and they are not going to stop being there this week.
+     * {@code showSweepDeclaration}'s own javadoc states the rule this follows — "a control that shouts
+     * about known state has no signal left for new state" — and a badge that is red on every run is
+     * the same failure wearing a colour. The standing count is said in WORDS on every run, where it
+     * cannot be mistaken for either an alarm or an all-clear.
+     *
+     * <h3>Why green is not simply "no findings"</h3>
+     *
+     * <p>{@code Theme.successBackground} states that one: marking only what is bad teaches people to
+     * read the absence of red as success, and the absence of red is also what a run that measured
+     * nothing looks like. So green requires that the run LOOKED — both halves swept, an arm confirmed
+     * for every slot that answered, nothing broken, nothing absent, and a census to compare against.
+     * On this codebase today green is unreachable, and that is the honest reading rather than a
+     * defect: the plain bar, with its count, is what a good run currently looks like.
+     *
+     * <h3>Against the CLI</h3>
+     *
+     * <p>Red is the window's version of {@code kbs sweep} exiting non-zero, with one deliberate
+     * difference: the CLI exits 1 on ANY reported movement, a root that CLOSED included. A badge that
+     * reddened when a control started working would teach the colour to mean "something changed", and
+     * then it would have nothing left to say when something broke. A closing root is reported in the
+     * diff panel and named in this line; it is not painted as a fault.
+     */
+    String sweepVerdict(DiffTally moved, DeclarationTally judged, String refusal,
+                        int steps, String tally) {
+        java.util.Set<String> newlyOpen = new java.util.LinkedHashSet<>(moved.opened());
+        newlyOpen.retainAll(judged.findingKeys());
+        StringBuilder said = new StringBuilder();
+
+        if (refusal != null)
+            said.append(PROBLEM_MARK).append(" The run stopped after ").append(steps)
+                .append(steps == 1 ? " step" : " steps").append(": ").append(refusal)
+                .append(" — what is below is part of a run, not a result.");
+        else if (judged.undeclared() > 0)
+            said.append(PROBLEM_MARK).append(' ').append(judged.undeclared())
+                .append(judged.undeclared() == 1 ? " class in the model has" : " classes in the model"
+                        + " have")
+                .append(" NO ROW in the declaration, so nobody has said what may read ")
+                .append(judged.undeclared() == 1 ? "it." : "them.");
+        else if (!newlyOpen.isEmpty())
+            // THE PAIR FIRST when there is one, because the bar is a single line that ellipsises and
+            // the name is the only part somebody can act on. Said last, it was the half that got cut:
+            // "1 root/caller pair is open to a caller the declaration puts outside it, and was not…".
+            // The whole message is a hover away either way, but a bar that has to be hovered to say
+            // WHICH root is a bar that reports an alarm and withholds the address.
+            said.append(PROBLEM_MARK).append(' ')
+                .append(newlyOpen.size() == 1
+                        ? newlyOpen.iterator().next() + " is"
+                        : newlyOpen.size() + " pairs are")
+                .append(newlyOpen.size() == 1 ? " open to a caller outside its audience, and "
+                                              : " open to a caller outside their audience, and ")
+                .append(newlyOpen.size() == 1 ? "was refused last time." : "were refused last time: "
+                        + String.join(", ", newlyOpen) + ".");
+        else if (sweptBroke > 0)
+            said.append(PROBLEM_MARK).append(' ').append(sweptBroke)
+                .append(sweptBroke == 1 ? " step broke" : " steps broke")
+                .append(" in this tool, so this run is incomplete whatever the rest of it says.");
+        else if (judged.findings() == 0 && moved.moved() == 0 && moved.compared()
+                 && judged.incomplete().isEmpty())
+            said.append(SUCCESS_MARK).append(" Nothing outside its audience, and nothing moved —")
+                .append(" every caller judged on every root.");
+        else {
+            // THE PLAIN STATE DOES THE EXPLAINING, because it is the one that will be on screen almost
+            // every time. A bar with no badge and no reason reads as "ran, nothing to say", and the
+            // whole point of the three states is that this one is NOT that.
+            if (judged.findings() > 0)
+                said.append(judged.findings())
+                    .append(judged.findings() == 1 ? " standing finding" : " standing findings")
+                    .append(" against the declaration, unchanged by this run.");
+            else
+                said.append("Nothing outside its audience.");
+            if (!moved.compared())
+                said.append("  Nothing was recorded for this host before, so this is a first census"
+                            + " and not a comparison.");
+            else if (moved.moved() > 0)
+                said.append("  ").append(moved.moved())
+                    .append(moved.moved() == 1 ? " pair moved" : " pairs moved")
+                    .append(!newlyOpen.isEmpty() ? "."
+                            : moved.moved() == 1 ? " — not into a finding."
+                                                 : " — none of them into a finding.");
+            if (!judged.incomplete().isEmpty())
+                said.append("  Not a clean run: ")
+                    .append(String.join("; ", judged.incomplete())).append('.');
+        }
+        return said.append("  ").append(tally).append('.').toString();
     }
 
     /**
@@ -3409,12 +3580,12 @@ public final class KbsCliUiApplication extends Application {
      * not judged, because calling it a finding needs a threshold and every one available today is
      * guessed; it is also not folded into a bracketed count, because that is how it would go out unseen.
      */
-    private void showSweepDiff(boolean partial) {
+    private DiffTally showSweepDiff(boolean partial) {
         sweepDiff.getItems().clear();
         if (sweptHost == null) {
             sweepDiff.setPlaceholder(new Label("This run named no host, so there is no census to"
                                                + " compare it with."));
-            return;
+            return DiffTally.none();
         }
         java.util.Map<String, SweepCensus.Answer> recorded;
         try {
@@ -3422,7 +3593,7 @@ public final class KbsCliUiApplication extends Application {
         } catch (Exception e) {
             sweepDiff.setPlaceholder(new Label("The census for " + sweptHost + " could not be read: "
                                                + e.getMessage()));
-            return;
+            return DiffTally.none();
         }
         // A RECORD IS OFFERED EVEN AFTER A PARTIAL RUN, except where it would establish a first census:
         // record() merges, so a broken step keeps the answer already recorded rather than punching a
@@ -3434,7 +3605,7 @@ public final class KbsCliUiApplication extends Application {
                 + " this run is a first census rather than a comparison. Record it, and the next run is"
                 + " the one that can report movement."));
             sayCensusAge();
-            return;
+            return DiffTally.none();
         }
         List<SweepCensus.Difference> differences = SweepCensus.diff(recorded, sweptAnswers);
         List<SweepCensus.Difference> findings = differences.stream()
@@ -3470,6 +3641,16 @@ public final class KbsCliUiApplication extends Application {
                         + " from it rather than unchanged.");
         sweepAgainst.setText(note.toString());
         sweepDiff.setPlaceholder(new Label("Nothing moved."));
+        // THE WRONG WAY ONLY. worthReporting() is true of CLOSED and NARROWED too, and it is right to
+        // SHOW those -- a root that shut is news. It is not right to go red over one: a badge that
+        // reddens when a control starts working teaches the colour to mean "something changed", and
+        // then the colour has nothing left to say when something breaks.
+        java.util.Set<String> opened = findings.stream()
+            .filter(d -> d.change() == SweepCensus.Change.OPENED
+                         || d.change() == SweepCensus.Change.WIDENED)
+            .map(SweepCensus.Difference::key)
+            .collect(java.util.stream.Collectors.toCollection(java.util.LinkedHashSet::new));
+        return new DiffTally(opened, findings.size(), true);
     }
 
     /**
@@ -3494,59 +3675,73 @@ public final class KbsCliUiApplication extends Application {
      * the reason {@code VisibilityMark}'s javadoc gives: a window that judged one more tier than the
      * CLI would be a second opinion derived from the same file.
      */
-    private void showSweepDeclaration(boolean partial) {
+    private DeclarationTally showSweepDeclaration(boolean partial) {
         sweepDeclared.getItems().clear();
         if (sweptAnswers.isEmpty()) {
             sweepDeclaredNote.setText("");
             sweepDeclared.setPlaceholder(new Label("This run recorded no answer, so there is nothing"
                                                    + " to judge against the declaration."));
-            return;
+            return DeclarationTally.none();
         }
 
         // THE SAME TWO COLLECTIONS KbsCli.sweep BUILDS, from the same answers. ABSENT is excluded from
         // both: the model naming a table the database does not have is neither an open root nor a
         // closed one, and counting it as a refusal would report a missing table as a control working.
-        java.util.Map<String, Boolean> anonymousAnswered = new java.util.LinkedHashMap<>();
+        java.util.Map<String, SweptAnswer> anonymousAnswered = new java.util.LinkedHashMap<>();
         // Entity -> slot -> did it answer, kept per SLOT for the reason KbsCli.sweep keeps it that way:
         // with the arms confirmed the verdict is per caller, so a root declared `bo` answering `fo` is a
         // finding while the same root answering `bo` is not, and one boolean per entity cannot say which.
-        java.util.Map<String, java.util.Map<String, Boolean>> answeredByClient =
+        java.util.Map<String, java.util.Map<String, SweptAnswer>> answeredByClient =
             new java.util.LinkedHashMap<>();
         java.util.Set<String> askedByAClient = new java.util.LinkedHashSet<>();
+        // COUNTED BY TABLE, not by answer, because a table the model names and the database does not
+        // have is ONE finding about the MODEL and the sweep asks about it once per caller. Counting
+        // the answers reported two missing tables swept as four callers as "8 tables the model names
+        // are not in the database", which is a number that exists nowhere.
+        java.util.Set<String> absent = new java.util.LinkedHashSet<>();
         sweptAnswers.forEach((key, answer) -> {
             String probe = key.substring(0, Math.max(key.lastIndexOf('|'), 0));
             String entity = EntitySweep.entityOf(probe);
-            if (entity == null || SweepCensus.ABSENT.equals(answer.outcome()))
+            if (entity == null)
                 return;
+            if (SweepCensus.ABSENT.equals(answer.outcome())) {
+                absent.add(entity);
+                return;
+            }
             // Read off the PROBE's own name, the way the terminal reads it off probe().anonymous(),
             // rather than off the caller half of the key. The two agree today; only one of them is
             // what the CLI asks.
             if (probe.endsWith(EntitySweep.ANONYMOUS_SUFFIX)) {
-                anonymousAnswered.put(entity, answer.answered());
+                anonymousAnswered.put(entity, new SweptAnswer(key, answer.answered()));
                 return;
             }
             askedByAClient.add(entity);
             answeredByClient.computeIfAbsent(entity, e -> new java.util.LinkedHashMap<>())
-                            .put(SweepCensus.callerOf(key), answer.answered());
+                            .put(SweepCensus.callerOf(key), new SweptAnswer(key, answer.answered()));
         });
 
         List<DeclaredLine> lines = new java.util.ArrayList<>();
         int allowed = 0, closed = 0, notJudged = 0;
         List<String> violations = new java.util.ArrayList<>();
         List<String> publicButRefused = new java.util.ArrayList<>();
-        for (java.util.Map.Entry<String, Boolean> swept : anonymousAnswered.entrySet()) {
+        java.util.Set<String> findingKeys = new java.util.LinkedHashSet<>();
+        for (java.util.Map.Entry<String, SweptAnswer> swept : anonymousAnswered.entrySet()) {
             String name = swept.getKey();
             String declared = "declared "
                 + declarationAudience(name) + ", ";
-            switch (declaration.verdictFor(name, swept.getValue())) {
-                case VIOLATES -> violations.add(name + " — " + declared
-                                                + "answered a caller with no session");
+            switch (declaration.verdictFor(name, swept.getValue().answered())) {
+                case VIOLATES -> {
+                    violations.add(name + " — " + declared + "answered a caller with no session");
+                    findingKeys.add(swept.getValue().key());
+                }
                 case ALLOWED -> allowed++;
                 case CLOSED -> closed++;
                 // The opposite finding from CLOSED and NOT a control working: a root the declaration
                 // says is public, refused, is a public booking page that has lost its read.
-                case REFUSED_THOUGH_PUBLIC -> publicButRefused.add(name + " — declared public, and the"
-                                                                   + " server refused a visitor");
+                case REFUSED_THOUGH_PUBLIC -> {
+                    publicButRefused.add(name + " — declared public, and the server refused a visitor");
+                    findingKeys.add(swept.getValue().key());
+                }
                 case NOT_JUDGED -> notJudged++;
                 case UNDECLARED -> { }   // listed on its own below, which is the refusal
             }
@@ -3557,17 +3752,26 @@ public final class KbsCliUiApplication extends Application {
         List<String> servedToAClient = new java.util.ArrayList<>();
         List<String> refusedThoughPermitted = new java.util.ArrayList<>();
         int closedToClients = 0, allowedToClients = 0;
+        java.util.Set<String> slotsWithNoArm = new java.util.LinkedHashSet<>();
         for (String name : askedByAClient) {
-            java.util.Map<String, Boolean> bySlot =
+            java.util.Map<String, SweptAnswer> bySlot =
                 answeredByClient.getOrDefault(name, java.util.Map.of());
-            for (java.util.Map.Entry<String, Boolean> slot : bySlot.entrySet()) {
+            for (java.util.Map.Entry<String, SweptAnswer> slot : bySlot.entrySet()) {
                 VisibilityDeclaration.Arm arm = sweptArms.get(slot.getKey());
+                if (arm == null)
+                    slotsWithNoArm.add(slot.getKey());
                 String who = slot.getKey() + (arm == null ? "" : " (" + arm.code() + ")");
-                switch (declaration.clientVerdictFor(name, slot.getValue(), arm)) {
-                    case SERVED_TO_A_CLIENT -> servedToAClient.add(name + " — declared "
-                        + declarationAudience(name) + ", which " + who + " is outside, and it answered");
-                    case REFUSED_THOUGH_PERMITTED -> refusedThoughPermitted.add(name + " — declared "
-                        + declarationAudience(name) + ", which " + who + " is inside, and it REFUSED");
+                switch (declaration.clientVerdictFor(name, slot.getValue().answered(), arm)) {
+                    case SERVED_TO_A_CLIENT -> {
+                        servedToAClient.add(name + " — declared " + declarationAudience(name)
+                                            + ", which " + who + " is outside, and it answered");
+                        findingKeys.add(slot.getValue().key());
+                    }
+                    case REFUSED_THOUGH_PERMITTED -> {
+                        refusedThoughPermitted.add(name + " — declared " + declarationAudience(name)
+                                                   + ", which " + who + " is inside, and it REFUSED");
+                        findingKeys.add(slot.getValue().key());
+                    }
                     case CLOSED_TO_CLIENTS -> closedToClients++;
                     case ALLOWED_TO_A_CLIENT -> allowedToClients++;
                     default -> { }
@@ -3643,10 +3847,39 @@ public final class KbsCliUiApplication extends Application {
             said.append("  This run STOPPED, so a root it never reached is missing from this rather"
                         + " than clean.");
         sweepDeclaredNote.setText(said.toString());
+
+        // WHY THIS RUN CANNOT BE CALLED CLEAN, in the operator's words rather than as a flag. Each of
+        // these is a way for a run to find nothing because it did not look, which is the one thing a
+        // green bar must never mean -- Theme.successBackground states the rule and this is where it
+        // bites: the absence of a finding is also what an unasked question looks like.
+        List<String> incomplete = new java.util.ArrayList<>();
+        if (partial)
+            incomplete.add("the run stopped part way");
+        if (sweptBroke > 0)
+            incomplete.add(sweptBroke + (sweptBroke == 1 ? " step" : " steps") + " broke in this tool");
+        if (anonymousAnswered.isEmpty())
+            incomplete.add("the signed-out caller was not swept");
+        if (askedByAClient.isEmpty())
+            incomplete.add("no signed-in caller was swept");
+        else if (!slotsWithNoArm.isEmpty())
+            incomplete.add("no arm was recorded for " + String.join(", ", slotsWithNoArm)
+                           + ", so only `none` and `server` were judged for "
+                           + (slotsWithNoArm.size() == 1 ? "it" : "them"));
+        if (!absent.isEmpty())
+            incomplete.add(absent.size() + (absent.size() == 1 ? " table the model names is"
+                           : " tables the model names are") + " not in the database");
+        if (!silentToClients.isEmpty())
+            incomplete.add(silentToClients.size() + " root(s) the declaration judges were neither"
+                           + " answered nor refused");
+
         // NO PLACEHOLDER IS SET HERE. addDeclaredSection emits a line even for an empty section and
         // the undeclared section is unconditional, so this list is never empty past this point -- a
         // placeholder set here could only ever be dead text claiming the declaration found nothing.
         // The one reachable placeholder is the early return above, for a run that recorded no answer.
+        return new DeclarationTally(findingKeys,
+                                    violations.size() + publicButRefused.size()
+                                    + servedToAClient.size() + refusedThoughPermitted.size(),
+                                    undeclared.size(), List.copyOf(incomplete));
     }
 
     /** A heading and its findings, or a single quiet line when there are none. */
