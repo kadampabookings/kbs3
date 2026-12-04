@@ -152,9 +152,10 @@ public final class Scenarios {
      */
     public static final Scenario CLIENT_READ_DENY = new Scenario(
         "client-read-deny",
-        "Every column and table ClientReadSecrets denies, asked over a real bus by a real signed-in"
-        + " client — plus the four reads no rule forbids, which must still answer. The only live check"
-        + " there is that the deny list reaches clients at all.",
+        "Every column and table the server denies to clients — ClientReadSecrets for the secrets,"
+        + " ClientReadUnusedTables for the tables no KBS3 client reads — asked over a real bus by a real"
+        + " signed-in client, plus the four reads no rule forbids, which must still answer. The only live"
+        + " check there is that the deny list reaches clients at all.",
         Scenario.Kind.RUN,
         Probes.all().stream().filter(Scenarios::aboutTheDenyList).toList(),
         List.of(BACK_OFFICE_SLOT),

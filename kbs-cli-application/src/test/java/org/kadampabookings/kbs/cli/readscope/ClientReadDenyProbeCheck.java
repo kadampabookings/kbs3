@@ -11,7 +11,11 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * That the deny-list probes still describe {@code ClientReadSecrets.declare()}, which is the authority.
+ * That the deny-list probes still describe what the server declares, which is the authority.
+ *
+ * <p>Two files declare: {@code ClientReadSecrets} (the columns whose disclosure is a way in) and
+ * {@code ClientReadUnusedTables} (the tables no KBS3 client reads). Both are read here, and a declaration
+ * in either with no probe beside it fails.
  *
  * <h3>What this is for, and what it deliberately cannot do</h3>
  *
@@ -68,19 +72,33 @@ public final class ClientReadDenyProbeCheck {
 
     public static void main(String[] args) throws Exception {
         Path root = Path.of(args.length > 0 ? args[0] : ".");
-        Path secrets = root.resolve("modality-fork/modality-crm/modality-crm-server-authz-required-plugin"
-                                    + "/src/main/java/one/modality/crm/server/services/authz"
-                                    + "/ClientReadSecrets.java");
+        Path authz = root.resolve("modality-fork/modality-crm/modality-crm-server-authz-required-plugin"
+                                  + "/src/main/java/one/modality/crm/server/services/authz");
+        // BOTH declaring files, because there are two and the second one arrived after this check did.
+        // A check that went on reading one of them would pass over sixteen denies with no probe behind
+        // them -- which is precisely the drift it was written to catch, in the one direction it could not
+        // see. Any file here that declares is read: a THIRD reason to deny a table will show up without
+        // anybody having to remember this line.
+        List<Path> sources = List.of(authz.resolve("ClientReadSecrets.java"),
+                                     authz.resolve("ClientReadUnusedTables.java"));
 
         section("The declarations are read out of declare(), not remembered");
-        check("the plugin source was found", Files.exists(secrets));
-        List<Declaration> declarations = declarationsIn(Files.exists(secrets)
-                                                        ? Files.readString(secrets) : "");
+        StringBuilder declaringSource = new StringBuilder();
+        for (Path source : sources) {
+            check(source.getFileName() + " was found", Files.exists(source));
+            if (Files.exists(source))
+                declaringSource.append(Files.readString(source)).append('\n');
+        }
+        List<Declaration> declarations = declarationsIn(declaringSource.toString());
         // A parse that silently found nothing would make every comparison below trivially true, which is
         // the shape of green this whole tool is written against. The floor is deliberately well under
         // today's count: it is here to catch a parser that stopped working, not to be a second tally.
-        check("and enough declarations were parsed out of it to be reading the real thing",
-              declarations.size() >= 15);
+        // A floor that would also fail if ONE of the two files stopped being read: ClientReadSecrets
+        // declares 22 and ClientReadUnusedTables 16, so either alone is under it. Still well under the
+        // 38 they make together -- it is here to catch a parser that stopped working, not to be a second
+        // tally that drifts into a lie the first time somebody adds a line.
+        check("and enough declarations were parsed out of them to be reading the real thing — "
+              + declarations.size(), declarations.size() >= 30);
         Set<String> enforced = new LinkedHashSet<>();
         Set<String> watched = new LinkedHashSet<>();
         for (Declaration declaration : declarations)

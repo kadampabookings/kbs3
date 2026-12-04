@@ -4,7 +4,13 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * One probe per declaration in {@code ClientReadSecrets.declare()}, asked over a real bus by a real client.
+ * One probe per declaration the server makes to {@code ClientReadDenyList}, asked over a real bus by a real
+ * client.
+ *
+ * <p>Two files declare, for two different reasons, and this catalogue mirrors both:
+ * {@code ClientReadSecrets} holds the columns whose disclosure is a way in, and
+ * {@code ClientReadUnusedTables} the sixteen tables no KBS3 client reads at all. The second is surface
+ * rather than secrecy; the probe it needs is the same shape either way, which is why they share a group.
  *
  * <h3>The gap these close</h3>
  *
@@ -21,9 +27,11 @@ import java.util.Map;
  * because each one calls {@code declare()} itself before looking.
  *
  * <p><b>Measured for the first time on 2026-12-03, against staging: all 17 passed</b> — 13 refused by the
- * deny list's own sentence and 4 answered. That run establishes three things for that deployment and only
- * for it: {@code declare()} is running, the inspector is registered, and every denied DQL field still maps
- * to the SQL column the list names — the last being the one no offline check can reach, since a rename on
+ * deny list's own sentence and 4 answered. (Seventeen was the whole group then; the unused-table denies
+ * bring it to 33, and they have not been measured anywhere yet.) That run establishes three things for
+ * that deployment and only for it: {@code declare()} is running, the inspector is registered, and every
+ * denied DQL field still maps to the SQL column the list names — the last being the one no offline
+ * check can reach, since a rename on
  * either side protects nothing while reading, in both files, exactly like a deny that works. The list is
  * populated at BOOT, per deployment, so production remains unasked and unproven.
  * See {@code docs/security/client-read-deny-probe-handover.md}.
@@ -77,8 +85,8 @@ import java.util.Map;
  * two watched columns that do appear here expect to be ANSWERED, and are the alarm for somebody promoting a
  * watch without deleting it.
  *
- * <p><b>{@code declare()} is the authority, not this list.</b> {@code ClientReadDenyProbeCheck} reads that
- * source and fails when a declaration has no probe, when a watched column has a refusal probe, or when a
+ * <p><b>{@code declare()} is the authority, not this list.</b> {@code ClientReadDenyProbeCheck} reads BOTH
+ * declaring sources and fails when a declaration has no probe, when a watched column has a refusal probe, or when a
  * probe names a column nothing declares — so this file cannot quietly go stale against it, which is the
  * failure mode of every hand-kept mirror.
  *
@@ -290,6 +298,90 @@ public final class ClientReadDenyProbes {
         + " tokens here that still authorise rather than merely disclose.",
         "select count(1) as n from VolunteeringDateProposal where actionToken != null");
 
+    // ===== the tables no KBS3 client reads, denied for surface rather than secrecy ===============
+    //
+    // ClientReadUnusedTables, not ClientReadSecrets: KBS2-only, deprecated and KBSX classes, closed so
+    // that no client ever starts reading one by accident. Nothing here is a secret and only `driver`
+    // touches a person at all, so the reason each is denied is one clause rather than a paragraph.
+    //
+    // EVERY ONE OF THESE IS THE EMPTY-TABLE TRAP, and that is why they are probed at all rather than
+    // trusted to a list that compiles. Eight of the sixteen read zero on staging -- three because they
+    // are empty, five because the anonymiser truncates them -- so a deny that never reached this
+    // deployment answers 0 and looks exactly like a deny that works.
+    // Invariant.REFUSED_FOR_EVERY_CALLER treats an answer of zero as a violation, which is the whole
+    // reason it can: the statement compiling at all is the failure.
+
+    /**
+     * One probe over a table {@code ClientReadUnusedTables.declare()} denies whole.
+     *
+     * <p>Built from a list rather than written out sixteen times, because the per-table judgement is
+     * the {@code why} and everything else about them is identical — the same statement shape, the same
+     * single invariant, the same signed-in caller. The entity name is spelled out beside the table rather
+     * than derived, so that a class whose SQL name is not its snake_case (there is none today) would be a
+     * line somebody writes rather than a silent no-op: {@code denyTable} matches what the compiler emits,
+     * and a deny on a table name that does not exist refuses nothing at all and says nothing about it.
+     */
+    private static Probe unusedTable(String table, String entity, String why) {
+        return denied(
+            table,
+            table.replace('_', '-') + "-table-denied",
+            "That " + table + " is refused WHOLE to clients. " + why + " Nothing in KBS3 reads it, which"
+            + " is why closing it costs nothing — and a denied table is refused at the FROM, before a"
+            + " column is looked at, so an ANSWER of any kind means the deny is not reaching this"
+            + " deployment. Zero included: most of these tables are empty.",
+            "select count(1) as n from " + entity);
+    }
+
+    /**
+     * The sixteen, in the order {@code ClientReadUnusedTables.declare()} declares them.
+     *
+     * <p>{@code authorization_scope} is NOT among them, and its absence is the one worth knowing about:
+     * it has no reader and no rows, and it came off the list because promoting
+     * {@code AuthorizationAssignment} to {@code bo} in the same change made
+     * {@code AuthorizationAssignment.scope} a live inbound foreign key. See
+     * {@code ClientReadUnusedTables}.
+     */
+    private static final List<Probe> UNUSED_TABLES = List.of(
+        unusedTable("accounting_account_type", "AccountingAccountType",
+                    "KBS2's accounting account types; KBS3 has no accounting screens."),
+        unusedTable("cart_message", "CartMessage",
+                    "KBS2's cart messaging, which KBS3's booking flow never adopted."),
+        unusedTable("cart_message_condition", "CartMessageCondition",
+                    "The conditions behind those KBS2 cart messages."),
+        unusedTable("option_condition", "OptionCondition",
+                    "KBS2's option conditions, 6,006 rows of booking-form logic KBS3 does not evaluate."),
+        unusedTable("package_item", "PackageItem",
+                    "KBS2 packages, whose Package root is left readable because Rate.package points at it."),
+        unusedTable("driver", "Driver",
+                    "KBS2's drivers: person_id plus three booleans over 45 rows, so this is one of the two"
+                    + " tables on this list that say something about somebody — which of 45 people drive,"
+                    + " and which of them manage. The other is session_user."),
+        unusedTable("session_agent", "SessionAgent",
+                    "A session model no KBS3 code reads or writes — and NOT mere bookkeeping: this one"
+                    + " holds user-agent strings, which are device fingerprints."),
+        unusedTable("session_application", "SessionApplication",
+                    "The same deprecated session model."),
+        unusedTable("session_connection", "SessionConnection",
+                    "The same deprecated session model."),
+        unusedTable("session_process", "SessionProcess",
+                    "The same deprecated session model."),
+        unusedTable("session_user", "SessionUser",
+                    "The same deprecated session model, and the second table here with an edge onto a"
+                    + " person: session_user_user_id_fkey references person(id), so these rows are"
+                    + " login-session history. No erasure routine reaches them."),
+        unusedTable("tag", "Tag",
+                    "A tagging feature that was never finished; empty. Every `Tag` in the client sources"
+                    + " is a Lucide icon or a JSX tag variable."),
+        unusedTable("tagged", "Tagged",
+                    "The other half of that unfinished tagging; empty."),
+        unusedTable("lt_test_event", "LtTestEvent",
+                    "KBSX load-test residue — KBS3 experimental, not KBS2 — and 10,209 rows of it."),
+        unusedTable("lt_test_set", "LtTestSet",
+                    "The set those load-test events belonged to."),
+        unusedTable("metrics", "Metrics",
+                    "Deprecated telemetry, 82,746 rows and the largest table here. The back office's"
+                    + " /monitor page asks the server's monitoring addresses instead."));
+
     // ===== the other half: reads no declared rule forbids, which must still answer ===============
 
     /**
@@ -385,14 +477,25 @@ public final class ClientReadDenyProbes {
         return Map.copyOf(WATCHED);
     }
 
-    /** Every probe in this group, in the order a run should read them. */
+    /**
+     * Every probe in this group, in the order a run should read them.
+     *
+     * <p>The secrets first, then the sixteen unused tables, then the reads that must still answer — so
+     * a run reads as the two declaring files do, and the pairs that catch a rule which has grown too wide
+     * come last rather than being buried in the middle of a long refusal list.
+     */
     public static List<Probe> all() {
-        return List.of(MAGIC_LINK_TABLE, GATEWAY_PARAMETER_TABLE,
-                       ACCOUNT_PASSWORD, ACCOUNT_SALT, ACCOUNT_RESET_TOKEN, SMTP_PASSWORD,
-                       PUSH_AUTH_KEY, PUSH_P256DH_KEY, BUNNY_API_KEY,
-                       INVITATION_TOKEN, PUSH_ENDPOINT, ARRIVAL_TOKEN, PROPOSAL_ACTION_TOKEN,
-                       ACCOUNT_TABLE_STILL_READABLE, INVITATION_TOKEN_STILL_TESTABLE,
-                       CART_UUID_WATCHED, MAIL_CONTENT_WATCHED);
+        List<Probe> secrets = List.of(MAGIC_LINK_TABLE, GATEWAY_PARAMETER_TABLE,
+                                      ACCOUNT_PASSWORD, ACCOUNT_SALT, ACCOUNT_RESET_TOKEN, SMTP_PASSWORD,
+                                      PUSH_AUTH_KEY, PUSH_P256DH_KEY, BUNNY_API_KEY,
+                                      INVITATION_TOKEN, PUSH_ENDPOINT, ARRIVAL_TOKEN,
+                                      PROPOSAL_ACTION_TOKEN);
+        List<Probe> served = List.of(ACCOUNT_TABLE_STILL_READABLE, INVITATION_TOKEN_STILL_TESTABLE,
+                                     CART_UUID_WATCHED, MAIL_CONTENT_WATCHED);
+        List<Probe> all = new java.util.ArrayList<>(secrets);
+        all.addAll(UNUSED_TABLES);
+        all.addAll(served);
+        return List.copyOf(all);
     }
 
     private ClientReadDenyProbes() {
