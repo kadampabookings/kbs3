@@ -191,6 +191,18 @@ public final class WindowCheckSupport {
         return field.get(on);
     }
 
+    /**
+     * A private STATIC of a window class — the marks and column indexes a check must not re-spell.
+     *
+     * <p>Read rather than copied: a check that wrote "✖" of its own would keep passing on the day
+     * somebody changed the glyph, which is the one thing it is there to notice.
+     */
+    public static Object staticField(Class<?> on, String name) throws Exception {
+        java.lang.reflect.Field field = on.getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(null);
+    }
+
     /** Hands a panel the answers a run would have measured, so a check needs no server. */
     public static void set(Object on, String name, Object value) throws Exception {
         java.lang.reflect.Field field = on.getClass().getDeclaredField(name);

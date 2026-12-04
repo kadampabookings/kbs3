@@ -2901,10 +2901,59 @@ public final class KbsCliUiApplication extends Application {
      * census column and {@code VisibilityMark} keep, for the reason {@code VisibilityMark}'s javadoc
      * gives. What this file decides is the WORDS and the mark, which is a rendering and not an opinion.
      */
-    private static final String[] SWEEP_COLUMNS = {"root", "caller", "answer", "visibility", "ms"};
+    // PACKAGE-PRIVATE, with SWEEP_VERDICT_COLUMN, SWEEP_ICON_COLUMN, SweptMark and sweepVerdictOf, for
+    // the same reason VISITOR_ITEM is: a check that re-spelled any of them would pass on the day one
+    // changed, which is the day it is needed. Nothing outside this package sees them.
+    static final String[] SWEEP_COLUMNS = {"root", "caller", "answer", "visibility", "ms"};
 
     /** Which of {@link #SWEEP_COLUMNS} carries the mark, found by name so reordering them cannot lie. */
-    private static final int SWEEP_VERDICT_COLUMN = List.of(SWEEP_COLUMNS).indexOf("visibility");
+    static final int SWEEP_VERDICT_COLUMN = List.of(SWEEP_COLUMNS).indexOf("visibility");
+
+    /**
+     * Which of {@link #SWEEP_COLUMNS} carries the ICON — the same one the class list draws.
+     *
+     * <p>Beside the NUMBER and not beside the root, for the reason the class list's own cell gives:
+     * the pair is one statement, "expected closed, read 49,667", and a glyph at the far left of the
+     * row would be read against the root's name instead. The two views now say the same thing in the
+     * same picture, which is what stops a reader from learning one vocabulary per panel.
+     */
+    static final int SWEEP_ICON_COLUMN = List.of(SWEEP_COLUMNS).indexOf("answer");
+
+    /**
+     * What one swept row needs to draw its mark — the inputs, not the picture.
+     *
+     * <h3>Why the inputs and not the {@link VisibilityMark.Mark}</h3>
+     *
+     * <p>Because a row is built on the SWEEP'S WORKER THREAD, and a Mark holds a live JavaFX Node.
+     * Constructing scene-graph objects off the FX thread is the kind of thing that works until the day
+     * it does not, and a sweep is 411 steps long. Held as four plain values and turned into a Mark by
+     * the cell factory, on the FX thread, at the moment the row is actually drawn.
+     *
+     * @param caller the slot, or null for the caller with no session — chosen exactly as
+     *               {@code sweepVerdictOf} chooses it, so the icon and the sentence beside it can
+     *               never take different branches of the declaration
+     */
+    record SweptMark(String entity, String caller, VisibilityDeclaration.Arm arm,
+                     SweepCensus.Answer answer) {
+
+        /**
+         * One step's inputs, with the ANONYMOUS probe mapped to the caller with no session.
+         *
+         * <p>A factory and not four arguments at the call site, because this mapping is the one place
+         * the icon could take a different branch of the declaration from the sentence beside it. The
+         * anonymous probe is asked by a signed-out caller whatever slot the step is labelled with —
+         * {@code sweepVerdictOf} switches on exactly the same flag, and a check pins the two together
+         * by calling this.
+         */
+        static SweptMark of(String entity, String slot, boolean anonymous,
+                            VisibilityDeclaration.Arm arm, SweepCensus.Answer answer) {
+            return new SweptMark(entity, anonymous ? null : slot, anonymous ? null : arm, answer);
+        }
+
+        VisibilityMark.Mark draw(VisibilityDeclaration declaration) {
+            return VisibilityMark.of(declaration, entity, caller, arm, answer);
+        }
+    }
 
     /**
      * Runs the sweep off the FX thread, into the results table and the diff.
@@ -2993,6 +3042,10 @@ public final class KbsCliUiApplication extends Application {
 
         long now = System.currentTimeMillis();
         List<String[]> rows = new java.util.ArrayList<>();
+        // KEYED ON THE ROW ARRAY, by IDENTITY, and not on its index. A TableView sorts its items list
+        // in place, so a cell's index is a position in whatever order the operator last clicked a
+        // header into -- an icon looked up by index would follow the sort and the number would not.
+        java.util.Map<String[], SweptMark> marks = new java.util.IdentityHashMap<>();
         int[] counted = {0, 0, 0};   // answered, refused, absent
         int total = sweepStepCount(entities.size(), slots);
         ServerEndpoint windowEndpoint = asked;
@@ -3020,8 +3073,17 @@ public final class KbsCliUiApplication extends Application {
                             counted[2]++;
                         else if (answer != null)
                             counted[1]++;
-                        rows.add(sweepRowOf(declaration, armOf(outcome.step().caller()),
-                                            outcome, answer));
+                        VisibilityDeclaration.Arm arm = armOf(outcome.step().caller());
+                        String[] row = sweepRowOf(declaration, arm, outcome, answer);
+                        rows.add(row);
+                        String entity = EntitySweep.entityOf(outcome.step().probe().name());
+                        // A step that is not a sweep probe gets no entry, so its cell draws no icon --
+                        // the declaration has nothing to say about it and a glyph would be an opinion
+                        // it does not hold.
+                        if (entity != null)
+                            marks.put(row, SweptMark.of(entity, outcome.step().caller(),
+                                                        outcome.step().probe().anonymous(),
+                                                        arm, answer));
                         int done = rows.size();
                         Platform.runLater(() -> sweepProgress.setText(
                             done + " of " + total + " counted — " + counted[0] + " answered, "
@@ -3032,7 +3094,7 @@ public final class KbsCliUiApplication extends Application {
                 failure = String.valueOf(e.getMessage());
             }
             String refusal = failure;
-            Platform.runLater(() -> finishSweep(view, rows, refusal, counted));
+            Platform.runLater(() -> finishSweep(view, rows, marks, refusal, counted));
         });
         worker.setDaemon(true);
         worker.start();
@@ -3067,9 +3129,9 @@ public final class KbsCliUiApplication extends Application {
      * <p>A step that measured NOTHING is marked unjudged and says so. It must not be blank: a blank cell
      * in a column where every other row carries a tick reads as the one thing it is not, agreement.
      */
-    private static String sweepVerdictOf(VisibilityDeclaration declaration, String entity,
-                                         boolean anonymous, VisibilityDeclaration.Arm arm,
-                                         SweepCensus.Answer answer) {
+    static String sweepVerdictOf(VisibilityDeclaration declaration, String entity,
+                                 boolean anonymous, VisibilityDeclaration.Arm arm,
+                                 SweepCensus.Answer answer) {
         if (entity == null)
             return "";   // not a sweep probe at all, so the declaration has nothing to say about it
         if (answer == null)
@@ -3112,7 +3174,9 @@ public final class KbsCliUiApplication extends Application {
     }
 
     /** Shows the run, then the diff against what was recorded for this host. */
-    private void finishSweep(ResultView view, List<String[]> rows, String refusal, int[] counted) {
+    private void finishSweep(ResultView view, List<String[]> rows,
+                             java.util.Map<String[], SweptMark> marks, String refusal,
+                             int[] counted) {
         results.getSelectionModel().select(view.tab);
         view.showRows();
         String tally = counted[0] + " answered, " + counted[1] + " refused, " + counted[2]
@@ -3123,7 +3187,8 @@ public final class KbsCliUiApplication extends Application {
             describe(view, "✖ " + refusal);
         } else {
             show(view, new Result(SWEEP_COLUMNS, rows, rows.size() + " step"
-                 + (rows.size() == 1 ? "" : "s") + " — " + tally, SWEEP_VERDICT_COLUMN));
+                 + (rows.size() == 1 ? "" : "s") + " — " + tally, SWEEP_VERDICT_COLUMN,
+                 SWEEP_ICON_COLUMN, java.util.Map.copyOf(marks)));
             settled(view, "sweep", refusal == null ? tally : "stopped at " + rows.size());
             describe(view, refusal == null
                 ? tally + "."
@@ -3623,6 +3688,58 @@ public final class KbsCliUiApplication extends Application {
                 // colour the theme gives them.
                 if (coloured)
                     setTextFill(empty || value == null ? Theme.plain() : markColour(value));
+            }
+        };
+    }
+
+    /**
+     * A value with the declaration's mark beside it — {@link #readableCell}'s job plus the icon.
+     *
+     * <h3>The same picture as the class list, from the same function</h3>
+     *
+     * <p>{@link VisibilityMark#of} draws it, which is the whole point: an icon built here from the
+     * verdict's WORDS would be a second reading of the declaration, and the two panels would drift the
+     * way a copied enforcing list once drifted from the list it copied. The shape says what was
+     * declared, the colour says whether the measurement agrees — and both are decided over there.
+     *
+     * <p><b>The value itself is not coloured</b>, for the class list's reason. 49,667 is a RECORD of
+     * what the server answered; painting it red would assert that the measurement is wrong, when what
+     * disagrees is the measurement and the declaration. The MARK carries the colour because the mark
+     * IS the comparison.
+     *
+     * <p>The tooltip is the row's own verdict sentence rather than the Mark's. They say the same thing,
+     * but the row's is the sentence already in the next column, and one wording per row is the
+     * difference between a tooltip that explains the icon and a second opinion about it.
+     */
+    private TableCell<String[], String> iconCell(Result result) {
+        Tooltip tooltip = new Tooltip();
+        tooltip.setWrapText(true);
+        tooltip.setMaxWidth(520);
+        return new TableCell<>() {
+            @Override
+            protected void updateItem(String value, boolean empty) {
+                super.updateItem(value, empty);
+                setText(empty ? null : value);
+                String[] row = getTableRow() == null ? null : getTableRow().getItem();
+                SweptMark swept = row == null ? null : result.icons().get(row);
+                if (empty || swept == null) {
+                    setGraphic(null);
+                } else {
+                    // BUILT PER UPDATE, not cached per row. A cell is recycled down the whole table as
+                    // it scrolls, and a Node can be in one place at a time — handing cells a shared
+                    // glyph is how a column ends up with one icon in it.
+                    setGraphic(swept.draw(declaration).glyph());
+                    setGraphicTextGap(6);
+                }
+                String said = row != null && result.verdictColumn() >= 0
+                              && result.verdictColumn() < row.length
+                              ? row[result.verdictColumn()] : value;
+                if (empty || said == null || said.isBlank())
+                    setTooltip(null);
+                else {
+                    tooltip.setText(said);
+                    setTooltip(tooltip);
+                }
             }
         };
     }
@@ -5084,12 +5201,23 @@ public final class KbsCliUiApplication extends Application {
     /**
      * @param verdictColumn the column whose cells carry a verdict mark and are coloured by it, or -1
      *                      for every ordinary result — which is all of them except a scenario run
+     * @param iconColumn    the column whose cells carry the declaration's ICON beside their value, or
+     *                      -1 — which is everything but a sweep, because nothing else on screen is a
+     *                      measurement the declaration has an expectation about
+     * @param icons         what to draw for each row of {@code iconColumn}, by row IDENTITY. A row
+     *                      with no entry draws no icon: that is a step the declaration cannot speak
+     *                      about, not a step it finds unobjectionable
      */
     private record Result(String[] headers, java.util.List<String[]> rows, String note,
-                          int verdictColumn) {
+                          int verdictColumn, int iconColumn,
+                          java.util.Map<String[], SweptMark> icons) {
 
         Result(String[] headers, java.util.List<String[]> rows, String note) {
             this(headers, rows, note, -1);
+        }
+
+        Result(String[] headers, java.util.List<String[]> rows, String note, int verdictColumn) {
+            this(headers, rows, note, verdictColumn, -1, java.util.Map.of());
         }
     }
 
@@ -5344,8 +5472,15 @@ public final class KbsCliUiApplication extends Application {
             column.setCellValueFactory(features -> new SimpleStringProperty(
                 index < features.getValue().length ? features.getValue()[index] : ""));
             boolean coloured = index == result.verdictColumn();
-            column.setCellFactory(ignored -> readableCell(coloured));
-            column.setPrefWidth(preferredWidth(result.headers[c], result.rows, c));
+            column.setCellFactory(index == result.iconColumn()
+                ? ignored -> iconCell(result)
+                : ignored -> readableCell(coloured));
+            // THE ICON IS WIDTH TOO. preferredWidth measures the text alone, so the column that gained
+            // a glyph asks for exactly what it asked for before and the widest number in it is then the
+            // one that gets truncated — the "49,6…" failure, in the column the icon was added to help
+            // read. The glyph plus its gap is a constant, so it is added as one.
+            column.setPrefWidth(preferredWidth(result.headers[c], result.rows, c)
+                                + (index == result.iconColumn() ? VisibilityMark.SIZE + 6 : 0));
             columns.add(column);
         }
         // ADDED TOGETHER, not one at a time. A constrained policy runs on every change to the column list,
