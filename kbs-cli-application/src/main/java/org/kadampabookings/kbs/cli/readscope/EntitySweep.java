@@ -42,7 +42,7 @@ import java.util.List;
  *
  * <h3>What a sweep costs, which is not nothing</h3>
  *
- * <p>139 entities against three callers plus anonymous is 556 counts, where the whole curated catalogue is
+ * <p>137 entities against three callers plus anonymous is 548 counts, where the whole curated catalogue is
  * about thirty. Some are counts over millions of rows: {@code Attendance} answers 6,717,081 and
  * {@code DocumentLine} 1,389,489. Timed rather than estimated — the signed-out half alone is four to six
  * seconds against staging over three runs, so the full four-caller run is tens of seconds there. Production

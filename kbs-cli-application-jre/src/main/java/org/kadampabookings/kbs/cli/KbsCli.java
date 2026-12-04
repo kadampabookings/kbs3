@@ -45,6 +45,7 @@ import org.kadampabookings.kbs.cli.readscope.Scenario;
 import org.kadampabookings.kbs.cli.readscope.ScenarioPlan;
 import org.kadampabookings.kbs.cli.readscope.ScenarioRunner;
 import org.kadampabookings.kbs.cli.readscope.SweepCensus;
+import org.kadampabookings.kbs.cli.readscope.VisibilityDeclaration;
 import org.kadampabookings.kbs.cli.readscope.Scenarios;
 
 import java.io.Console;
@@ -1066,6 +1067,12 @@ public final class KbsCli {
             throw new IllegalArgumentException("--anonymous-only and --signed-in-only contradict each"
                 + " other: one asks with no session, the other asks with one.");
 
+        // LOADED BEFORE THE SWEEP, not after it. The declaration is only USED at the end, and reading it
+        // there meant a typo in --declared threw once all 548 probes had run: minutes of server round
+        // trips, then an IllegalArgumentException, nothing compared and nothing recorded. The file is a
+        // 168-line resource, so there is no reason to pay for it late.
+        VisibilityDeclaration declaration = declarationFor(parsed);
+
         Path confDirectory = confDirectory(parsed);
         long now = System.currentTimeMillis();
         SessionCache cache = new SessionCache(confDirectory);
@@ -1143,6 +1150,9 @@ public final class KbsCli {
         // an operator watching the run needs, so only those are printed. A sweep that printed every step
         // would bury its own five interesting lines under a hundred and thirty-four dull ones.
         List<String> notable = new ArrayList<>();
+        // Entity -> did the signed-out probe answer. Only the signed-out half goes in here; see the
+        // comment at the point it is filled.
+        Map<String, Boolean> anonymousAnswered = new LinkedHashMap<>();
         int[] absent = {0};
         int[] tally = new int[4];   // asked, refused, skipped, failed
         List<ScenarioRunner.Outcome> outcomes = ScenarioRunner.run(
@@ -1159,6 +1169,18 @@ public final class KbsCli {
                 SweepCensus.Answer answer = SweepCensus.answerFor(outcome, now);
                 if (answer != null)
                     current.put(key, answer);
+                // The declaration judges the SIGNED-OUT half only, so only that half is collected -- the
+                // reason is in VisibilityDeclaration: a caller slot is a label the operator typed, and the
+                // server cannot tell a front office from a back office either. ASKED and REFUSED are the
+                // two states that mean something here; a step that was skipped or broke was not asked, and
+                // recording it as "did not answer" would read as a closed root.
+                if (outcome.step().probe().anonymous()) {
+                    String swept = EntitySweep.entityOf(outcome.step().probe().name());
+                    if (swept != null && outcome.status() == ScenarioRunner.Status.ASKED)
+                        anonymousAnswered.put(swept, Boolean.TRUE);
+                    else if (swept != null && outcome.status() == ScenarioRunner.Status.REFUSED)
+                        anonymousAnswered.put(swept, Boolean.FALSE);
+                }
                 switch (outcome.status()) {
                     case REFUSED -> notable.add("  " + outcome.step().probe().name() + "  "
                                                 + answer.value());
@@ -1192,6 +1214,87 @@ public final class KbsCli {
             + broke + " broke.");
         System.out.println();
 
+        // AGAINST THE DECLARATION, which answers a different question from the census below. The census
+        // says what MOVED; a root that was wrongly open last month and is wrongly open now reads as
+        // UNCHANGED there, so the instrument goes quiet on exactly the standing faults. This says what is
+        // WRONG. It reports and never fails -- turning the standing violations into assertions would make
+        // the tool permanently red, which is the "asserting a working page shut" mistake in another hat.
+        // The ONE refusal is a class the model holds and the declaration does not: that is "nobody has
+        // said", which is unambiguous, and is how Food and FoodGroup sat in the model unexamined.
+        boolean undeclaredRefusal = false;
+        if (!anonymousAnswered.isEmpty()) {
+            String override = parsed.value("declared", null);
+            Set<String> undeclared = declaration.undeclared(entities);
+            List<String> violations = new ArrayList<>();
+            int allowed = 0, closed = 0, notJudgedRefused = 0, notJudgedAnswered = 0;
+            List<String> publicButRefused = new ArrayList<>();
+            for (Map.Entry<String, Boolean> swept : anonymousAnswered.entrySet()) {
+                VisibilityDeclaration.Entry declared = declaration.entryFor(swept.getKey());
+                switch (declaration.verdictFor(swept.getKey(), swept.getValue())) {
+                    case VIOLATES -> violations.add("  " + swept.getKey() + "  declared "
+                        + declared.read().name().toLowerCase().replace('_', '-')
+                        + ", answered a caller with no session");
+                    case ALLOWED -> allowed++;
+                    case CLOSED -> closed++;
+                    // The opposite finding from CLOSED, and it used to be folded into it: a root the
+                    // declaration says is PUBLIC, refused. That is a public booking page losing its
+                    // read, reported as "declared narrower and refused" -- the control working.
+                    case REFUSED_THOUGH_PUBLIC -> publicButRefused.add("  " + swept.getKey()
+                        + "  declared public, and the server refused a caller with no session");
+                    // SPLIT, because the first run of this said "0 refused" on a run that had just
+                    // printed five refusals three lines above. All five scoped roots -- Document,
+                    // Person, FrontendAccount, MagicLink, GatewayParameter -- are declared `reviewed`,
+                    // so a single not-judged tally swallowed every refusal the controls actually made
+                    // and the summary read as though nothing was closed. A line that contradicts the
+                    // run it belongs to is worse than no line.
+                    case NOT_JUDGED -> {
+                        if (swept.getValue()) notJudgedAnswered++; else notJudgedRefused++;
+                    }
+                    case UNDECLARED -> { } // counted by undeclared() above, which refuses below
+                }
+            }
+            System.out.println("Against the declaration (" + declaration.size() + " classes, "
+                + (override == null ? "bundled" : override) + "):");
+            if (violations.isEmpty())
+                System.out.println("  no root answered a caller with no session that the declaration"
+                                   + " says should not.");
+            else {
+                System.out.println("  " + violations.size() + " root(s) answered a caller with no session"
+                    + " that the declaration says should not:");
+                violations.forEach(System.out::println);
+            }
+            if (!publicButRefused.isEmpty()) {
+                System.out.println("  " + publicButRefused.size() + " root(s) declared public that the"
+                    + " server REFUSED -- the public pages reading them do not work:");
+                publicButRefused.forEach(System.out::println);
+            }
+            System.out.println("  " + allowed + " declared public and answered, " + closed
+                + " declared narrower and refused, "
+                + (notJudgedRefused + notJudgedAnswered) + " governed by their own rule and not judged"
+                + " here (" + notJudgedRefused + " refused, " + notJudgedAnswered + " answered).");
+            // A count of zero is an ANSWER, and on staging it usually means the anonymiser emptied the
+            // table rather than that the root is closed. Said once, here, rather than left to be assumed.
+            System.out.println("  A count of zero is still an answer: on an anonymised copy an empty table"
+                               + " reads the same as a closed root, and is not one.");
+            System.out.println();
+            if (!undeclared.isEmpty()) {
+                System.out.println(undeclared.size() + " class(es) in the model have no row in the"
+                    + " declaration, so nobody has said what may read them: "
+                    + String.join(", ", undeclared) + ". Add a row per class to "
+                    + VisibilityDeclaration.RESOURCE_NAME + " beside VisibilityDeclaration, then re-run.");
+                // NOT a return. It used to be, and it threw the run away: a single missing row meant the
+                // census was never compared and --record never ran, so a root that had OPENED since the
+                // last census went unreported because an unrelated class had no judgement. The refusal is
+                // kept -- it is still exit 2 -- but it is applied at the end, after the census work.
+                undeclaredRefusal = true;
+            }
+            Set<String> stale = declaration.stale(Set.copyOf(entities));
+            if (!stale.isEmpty())
+                System.out.println("The declaration names " + stale.size() + " class(es) the model no"
+                    + " longer holds, which is a stale row rather than an open root: "
+                    + String.join(", ", stale) + ".\n");
+        }
+
         SweepCensus census = new SweepCensus(confDirectory, host);
         Map<String, SweepCensus.Answer> recorded = census.load();
         if (recorded.isEmpty()) {
@@ -1215,12 +1318,12 @@ public final class KbsCli {
                     + (host == null ? "this host" : host) + " before, so this run is the first census"
                     + " rather than a comparison: " + current.size() + " answers in " + census.file()
                     + ". The next run is the one that can report movement.");
-                return EXIT_OK;
+                return undeclaredRefusal ? EXIT_ERROR : EXIT_OK;
             }
             System.out.println("Nothing recorded for " + (host == null ? "this host" : host)
                 + " yet, so there is nothing to compare this run with. Re-run with --record to make this"
                 + " the census the next run is judged against: " + census.file() + ".");
-            return EXIT_NOTHING_EVALUATED;
+            return undeclaredRefusal ? EXIT_ERROR : EXIT_NOTHING_EVALUATED;
         }
 
         List<SweepCensus.Difference> differences = SweepCensus.diff(recorded, current);
@@ -1288,7 +1391,37 @@ public final class KbsCli {
                                + " whatever the diff says.");
             return EXIT_ERROR;
         }
+        if (undeclaredRefusal)
+            return EXIT_ERROR;
         return moved.isEmpty() ? EXIT_OK : EXIT_VIOLATED;
+    }
+
+    /**
+     * The declaration this run judges against: the one bundled with the tool, or the working copy
+     * {@code --declared} names.
+     *
+     * <p><b>There is no filesystem default</b>, and that is the whole reason the declaration is a resource
+     * rather than a file beside the census. A default path that might not exist would let a sweep skip the
+     * join and print a clean run — the shape this project paid for in {@code DeviceLoginApprovalUrlCheck}
+     * and {@code AnonymousQueryCheck}, where something that could not run reported that nothing was wrong.
+     * Bundled, it is present or the build is broken, and a broken build says so.
+     *
+     * <p>{@code --declared} exists for one situation: somebody classifying, who wants this run to read the
+     * file they are editing rather than the copy the last {@code mvn compile} put in {@code target/classes}.
+     * A path that does not resolve is refused here rather than falling back to the bundled copy, because
+     * falling back would answer a question nobody asked.
+     */
+    private static VisibilityDeclaration declarationFor(CliArgs parsed) throws IOException {
+        String override = parsed.value("declared", null);
+        if (override == null)
+            return VisibilityDeclaration.bundled();
+        Path file = Path.of(override);
+        if (!Files.isRegularFile(file))
+            throw new IllegalArgumentException("--declared " + override + " is not a file. Drop the option"
+                + " to use the declaration bundled with the tool.");
+        try (BufferedReader reader = Files.newBufferedReader(file)) {
+            return VisibilityDeclaration.parse(reader);
+        }
     }
 
     /** What the scenario would ask, and what it would not — the half that needs no server. */
@@ -3050,6 +3183,7 @@ public final class KbsCli {
         Map.entry("sweep", withoutCaller(Map.ofEntries(
             Map.entry("as", Arity.REPEATABLE), Map.entry("dry-run", Arity.FLAG),
             Map.entry("record", Arity.FLAG), Map.entry("all", Arity.FLAG),
+            Map.entry("declared", Arity.OPTION),
             Map.entry("anonymous-only", Arity.FLAG), Map.entry("signed-in-only", Arity.FLAG)))),
         Map.entry("probe", common(Map.ofEntries(
             Map.entry("caller", Arity.OPTION), Map.entry("limit", Arity.OPTION),
@@ -3690,8 +3824,18 @@ public final class KbsCli {
                            --anonymous-only asks with no session at all, which needs --server.
                            --record makes this run the census the next one is judged against. Do
                            that once the findings have been looked at, not before.
+                           Each root is also reported against the DECLARATION bundled with the
+                           tool - who every class is supposed to be readable by - so a root that
+                           is open and always was shows up, where the census only reports what
+                           moved. Only the signed-out answer is judged, because a caller slot is
+                           a label you typed. A class the model holds and the declaration does
+                           not exits 2: that is "nobody has said", not a judgement.
+                           --declared <file> reads a working copy instead of the bundled one,
+                           for while you are classifying.
                            --all also lists the drift, new entities and no-longer-asked ones.
-                           A run of minutes: 139 entities, some over millions of rows. OPENED,
+                           Tens of seconds against staging - 137 entities, some over millions of
+                           rows; 548 steps in 37s on 2026-12-04. Production has more rows and
+                           live traffic, and has not been timed. OPENED,
                            CLOSED, WIDENED and RECLASSIFIED are findings and exit 1; a count that
                            merely drifted is traffic and is only counted - on a live server people
                            are booking, and a diff that is always loud is one nobody reads.

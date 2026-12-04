@@ -22,7 +22,19 @@
          What that costs is honest: this module no longer compiles for a target without java.nio.file, so
          a BROWSER page could not render it as it stands and would need its own store behind the same
          value model. The diff, the change kinds and what a run records (answerFor) are pure and would go
-         across unchanged; only load and record would not. Process control stays next door. -->
+         across unchanged; only load and record would not. Process control stays next door.
+
+         A SECOND EXCEPTION, named rather than slipped in beside the first: VisibilityDeclaration reads a
+         resource, domain-class-visibility.tsv, which ships beside it. It is here and not in the executable
+         for the reason the census is -- the window and the terminal must judge against the same
+         declaration, and a second copy of a classification is a classification with one copy that rots.
+         Bundling it is also what removes the failure a file would have: there is no path to pass and no
+         working directory to depend on, so a sweep cannot silently skip the join and report a clean run.
+
+         The cost is the same cost, and smaller: getResourceAsStream does not exist on a browser target
+         either, so a page would need the declaration handed to it rather than read. Parsing is already
+         separated from loading for exactly that -- VisibilityDeclaration.parse takes a Reader and knows
+         nothing about where the text came from, so only bundled() would not go across. -->
 
     <exported-packages>
         <source-packages/>
