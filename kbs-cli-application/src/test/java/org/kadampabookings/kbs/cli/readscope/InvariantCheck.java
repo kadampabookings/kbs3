@@ -24,7 +24,19 @@ import org.kadampabookings.kbs.cli.readscope.Invariant.Verdict;
  *   <li>{@code EQUAL_WHERE_GRANTED} — 11 November: 249 conversations to 0.</li>
  *   <li>{@code OWN_ROWS_ONLY} — the member arm reading the whole table.</li>
  *   <li>{@code UNCHANGED_FOR_EVERY_CALLER} — enforcement leaking past the roots it names.</li>
+ *   <li>{@code REFUSED_FOR_EVERY_CALLER} — a column deny that is not reaching clients. It fails on an
+ *       ANSWER of any size, zero included, because a deny is a refusal at compile time.</li>
+ *   <li>{@code SERVED_WHERE_NO_RULE_FORBIDS} — a declaration that reaches further than it says, which is
+ *       an outage rather than a leak and therefore invisible to every relation above.</li>
  * </ul>
+ *
+ * <h3>WHICH refusal, which is the half a boolean cannot carry</h3>
+ *
+ * <p>Three sentences refuse a client read and they mean different things. Two of the three turn up at a
+ * deny probe looking like success — a lapsed session refusing a closed root, and the guard refusing every
+ * query on a server because nothing can check them — so the relations that assert a refusal take the
+ * REASON and answer "not proven" for the wrong one. The assertions below are mostly about that: a probe
+ * that goes green when the server is least able to answer is worse than no probe.
  *
  * <p><b>Probed by deletion:</b> each relation's comparison was removed in turn and this check failed each
  * time; all were restored. Removing the null-baseline guards turned four checks into NullPointerExceptions
@@ -181,6 +193,104 @@ public class InvariantCheck {
               && Measurement.refused("p", "c").unscopedCount() == null);
         check("and an ordinary measurement of zero is untouched",
               holds(Invariant.NEVER_WIDER, measurement(0, 10L, null)));
+
+        System.out.println();
+        System.out.println("A COLUMN DENY: refused, by the deny list, whoever asked");
+        Measurement byTheDenyList = Measurement.refused("p", "c", ReadPolicy.Refusal.CLIENT_READ_DENIED);
+        Measurement noSession = Measurement.refused("p", "c", ReadPolicy.Refusal.NO_SESSION);
+        Measurement uncheckable = Measurement.refused("p", "c", ReadPolicy.Refusal.UNCHECKABLE);
+        check("the deny list's own refusal is the pass",
+              holds(Invariant.REFUSED_FOR_EVERY_CALLER, byTheDenyList));
+        // The failure this relation is for: declare() stopped running on 2026-10-30 and production found
+        // out. An answer of ANY size means the statement compiled, so zero is not a weaker pass.
+        check("an answer is the violation, however large",
+              violated(Invariant.REFUSED_FOR_EVERY_CALLER, measurement(59714, null, null)));
+        check("and an answer of ZERO is the same violation — a deny refuses at compile time",
+              violated(Invariant.REFUSED_FOR_EVERY_CALLER, measurement(0, null, null)));
+        check("a no-session refusal proves nothing: these probes are asked by a signed-in caller",
+              notEvaluated(Invariant.REFUSED_FOR_EVERY_CALLER, noSession));
+        check("and says to suspect the run",
+              Invariant.REFUSED_FOR_EVERY_CALLER.evaluate(noSession).detail().contains("run"));
+        // The inversion worth the line: the guard refuses everything it cannot check, so this refusal
+        // is greenest exactly when the server is answering nothing at all.
+        check("nor does the guard's fail-closed refusal",
+              notEvaluated(Invariant.REFUSED_FOR_EVERY_CALLER, uncheckable));
+        check("nor a refusal nobody recorded a reason for",
+              notEvaluated(Invariant.REFUSED_FOR_EVERY_CALLER, Measurement.refused("p", "c")));
+
+        System.out.println();
+        System.out.println("AND THE PAIR: a read no rule forbids must still answer");
+        check("an answer is the pass, whatever it counts",
+              holds(Invariant.SERVED_WHERE_NO_RULE_FORBIDS, measurement(0, null, null))
+              && holds(Invariant.SERVED_WHERE_NO_RULE_FORBIDS, measurement(1204, null, null)));
+        check("a deny-list refusal is the violation — a declaration reaching further than it says",
+              violated(Invariant.SERVED_WHERE_NO_RULE_FORBIDS, byTheDenyList));
+        check("a no-session refusal is not: that is a run with no session, not a rule gone wide",
+              notEvaluated(Invariant.SERVED_WHERE_NO_RULE_FORBIDS, noSession));
+        check("and neither is the guard's",
+              notEvaluated(Invariant.SERVED_WHERE_NO_RULE_FORBIDS, uncheckable));
+
+        System.out.println();
+        System.out.println("The closed-root canary no longer accepts a refusal from somewhere else");
+        // It used to accept any refusal at all, which was safe while there was only one. With three, a
+        // Person read refused by the deny list or by the guard would have read as proof that the root is
+        // still closed -- evidence about something else entirely, under this probe's heading.
+        check("the no-session policy's refusal is still the pass",
+              holds(Invariant.REFUSED_WITHOUT_A_SESSION, noSession));
+        check("and an unrecorded refusal still is, for the paths that cannot say",
+              holds(Invariant.REFUSED_WITHOUT_A_SESSION, Measurement.refused("p", "c")));
+        check("but a deny-list refusal says nothing about this root",
+              notEvaluated(Invariant.REFUSED_WITHOUT_A_SESSION, byTheDenyList));
+        check("and neither does the guard's",
+              notEvaluated(Invariant.REFUSED_WITHOUT_A_SESSION, uncheckable));
+        check("an ANSWER is still the violation it always was",
+              violated(Invariant.REFUSED_WITHOUT_A_SESSION, measurement(0, null, null)));
+
+        System.out.println();
+        System.out.println("Nor does the EXPOSURE probe go green because the server stopped answering");
+        // The four probes carrying this relation stand red over an open hole: booker-details, history,
+        // mails and money-transfers without a session. Accepting the guard's refusal would flip all four
+        // to HOLDS on a server answering nothing at all -- read as "the exposure is closed", which is the
+        // inversion the whole arc exists to prevent. It is the same correction as the canary above, in
+        // the opposite direction, and it was missed when that one was made.
+        check("a statement the guard could not check is NOT evidence that nothing was read",
+              notEvaluated(Invariant.NOTHING_WITHOUT_A_SESSION, uncheckable));
+        check("and the detail sends the operator at the server rather than at the root",
+              Invariant.NOTHING_WITHOUT_A_SESSION.evaluate(uncheckable).detail().contains("enforcement"));
+        check("the no-session refusal IS the stronger pass, as it always was",
+              holds(Invariant.NOTHING_WITHOUT_A_SESSION, noSession));
+        check("so is a deny-list refusal -- a rule about this data, and the caller got none of it",
+              holds(Invariant.NOTHING_WITHOUT_A_SESSION, byTheDenyList));
+        check("and an unrecorded refusal stays the pass the two-argument factory expresses",
+              holds(Invariant.NOTHING_WITHOUT_A_SESSION, Measurement.refused("p", "c")));
+        check("a count of 0 holds it, and a count above 0 violates it, untouched",
+              holds(Invariant.NOTHING_WITHOUT_A_SESSION, measurement(0, null, null))
+              && violated(Invariant.NOTHING_WITHOUT_A_SESSION, measurement(487_561, null, null)));
+
+        System.out.println();
+        System.out.println("A reason belongs to a refusal, and nowhere else");
+        check("an answered read cannot carry one",
+              refuses(() -> new Measurement("p", "c", 3, null, null, false,
+                                            ReadPolicy.Refusal.CLIENT_READ_DENIED)));
+        check("while a refusal with no reason is still buildable — some paths cannot say",
+              Measurement.refused("p", "c").refusal() == null);
+        check("and the factory carries the one it was given",
+              byTheDenyList.refusal() == ReadPolicy.Refusal.CLIENT_READ_DENIED);
+
+        System.out.println();
+        System.out.println("Which relations need an unscoped baseline, stated rather than inferred");
+        check("the four that compare counts do",
+              Invariant.NEVER_WIDER.needsUnscopedBaseline()
+              && Invariant.EQUAL_WHERE_GRANTED.needsUnscopedBaseline()
+              && Invariant.OWN_ROWS_ONLY.needsUnscopedBaseline()
+              && Invariant.UNCHANGED_FOR_EVERY_CALLER.needsUnscopedBaseline());
+        check("and the ones that assert a refusal or a zero do not",
+              !Invariant.REFUSED_FOR_EVERY_CALLER.needsUnscopedBaseline()
+              && !Invariant.SERVED_WHERE_NO_RULE_FORBIDS.needsUnscopedBaseline()
+              && !Invariant.NOTHING_WITHOUT_A_SESSION.needsUnscopedBaseline()
+              && !Invariant.REFUSED_WITHOUT_A_SESSION.needsUnscopedBaseline()
+              && !Invariant.BOUNDED_READ_STILL_ANSWERS.needsUnscopedBaseline()
+              && !Invariant.EMPTY_WHERE_NOT_GRANTED.needsUnscopedBaseline());
 
         System.out.println();
         System.out.println("InvariantCheck: " + pass + " passed, " + fail + " failed");

@@ -167,6 +167,21 @@ final class Theme {
         return DARK.get() ? Color.web("#F87171") : Color.web("#B3261E");
     }
 
+    /**
+     * A mark that is a DECLARATION with no measurement behind it — drawn, and drawn quiet.
+     *
+     * <p>Derived from {@link #muted()} rather than picked beside it, so the grey of an unmeasured lock
+     * and the grey of the number next to it cannot drift apart.
+     *
+     * <p>It exists because of the rule {@link #successBackground} states: marking only what is BAD
+     * teaches people to read the absence of red as success, and the absence of red is also what a run
+     * that measured nothing looks like. A root nobody has swept on this host has a declared shape and
+     * no verdict, and showing it in green would invent one.
+     */
+    static Color mutedMark() {
+        return Color.web(muted());
+    }
+
     /** The hairline above the result bar and down the side of the tool bar. */
     static String hairline() {
         return DARK.get() ? "#282828" : "#d0d0d0";
@@ -201,9 +216,20 @@ final class Theme {
         return DARK.get() ? "#6FA8DC" : "#3D7EB5";
     }
 
-    /** Secondary text — the browser's caveat, and anything else deliberately quieter. */
+    /**
+     * Secondary text — the browser's caveat, and anything else deliberately quieter.
+     *
+     * <p>Quieter, not unreadable. #9aa0a6 on the panel's #3c3f41 measures 4.02:1, under the 4.5:1 WCAG
+     * AA asks of body text, and these labels are body text: they are the sentences explaining what a
+     * sweep costs and which census a record would go into. #a6acb2 measures 4.63:1 on that background
+     * and 5.9:1 on the #2b2b2b of the lists and the editor, while staying clearly below the #BBBBBB of
+     * ordinary text — which is the whole job of a muted colour.
+     *
+     * <p>Measured off screenshots rather than reasoned about, because the first version of this was
+     * reasoned about and the sentences came out at 1.42:1.
+     */
     static String muted() {
-        return DARK.get() ? "#9aa0a6" : "#555555";
+        return DARK.get() ? "#a6acb2" : "#555555";
     }
 
     /**

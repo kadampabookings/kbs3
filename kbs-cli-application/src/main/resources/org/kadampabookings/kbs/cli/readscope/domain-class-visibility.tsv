@@ -1,0 +1,168 @@
+# The declared visibility of every domain class: who may READ it from a client.
+#
+# This file is the DECLARATION - what SHOULD be reachable. It is not a measurement, and it holds
+# nothing that is derivable from somewhere else. The sweep (scripts/kbs sweep) reads it and reports
+# each root against what the server actually answered; scripts/read-scope-visibility-join.py in the
+# aggregate joins the two into docs/security/read-scope-visibility-join.md, which is generated.
+#
+# It carried a `write` column once, taken from FrontOfficeTablesWritePolicy.FRONT_OFFICE_ENTITIES.
+# That was a COPY of an enforcing list in another repository: add an entity to that whitelist and
+# this file would have disagreed with the policy that actually refuses writes, with nothing to
+# notice. The report gets it from the policy source instead. The rule the removal came from: a
+# hand-maintained file carries judgements, never something a machine can derive.
+#
+# read   public | g | fo | bo | super | server | none | reviewed
+#          public   a caller with no session may read it
+#          g        a guest (the cart-keyed principal)
+#          fo       a signed-in front-office member
+#          bo       the back office only
+#          super    platform super administrators only
+#          server   no client at all; the server reads it on a caller's behalf
+#          none     nothing in KBS3 reads it
+#          reviewed governed by its own read rule (a scope, the deny list); the note names it,
+#                   and neither the sweep nor the report second-guesses it
+# bounded  -      reads need not be bound to anything
+#          yes    reads must bind to the caller or to a key
+#          token  reads bind on a single-use token
+#
+# Every class in the domain model has exactly one row; VisibilityDeclarationCheck refuses a class
+# with no row and a value outside either vocabulary, so neither a model change nor a typo passes.
+#
+class	read	bounded	note
+AccountingAccount	none	-	KBS2 only - not used by KBS3.
+AccountingAccountType	none	-	KBS2 only - not used by KBS3.
+Activity	none	-	KBS2 only - not used by KBS3.
+ActivityState	none	-	Legacy KBS3 class, no longer used; its one reader is commented out. Removable from the domain model.
+AllocationRule	bo	-	
+Attendance	fo	-	
+AuthorizationAssignment	bo	-	Deprecated, and still READ: the legacy back-office profile panel shows a user their roles with {class: 'AuthorizationAssignment'} (ModalityClientProfilePanel, a plugin-module of kbs-backoffice-application). Declared `none` until 2026-12-04, when it was proposed for a table deny and the client sources said otherwise. The reader is itself deprecated and due for removal; when it goes, this row returns to `none` and the table joins the ClientReadUnusedTables deny list — postponed 2026-12-04, not dropped.
+AuthorizationManagement	bo	-	Deprecated, and still READ: reached by the same profile panel through `management.manager.fullName`, so a table deny on it would refuse a query rooted at AuthorizationAssignment. Declared `none` until 2026-12-04. The reader is itself deprecated and due for removal; when it goes, this row returns to `none` and the table joins the ClientReadUnusedTables deny list — postponed 2026-12-04, not dropped.
+AuthorizationOrganizationAdmin	server	-	
+AuthorizationOrganizationUserAccess	bo	-	
+AuthorizationRole	bo	-	
+AuthorizationRoleOperation	bo	-	
+AuthorizationRule	bo	-	
+AuthorizationScope	none	-	Deprecated; removable from the domain model.
+AuthorizationSuperAdmin	server	-	
+Book	public	-	
+BookablePeriod	bo	-	Deprecated, and still READ: scheduled-item generation names it in `!exists(select BookablePeriod where startScheduledItem=si or endScheduledItem=si)` (generation-queries.ts). Nothing holds a foreign key TO it, so the model calls it unreachable and only the client sources say otherwise. Declared `none` until 2026-12-04. The reader is itself deprecated and due for removal; when it goes, this row returns to `none` and the table joins the ClientReadUnusedTables deny list — postponed 2026-12-04, not dropped.
+BookingForm	public	-	
+BookingFormLayout	none	-	KBS2 only - not used by KBS3.
+BracketPattern	bo	-	Read by the back-office letters editor (letter-constants.ts). The server renders brackets too.
+Buddha	public	-	
+Building	bo	-	
+BuildingZone	bo	-	
+Cart	reviewed	token	Governed by its own read rule. Anonymous reads bind on cart.uuid (resume-payment, cart existence probe).
+CartMessage	none	-	KBS2 only - not used by KBS3.
+CartMessageCondition	none	-	KBS2 only - not used by KBS3.
+Channel	server	-	
+ChatMessage	reviewed	-	Governed by its own read rule. In FrontOfficeTablesWritePolicy.FRONT_OFFICE_ENTITIES.
+ChatMessageReaction	reviewed	-	Governed by its own read rule. In FrontOfficeTablesWritePolicy.FRONT_OFFICE_ENTITIES.
+ChatPresence	reviewed	-	Governed by its own read rule. In FrontOfficeTablesWritePolicy.FRONT_OFFICE_ENTITIES.
+Continent	public	-	
+Conversation	reviewed	-	Governed by its own read rule. In FrontOfficeTablesWritePolicy.FRONT_OFFICE_ENTITIES.
+ConversationParticipant	reviewed	-	Governed by its own read rule. In FrontOfficeTablesWritePolicy.FRONT_OFFICE_ENTITIES.
+Country	public	-	
+Currency	public	-	
+DateInfo	bo	-	KBS2's table, and still READ by KBS3: ten active `filter` rows store DQL naming it, and the registration bookings screen selects those whereClauses and runs them (use-booking-filters.ts). Stored DQL is a reader no grep over the sources can find. Declared `none` until 2026-12-04. The reader is itself deprecated and due for removal; when it goes, this row returns to `none` and the table joins the ClientReadUnusedTables deny list — postponed 2026-12-04, not dropped.
+DayTemplate	bo	-	
+DevIssue	super	-	
+Document	reviewed	yes	Governed by its own read rule. NoPrincipalReadPolicy.BOUNDED_ONLY_ROOTS: a caller with no session must bind.
+DocumentLine	g	-	
+Driver	none	-	KBS2 only - not used by KBS3.
+Error	none	-	Written by the front office; no client reads it (DBeaver only so far).
+Event	public	-	
+EventPart	public	-	
+EventPhase	public	-	
+EventPhaseCoverage	public	-	
+EventSelection	public	-	
+EventTheme	public	-	
+EventType	public	-	
+Filter	bo	-	
+FrontendAccount	reviewed	-	Governed by its own read rule.
+GatewayCompany	reviewed	-	Governed by its own read rule.
+GatewayParameter	reviewed	-	Governed by its own read rule.
+History	bo	-	Generated server-side by HistoryRecorder in the document submit path; the back office also inserts rows directly. Not in the front-office write whitelist.
+Image	none	-	KBS2 only - not used by KBS3.
+Invitation	fo	-	
+Issue	public	-	
+Item	public	-	
+ItemFamily	public	-	
+ItemFamilyPolicy	public	-	
+ItemPolicy	public	-	
+KdmCenter	server	-	
+Label	public	-	In FrontOfficeTablesWritePolicy.FRONT_OFFICE_ENTITIES.
+Language	public	-	
+Letter	bo	-	
+LetterType	bo	-	
+List	bo	-	
+ListItem	bo	-	
+LtTestEvent	none	-	Deprecated; removable from the domain model. KBSX (KBS3 experimental), not KBS2.
+LtTestSet	none	-	Deprecated; removable from the domain model. KBSX (KBS3 experimental), not KBS2.
+MagicLink	reviewed	-	Governed by its own read rule.
+Mail	bo	-	Written by the front office; read in the back office.
+MailAccount	bo	-	
+Media	public	-	
+MediaConsumption	bo	-	Written by the front office; read in the back office.
+Method	public	-	
+MethodSupport	bo	-	
+Metrics	none	-	Deprecated; removable from the domain model.
+MoneyAccount	bo	-	
+MoneyAccountType	bo	-	
+MoneyFlow	bo	-	
+MoneyFlowPriority	bo	-	
+MoneyFlowType	bo	-	
+MoneyTransfer	fo	-	
+MultipleBooking	bo	-	
+News	public	-	
+Operation	public	-	
+OperationGroup	bo	-	
+Option	bo	-	Read by the back-office passes page (use-accommodation-options.ts). May be removable now in-person festivals are all on KBS3 - asked David.
+OptionCondition	none	-	KBS2 only - not used by KBS3.
+Organization	public	-	
+OrganizationType	public	-	
+Package	none	-	KBS2 only - not used by KBS3.
+PackageItem	none	-	KBS2 only - not used by KBS3.
+PassTemplate	bo	-	
+Person	reviewed	-	Governed by its own read rule.
+PersonAccountMove	bo	-	
+PersonLinkChange	bo	-	
+Playlist	public	-	
+Podcast	public	-	
+PolicyScope	public	-	
+Pool	bo	-	
+PushSubscription	fo	-	In FrontOfficeTablesWritePolicy.FRONT_OFFICE_ENTITIES.
+PushSubscriptionRecipient	fo	-	In FrontOfficeTablesWritePolicy.FRONT_OFFICE_ENTITIES.
+Rate	public	-	
+Recipient	bo	-	In FrontOfficeTablesWritePolicy.FRONT_OFFICE_ENTITIES.
+Resource	bo	-	
+ResourceConfiguration	bo	-	
+ScheduledBoundary	public	-	
+ScheduledItem	public	-	
+Sector	none	-	KBS2 only - not used by KBS3.
+Series	public	-	
+SessionAgent	none	-	Deprecated; removable from the domain model.
+SessionApplication	none	-	Deprecated; removable from the domain model.
+SessionConnection	none	-	Deprecated; removable from the domain model.
+SessionProcess	none	-	Deprecated; removable from the domain model.
+SessionUser	none	-	Deprecated; removable from the domain model.
+Site	public	-	
+SiteItemFamily	bo	-	
+SmtpAccount	bo	-	
+SmtpQuota	bo	-	Might be deprecated.
+SoldOutItem	public	-	
+SupportReport	fo	-	Every reader binds the person: the front office asks `where person=$1 and event=$2` (use-support-conversation), the back office the same (use-viewer-context). NOT public: the earlier row gave its presence in FrontOfficeTablesWritePolicy.FRONT_OFFICE_ENTITIES as the reason, which is a WRITE permission and says nothing about who may read. The row links a person to an issue.
+Tag	none	-	Deprecated; removable from the domain model.
+Tagged	none	-	Deprecated; removable from the domain model.
+Teacher	public	-	
+Timeline	public	-	
+Topic	public	-	
+Video	public	-	
+VolunteeringApplication	public	token	The public /book-volunteer form inserts one; VolunteerWritePolicy allows only INSERT with status=new. The ONLY front-office read is `where arrivalConfirmationToken=$1` (use-volunteer-arrival-response), so the public read is token-bound as VolunteeringDateProposal's is -- it holds names, emails, phones and dates of birth, and an unbounded public read of it would be a finding. The back office reads it in full. In FrontOfficeTablesWritePolicy.FRONT_OFFICE_ENTITIES.
+VolunteeringArea	public	-	The public form loads the sector list for preferences.
+VolunteeringAssignment	bo	-	Sector assignments. Back office only.
+VolunteeringCommunication	bo	-	Communication history. Back office only.
+VolunteeringDateProposal	public	token	Read only by actionToken on /volunteer/dates/:token. The answer is written by the server (VolunteerLinkAnswers.answerDates), not the client.
+VolunteeringOrganizationConfig	public	-	The public form loads the organisation config; the arrival page reads id, name.
+VolunteeringSpecialNeeds	bo	-	Staffing needs: planning and forecasts (use-staffing-needs). Back office only.
+VolunteeringTimeline	bo	-	The back office reads the pipeline (use-pipeline-data) and inserts rows from the arrivals tab. The arrival and dates endpoints also append as the server. NOT server-only: an earlier row said so on the strength of the front office alone, and the join then nominated it as a clean denyTable candidate.

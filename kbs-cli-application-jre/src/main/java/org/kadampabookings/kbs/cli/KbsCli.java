@@ -35,6 +35,7 @@ import org.jline.reader.impl.history.DefaultHistory;
 import org.jline.reader.UserInterruptException;
 import org.jline.terminal.Terminal;
 import org.jline.terminal.TerminalBuilder;
+import org.kadampabookings.kbs.cli.readscope.EntitySweep;
 import org.kadampabookings.kbs.cli.readscope.Invariant;
 import org.kadampabookings.kbs.cli.readscope.Probe;
 import org.kadampabookings.kbs.cli.readscope.ReadPolicy;
@@ -43,6 +44,8 @@ import org.kadampabookings.kbs.cli.readscope.RehearsalMatrix;
 import org.kadampabookings.kbs.cli.readscope.Scenario;
 import org.kadampabookings.kbs.cli.readscope.ScenarioPlan;
 import org.kadampabookings.kbs.cli.readscope.ScenarioRunner;
+import org.kadampabookings.kbs.cli.readscope.SweepCensus;
+import org.kadampabookings.kbs.cli.readscope.VisibilityDeclaration;
 import org.kadampabookings.kbs.cli.readscope.Scenarios;
 
 import java.io.Console;
@@ -58,8 +61,10 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Supplier;
 
 /**
@@ -160,6 +165,7 @@ public final class KbsCli {
                 yield EXIT_OK;
             }
             case "scenario" -> scenario(rest);
+            case "sweep" -> sweep(rest);
             case "signin" -> signIn(rest);
             case "device-login" -> deviceLogin(rest);
             case "guest" -> guestLogin(rest);
@@ -204,7 +210,7 @@ public final class KbsCli {
         // clears, never from the command line. It mints a session, so it IS a credential; that it is six
         // digits and dies in minutes makes it short-lived, not harmless.
         char[] secret = null;
-        try (ClientRuntime runtime = ClientRuntime.connect(endpoint, DATA_SOURCE_ID, timeout(parsed))) {
+        try (ClientRuntime runtime = connected(endpoint, parsed)) {
             // REQUESTING AND REDEEMING HAPPEN IN ONE RUN, and the server requires it. A code is looked up by
             // value AND by the loginRunId that asked for it - "the entry tab MUST be the request tab", which
             // is what stops two people sharing six digits in the same minute and is what makes the attempt cap
@@ -337,7 +343,7 @@ public final class KbsCli {
         // No flag to bypass the prompt, as signIn has none: an escape hatch for scripting is exactly how
         // the value gets back onto a command line, and nothing here runs unattended.
         char[] cartSecret = null;
-        try (ClientRuntime runtime = ClientRuntime.connect(endpoint, DATA_SOURCE_ID, timeout(parsed))) {
+        try (ClientRuntime runtime = connected(endpoint, parsed)) {
             cartSecret = ConsolePrompt.readPassword("Cart uuid (from the booking's link): ");
             if (cartSecret == null || cartSecret.length == 0)
                 throw new IllegalArgumentException(
@@ -417,7 +423,7 @@ public final class KbsCli {
         // what the slot will record, so it is what the occupancy check compares.
         String slot = slotToWrite(parsed, cache, label, audience, SlotNames.Purpose.ORDINARY, endpoint);
 
-        try (ClientRuntime runtime = ClientRuntime.connect(endpoint, DATA_SOURCE_ID, timeout(parsed))) {
+        try (ClientRuntime runtime = connected(endpoint, parsed)) {
             Object reply = CallerSession.callWithAudience(
                 new RequestDeviceLoginCredentials(audience.backofficeFlag()), audience, timeout(parsed),
                 "Requesting a device login");
@@ -585,7 +591,7 @@ public final class KbsCli {
                                + " server-side; it will expire on its own.");
             return EXIT_OK;
         }
-        try (ClientRuntime runtime = ClientRuntime.connect(endpoint, DATA_SOURCE_ID, timeout(parsed))) {
+        try (ClientRuntime runtime = connected(endpoint, parsed)) {
             CallerSession.restore(entry, timeout(parsed)).signOut(timeout(parsed));
             System.out.println("Signed out of '" + slotName + "', and its token is gone.");
         } catch (RuntimeException e) {
@@ -620,7 +626,7 @@ public final class KbsCli {
                                + " server-side; the sessions will expire on their own.");
             return EXIT_OK;
         }
-        try (ClientRuntime runtime = ClientRuntime.connect(endpoint, DATA_SOURCE_ID, timeout(parsed))) {
+        try (ClientRuntime runtime = connected(endpoint, parsed)) {
             for (SessionCache.Slot slot : reachable) {
                 try {
                     CallerSession.restore(slot.entry(), timeout(parsed)).signOut(timeout(parsed));
@@ -983,7 +989,7 @@ public final class KbsCli {
         System.out.println();
         List<ScenarioRunner.Outcome> outcomes = ScenarioRunner.run(
             scenario, confDirectory, asked, DATA_SOURCE_ID, timeout(parsed), values,
-            endpoint -> ClientRuntime.connect(endpoint, DATA_SOURCE_ID, timeout(parsed)),
+            endpoint -> connected(endpoint, parsed),
             outcome -> {
                 if (outcome.step().structural()) {
                     notApplicable[0]++;
@@ -1029,6 +1035,528 @@ public final class KbsCli {
             return EXIT_NOTHING_EVALUATED;
         }
         return EXIT_OK;
+    }
+
+    /**
+     * The census: every entity in the model, counted as each caller, compared with what it answered last.
+     *
+     * <h3>Why this is not a scenario</h3>
+     *
+     * <p>{@link Scenarios} is built at class-initialisation and the domain model is read once the platform
+     * is up, so a static sweep would be built from a model that had not loaded — silently empty, reporting
+     * a clean run over nothing. {@link EntitySweep#scenario} builds it here instead, at the moment of the
+     * run, and refuses an empty model rather than sweeping it.
+     *
+     * <p>It also keeps the generated probes out of {@link Probes#all()}, where 278 of them would swamp the
+     * thirty curated questions in every listing and in every catalogue check.
+     *
+     * <h3>What the exit code means here</h3>
+     *
+     * <p>Not what it means for a scenario, and deliberately so. The sweep carries NO invariants, so
+     * "nothing was judged" would be the answer to every run. What is judged is the DIFF: a root that
+     * opened, closed or moved since the recorded census is the finding, and exit 1 is how a scheduled run
+     * says so. With nothing recorded for this host there is nothing to compare, which is exit 3 and the
+     * one case where the right next step is to record rather than to investigate.
+     */
+    private static int sweep(String[] args) throws Exception {
+        CliArgs parsed = specFor("sweep").parse(args);
+        refuseStrayWords(parsed, "sweep", 0);
+
+        boolean anonymousOnly = parsed.flag("anonymous-only");
+        boolean signedInOnly = parsed.flag("signed-in-only");
+        if (anonymousOnly && signedInOnly)
+            throw new IllegalArgumentException("--anonymous-only and --signed-in-only contradict each"
+                + " other: one asks with no session, the other asks with one.");
+
+        // LOADED BEFORE THE SWEEP, not after it. The declaration is only USED at the end, and reading it
+        // there meant a typo in --declared threw once all 548 probes had run: minutes of server round
+        // trips, then an IllegalArgumentException, nothing compared and nothing recorded. The file is a
+        // 168-line resource, so there is no reason to pay for it late.
+        VisibilityDeclaration declaration = declarationFor(parsed);
+
+        Path confDirectory = confDirectory(parsed);
+        long now = System.currentTimeMillis();
+        SessionCache cache = new SessionCache(confDirectory);
+
+        // Named slots, else every slot holding a live session. Asking the operator to list them again
+        // would be asking for what 'status' already knows, and a sweep that silently asked as ONE caller
+        // because that is what --as takes would answer a narrower question under the same name.
+        List<String> slots = new ArrayList<>(parsed.values("as"));
+        // REFUSED RATHER THAN QUIETLY DROPPED. --as names callers to ask as and --anonymous-only asks
+        // with no session at all; the earlier version took both and threw the slots away, so a sweep
+        // asked for as three callers answered as none and said nothing about it.
+        if (anonymousOnly && !slots.isEmpty())
+            throw new IllegalArgumentException("--as names a caller to ask as, and --anonymous-only asks"
+                + " with no session at all. Drop one: they cannot both be meant.");
+        if (slots.isEmpty() && !anonymousOnly)
+            for (SessionCache.Slot slot : cache.slots(now))
+                slots.add(slot.name());
+        if (anonymousOnly)
+            slots = List.of();
+        // Said here, where the reason is known. Left to EntitySweep.scenario this came back as "a sweep
+        // with neither the signed-out nor the signed-in probes would ask nothing at all", which is true
+        // and tells the operator nothing about what to do -- and the accurate sentence further down,
+        // about no slot holding a live session, was never reached.
+        if (signedInOnly && slots.isEmpty())
+            throw new IllegalArgumentException("--signed-in-only asks as the slots holding a live"
+                + " session, and none does. 'signin' first, or drop the flag to sweep the signed-out"
+                + " caller.");
+
+        List<DomainClass> classes = DomainModelDescription.classes(DATA_SOURCE_ID);
+        List<String> entities = classes.stream().map(DomainClass::getName).toList();
+        Scenario scenario = EntitySweep.scenario(entities, slots, !signedInOnly);
+
+        System.out.println(scenario.describe());
+        System.out.println();
+        if (slots.isEmpty() && !anonymousOnly)
+            System.out.println("No slot holds a live session, so this sweeps the signed-out caller only."
+                + " 'signin' first to sweep as somebody, or pass --anonymous-only to say you meant it.\n");
+
+        if (parsed.flag("dry-run")) {
+            printPlan(scenario, confDirectory, Map.of(), now);
+            return EXIT_OK;
+        }
+
+        String askedServer = parsed.value("server", null);
+        ServerEndpoint asked = askedServer == null ? null : endpointOf(askedServer);
+        String missing = ScenarioRunner.missingPreconditions(scenario, confDirectory, asked, now);
+        if (missing != null) {
+            System.out.println("✖ " + missing);
+            System.out.println();
+            printPlan(scenario, confDirectory, Map.of(), now);
+            return EXIT_ERROR;
+        }
+
+        ServerEndpoint where = ScenarioRunner.serverFor(scenario, confDirectory, asked, now);
+        String host = where == null ? null : hostLabel(where.describe());
+        System.out.println("server   " + (where == null ? "(unknown)" : where.describe())
+                           + (ServerEndpoint.isRecognisedEnvironment(
+                                  where == null ? null : where.describe())
+                              ? "" : "  — not a host this tool recognises"));
+        // SAID BEFORE THE RUN, not after: an operator who learns the size of this from the wait rather
+        // than from the tool has already spent it. Measured rather than guessed -- the signed-out half is
+        // 139 counts in four to six seconds against staging, over three runs. An earlier version of this
+        // line claimed "minutes, not seconds" and was simply wrong; production holds more rows and real
+        // traffic and has NOT been timed, which is why the line says the shape and not a number.
+        System.out.println("steps    " + scenario.probes().size() + " probes over "
+                           + (slots.isEmpty() ? "the signed-out caller"
+                              : slots.size() + " caller" + (slots.size() == 1 ? "" : "s")
+                                + (signedInOnly ? "" : " and the signed-out one"))
+                           + " — counts, some of them over millions of rows. Start it deliberately;"
+                           + " this is not a check to put in a loop.");
+        System.out.println();
+
+        Map<String, SweepCensus.Answer> current = new LinkedHashMap<>();
+        // The 139 counts are the census and belong in the file; the handful that did NOT answer are what
+        // an operator watching the run needs, so only those are printed. A sweep that printed every step
+        // would bury its own five interesting lines under a hundred and thirty-four dull ones.
+        List<String> notable = new ArrayList<>();
+        // Entity -> did the signed-out probe answer. Only the signed-out half goes in here; see the
+        // comment at the point it is filled.
+        Map<String, Boolean> anonymousAnswered = new LinkedHashMap<>();
+        // The SIGNED-IN half: entity -> slot -> did that slot get an answer. Kept per SLOT rather than
+        // as one boolean per entity, because the verdict is now per caller: with the arms confirmed, a
+        // root declared `bo` answering `fo` is a finding and the same root answering `bo` is not, so an
+        // entity that collapsed its slots into "somebody read it" could not tell the two apart.
+        Map<String, Map<String, Boolean>> answeredByClient = new LinkedHashMap<>();
+        // Every entity a signed-in step was RUN for, asked or not. The difference between this and the
+        // keys above is the sweep's own gaps -- a step that was skipped or broke -- and they have to be
+        // nameable: a root in the judged tier that fell out of both "read it" and "refused it" used to
+        // be reported by nothing at all, so a root the sweep never reached read like a root that is shut.
+        Set<String> sweptByAClient = new LinkedHashSet<>();
+        int[] absent = {0};
+        int[] tally = new int[4];   // asked, refused, skipped, failed
+        List<ScenarioRunner.Outcome> outcomes = ScenarioRunner.run(
+            scenario, confDirectory, asked, DATA_SOURCE_ID, timeout(parsed), Map.of(),
+            endpoint -> connected(endpoint, parsed),
+            outcome -> {
+                tally[outcome.status().ordinal()]++;
+                String key = SweepCensus.keyFor(outcome.step().probe().name(), outcome.step().caller());
+                // WHAT GETS RECORDED is SweepCensus.answerFor and not a switch here, because the window
+                // records into the same file and the two must not spell an answer differently -- see that
+                // method. What stays here is what a TERMINAL says while the run goes by, which is the
+                // handful that did not answer: a sweep printing all 137 would bury its own five
+                // interesting lines under a hundred and thirty-two dull ones.
+                SweepCensus.Answer answer = SweepCensus.answerFor(outcome, now);
+                if (answer != null)
+                    current.put(key, answer);
+                // BOTH halves are collected, and they are judged by different rules -- the signed-out
+                // one against the whole declaration, the signed-in one against the none/server tier
+                // alone. VisibilityDeclaration says why the wider tiers wait. ASKED and REFUSED are the
+                // two states that mean something here; a step that was skipped or broke was not asked, and
+                // recording it as "did not answer" would read as a closed root.
+                if (outcome.step().probe().anonymous()) {
+                    String swept = EntitySweep.entityOf(outcome.step().probe().name());
+                    if (swept != null && outcome.status() == ScenarioRunner.Status.ASKED)
+                        anonymousAnswered.put(swept, Boolean.TRUE);
+                    else if (swept != null && outcome.status() == ScenarioRunner.Status.REFUSED)
+                        anonymousAnswered.put(swept, Boolean.FALSE);
+                } else {
+                    // The same two states mean something, for the same reason. What is NOT recorded is
+                    // the count: this half is judged on refused-or-not alone, so a number here would be
+                    // a number nothing reads -- and the census already has every one of them.
+                    String swept = EntitySweep.entityOf(outcome.step().probe().name());
+                    if (swept != null)
+                        sweptByAClient.add(swept);
+                    if (swept != null && (outcome.status() == ScenarioRunner.Status.ASKED
+                                          || outcome.status() == ScenarioRunner.Status.REFUSED))
+                        answeredByClient
+                            .computeIfAbsent(swept, entity -> new LinkedHashMap<>())
+                            .put(outcome.step().caller(),
+                                 outcome.status() == ScenarioRunner.Status.ASKED);
+                }
+                switch (outcome.status()) {
+                    case REFUSED -> notable.add("  " + outcome.step().probe().name() + "  "
+                                                + answer.value());
+                    case FAILED -> {
+                        if (SweepCensus.brokeInTheTool(outcome))
+                            notable.add("  " + outcome.step().probe().name() + "  BROKE: " + outcome.note());
+                        else {
+                            // NOT this tool breaking, and not counted as such. The model names a table
+                            // the database does not have, which is a finding about the model.
+                            absent[0]++;
+                            notable.add("  " + outcome.step().probe().name()
+                                        + "  absent — the model names a table the database does not have");
+                        }
+                    }
+                    default -> {
+                    }
+                }
+            });
+
+        int broke = tally[ScenarioRunner.Status.FAILED.ordinal()] - absent[0];
+        if (!notable.isEmpty()) {
+            System.out.println("Everything that did not answer:");
+            notable.forEach(System.out::println);
+            System.out.println();
+        }
+        System.out.println(outcomes.size() + " step" + (outcomes.size() == 1 ? "" : "s") + ": "
+            + tally[ScenarioRunner.Status.ASKED.ordinal()] + " answered, "
+            + tally[ScenarioRunner.Status.REFUSED.ordinal()] + " refused, "
+            + absent[0] + " absent from the database, "
+            + tally[ScenarioRunner.Status.SKIPPED.ordinal()] + " skipped, "
+            + broke + " broke.");
+        System.out.println();
+
+        // AGAINST THE DECLARATION, which answers a different question from the census below. The census
+        // says what MOVED; a root that was wrongly open last month and is wrongly open now reads as
+        // UNCHANGED there, so the instrument goes quiet on exactly the standing faults. This says what is
+        // WRONG. It reports and never fails -- turning the standing violations into assertions would make
+        // the tool permanently red, which is the "asserting a working page shut" mistake in another hat.
+        // The ONE refusal is a class the model holds and the declaration does not: that is "nobody has
+        // said", which is unambiguous, and is how Food and FoodGroup sat in the model unexamined.
+        // THE ARMS, read back from the same cache the run read and proved. ScenarioRunner.confirmedArms
+        // says why a completed run makes this as good as the token: every restore re-asked the server
+        // which audience it minted, and a mismatch aborts. Without them only the none/server tier is
+        // judgeable, which is exactly what this reported before they were carried.
+        Map<String, VisibilityDeclaration.Arm> arms = new LinkedHashMap<>();
+        Map<String, String> armCodes = new LinkedHashMap<>();
+        ScenarioRunner.confirmedArms(scenario, confDirectory).forEach((slot, audience) -> {
+            armCodes.put(slot, audience.tokenCode());
+            VisibilityDeclaration.Arm arm = VisibilityDeclaration.Arm.ofCode(audience.tokenCode());
+            if (arm != null)
+                arms.put(slot, arm);
+        });
+
+        boolean undeclaredRefusal = false;
+        if (!anonymousAnswered.isEmpty() || !sweptByAClient.isEmpty()) {
+            String override = parsed.value("declared", null);
+            Set<String> undeclared = declaration.undeclared(entities);
+            // HOISTED ABOVE BOTH HALVES. It used to be printed inside the signed-out one, so a
+            // --signed-in-only run judged nothing, said nothing about the declaration, and read exactly
+            // like a run that had found nothing wrong.
+            System.out.println("Against the declaration (" + declaration.size() + " classes, "
+                + (override == null ? "bundled" : override) + "):");
+            List<String> violations = new ArrayList<>();
+            int allowed = 0, closed = 0, notJudgedRefused = 0, notJudgedAnswered = 0;
+            List<String> publicButRefused = new ArrayList<>();
+            for (Map.Entry<String, Boolean> swept : anonymousAnswered.entrySet()) {
+                VisibilityDeclaration.Entry declared = declaration.entryFor(swept.getKey());
+                switch (declaration.verdictFor(swept.getKey(), swept.getValue())) {
+                    case VIOLATES -> violations.add("  " + swept.getKey() + "  declared "
+                        + declared.read().name().toLowerCase().replace('_', '-')
+                        + ", answered a caller with no session");
+                    case ALLOWED -> allowed++;
+                    case CLOSED -> closed++;
+                    // The opposite finding from CLOSED, and it used to be folded into it: a root the
+                    // declaration says is PUBLIC, refused. That is a public booking page losing its
+                    // read, reported as "declared narrower and refused" -- the control working.
+                    case REFUSED_THOUGH_PUBLIC -> publicButRefused.add("  " + swept.getKey()
+                        + "  declared public, and the server refused a caller with no session");
+                    // SPLIT, because the first run of this said "0 refused" on a run that had just
+                    // printed five refusals three lines above. All five scoped roots -- Document,
+                    // Person, FrontendAccount, MagicLink, GatewayParameter -- are declared `reviewed`,
+                    // so a single not-judged tally swallowed every refusal the controls actually made
+                    // and the summary read as though nothing was closed. A line that contradicts the
+                    // run it belongs to is worse than no line.
+                    case NOT_JUDGED -> {
+                        if (swept.getValue()) notJudgedAnswered++; else notJudgedRefused++;
+                    }
+                    case UNDECLARED -> { } // counted by undeclared() above, which refuses below
+                }
+            }
+            if (anonymousAnswered.isEmpty())
+                System.out.println("  the signed-out caller was not swept, so nothing here is judged"
+                                   + " about what a caller with no session reads.");
+            else if (violations.isEmpty())
+                System.out.println("  no root answered a caller with no session that the declaration"
+                                   + " says should not.");
+            else {
+                System.out.println("  " + violations.size() + " root(s) answered a caller with no session"
+                    + " that the declaration says should not:");
+                violations.forEach(System.out::println);
+            }
+            if (!publicButRefused.isEmpty()) {
+                System.out.println("  " + publicButRefused.size() + " root(s) declared public that the"
+                    + " server REFUSED -- the public pages reading them do not work:");
+                publicButRefused.forEach(System.out::println);
+            }
+            if (!anonymousAnswered.isEmpty())
+                System.out.println("  " + allowed + " declared public and answered, " + closed
+                    + " declared narrower and refused, "
+                    + (notJudgedRefused + notJudgedAnswered) + " governed by their own rule and not"
+                    + " judged here (" + notJudgedRefused + " refused, " + notJudgedAnswered
+                    + " answered).");
+
+            // THE SIGNED-IN HALF. Only the roots declared `none` or `server` are judged, and that is the
+            // whole of what makes this sound: those two say no client may read the root AT ALL, so the
+            // verdict rests on a session having existed and not on which arm it was -- which is why it
+            // can stand on a slot name nobody verified, where a bo-versus-fo verdict could not. The
+            // wider tiers, and what each would still take, are in VisibilityDeclaration.Audience.
+            if (!sweptByAClient.isEmpty()) {
+                // ONE LINE PER (root, slot) THAT IS A FINDING, because the verdict is now per caller:
+                // the same root can be outside one arm's audience and inside another's.
+                List<String> servedToAClient = new ArrayList<>();
+                List<String> refusedThoughPermitted = new ArrayList<>();
+                int closedToClients = 0, allowedToClients = 0, notJudgedForClients = 0;
+                // The third state, and the one that was missing. Each of these is a root the declaration
+                // DOES judge, whose every signed-in step was skipped or broke: it neither answered nor
+                // refused, so it belongs in no tally and is named instead.
+                List<String> silentToClients = new ArrayList<>();
+                for (String swept : sweptByAClient) {
+                    Map<String, Boolean> bySlot = answeredByClient.get(swept);
+                    if (bySlot == null || bySlot.isEmpty()) {
+                        if (arms.values().stream().anyMatch(arm -> declaration.judgesClients(swept, arm))
+                            || declaration.judgesClients(swept))
+                            silentToClients.add(swept);
+                        continue;
+                    }
+                    String declared = declaration.entryFor(swept) == null ? "nothing"
+                        : declaration.entryFor(swept).read().name().toLowerCase().replace('_', '-');
+                    for (Map.Entry<String, Boolean> slot : bySlot.entrySet()) {
+                        VisibilityDeclaration.Arm arm = arms.get(slot.getKey());
+                        String who = slot.getKey() + (arm == null ? "" : " (" + arm.code() + ")");
+                        switch (declaration.clientVerdictFor(swept, slot.getValue(), arm)) {
+                            case SERVED_TO_A_CLIENT -> servedToAClient.add("  " + swept + "  declared "
+                                + declared + ", which " + who + " is outside — and it answered");
+                            case REFUSED_THOUGH_PERMITTED -> refusedThoughPermitted.add("  " + swept
+                                + "  declared " + declared + ", which " + who + " is inside — and it"
+                                + " REFUSED, so the page reading it does not work");
+                            case CLOSED_TO_CLIENTS -> closedToClients++;
+                            case ALLOWED_TO_A_CLIENT -> allowedToClients++;
+                            // UNDECLARED is reported and refused on below; NOT_JUDGED is `reviewed`,
+                            // `super` asked by a back office, and every tier when no arm was recorded.
+                            default -> notJudgedForClients++;
+                        }
+                    }
+                }
+                if (servedToAClient.isEmpty())
+                    System.out.println("  no root answered a signed-in caller the declaration puts"
+                        + " outside it.");
+                else {
+                    System.out.println("  " + servedToAClient.size() + " root/caller pair(s) answered a"
+                        + " caller the declaration puts OUTSIDE the root's audience:");
+                    servedToAClient.forEach(System.out::println);
+                }
+                if (!refusedThoughPermitted.isEmpty()) {
+                    System.out.println("  " + refusedThoughPermitted.size() + " root/caller pair(s)"
+                        + " REFUSED a caller the declaration puts inside the root's audience:");
+                    refusedThoughPermitted.forEach(System.out::println);
+                }
+                System.out.println("  " + allowedToClients + " pair(s) answered a caller that may read"
+                    + " the root, " + closedToClients + " refused one that may not, "
+                    + notJudgedForClients + " not judged"
+                    + (arms.isEmpty()
+                       ? " — NO ARM was recorded for any slot, so only `none` and `server` were judged"
+                       : " (`reviewed`, and `super` asked by a back office)") + ".");
+                if (!silentToClients.isEmpty())
+                    System.out.println("  " + silentToClients.size() + " root(s) the declaration judges"
+                        + " were neither answered nor refused by any signed-in caller, so they are"
+                        + " judged neither way: " + String.join(", ", silentToClients) + ".");
+            }
+            // A count of zero is an ANSWER, and on staging it usually means the anonymiser emptied the
+            // table rather than that the root is closed. Said once, here, rather than left to be assumed.
+            System.out.println("  A count of zero is still an answer: on an anonymised copy an empty table"
+                               + " reads the same as a closed root, and is not one.");
+            System.out.println();
+            if (!undeclared.isEmpty()) {
+                System.out.println(undeclared.size() + " class(es) in the model have no row in the"
+                    + " declaration, so nobody has said what may read them: "
+                    + String.join(", ", undeclared) + ". Add a row per class to "
+                    + VisibilityDeclaration.RESOURCE_NAME + " beside VisibilityDeclaration, then re-run.");
+                // NOT a return. It used to be, and it threw the run away: a single missing row meant the
+                // census was never compared and --record never ran, so a root that had OPENED since the
+                // last census went unreported because an unrelated class had no judgement. The refusal is
+                // kept -- it is still exit 2 -- but it is applied at the end, after the census work.
+                undeclaredRefusal = true;
+            }
+            Set<String> stale = declaration.stale(Set.copyOf(entities));
+            if (!stale.isEmpty())
+                System.out.println("The declaration names " + stale.size() + " class(es) the model no"
+                    + " longer holds, which is a stale row rather than an open root: "
+                    + String.join(", ", stale) + ".\n");
+        }
+
+        SweepCensus census = new SweepCensus(confDirectory, host);
+        Map<String, SweepCensus.Answer> recorded = census.load();
+        if (recorded.isEmpty()) {
+            // A BASELINE WITH HOLES IS WORSE THAN NO BASELINE, and this is the one path where that can
+            // happen. A later run that breaks on a step keeps the recorded answer (record() merges) and
+            // exits 2, so the hole is temporary and loud. A FIRST census has nothing to merge with: the
+            // steps that broke are simply absent, and they come back as NEW on the next run -- which is
+            // deliberately not a finding, so a root that is wide open would get one quiet line in the
+            // "not findings" count and exit 0 for as long as nobody re-recorded.
+            if (broke > 0) {
+                System.out.println(broke + " step(s) broke in this tool, so this run cannot be the first"
+                    + " census for " + (host == null ? "this host" : host) + ": the " + broke + " answer(s)"
+                    + " it is missing would come back as 'new' rather than as findings, and a root that"
+                    + " opened would read as a clean run. Nothing was written. Fix what broke and re-run"
+                    + " with --record.");
+                return EXIT_ERROR;
+            }
+            if (parsed.flag("record")) {
+                census.record(current, Set.copyOf(entities), armCodes);
+                System.out.println("Nothing was recorded for "
+                    + (host == null ? "this host" : host) + " before, so this run is the first census"
+                    + " rather than a comparison: " + current.size() + " answers in " + census.file()
+                    + ". The next run is the one that can report movement.");
+                return undeclaredRefusal ? EXIT_ERROR : EXIT_OK;
+            }
+            System.out.println("Nothing recorded for " + (host == null ? "this host" : host)
+                + " yet, so there is nothing to compare this run with. Re-run with --record to make this"
+                + " the census the next run is judged against: " + census.file() + ".");
+            return undeclaredRefusal ? EXIT_ERROR : EXIT_NOTHING_EVALUATED;
+        }
+
+        List<SweepCensus.Difference> differences = SweepCensus.diff(recorded, current);
+        List<SweepCensus.Difference> moved = differences.stream()
+            .filter(d -> d.change().worthReporting()).toList();
+        long unchanged = differences.stream()
+            .filter(d -> d.change() == SweepCensus.Change.UNCHANGED).count();
+        // A SCOPED CALLER'S DRIFT IS NOT TRAFFIC, so it is never folded into the count -- see
+        // SweepCensus.scopedDrift, where the rule lives and is pinned, rather than inline here.
+        List<SweepCensus.Difference> scopedDrift = SweepCensus.scopedDrift(differences);
+        List<SweepCensus.Difference> rest = SweepCensus.quietRest(differences);
+
+        System.out.println("Against " + census.file() + ":");
+        if (moved.isEmpty())
+            System.out.println("  nothing moved — " + unchanged + " root/caller pairs answered what they"
+                               + " answered last time.");
+        for (SweepCensus.Difference difference : moved)
+            System.out.println("  " + difference.describe());
+        // The quiet kinds are listed too, under --all or when there are few: a NEW entity is how a
+        // migration's new table first appears here, and a GONE one is how a narrowed run announces
+        // itself. Neither is a finding, and neither should need a second command to see.
+        if (!scopedDrift.isEmpty()) {
+            System.out.println();
+            System.out.println("  A signed-in caller's count changed. Not judged — this is the caller's"
+                + " own scope, so a jump is not traffic, and nothing here says what the slice should be:");
+            for (SweepCensus.Difference difference : scopedDrift)
+                System.out.println("    " + difference.describe());
+        }
+        if (!rest.isEmpty() && parsed.flag("all")) {
+            System.out.println();
+            for (SweepCensus.Difference difference : rest)
+                System.out.println("  " + difference.describe());
+        } else if (!rest.isEmpty()) {
+            // Counted by kind rather than listed, because on a live server the drift is most of this and
+            // it is traffic: people are booking. Said in one line so it is never silently dropped, and
+            // --all prints it when somebody actually wants the numbers.
+            Map<SweepCensus.Change, Long> byKind = new LinkedHashMap<>();
+            for (SweepCensus.Difference difference : rest)
+                byKind.merge(difference.change(), 1L, Long::sum);
+            System.out.println();
+            System.out.println("  (" + byKind.entrySet().stream()
+                    .map(e -> e.getValue() + " " + e.getKey().label())
+                    .collect(java.util.stream.Collectors.joining(", "))
+                + " — not findings; --all lists them)");
+        }
+
+        if (parsed.flag("record")) {
+            // The model's entity list goes with the answers so a root that has LEFT the model is dropped
+            // rather than merged forward. Without it a removed class sits here as a "not asked" line on
+            // every run from now on -- Food and FoodGroup did exactly that when they were removed.
+            List<String> forgotten = census.record(current, Set.copyOf(entities), armCodes);
+            System.out.println();
+            System.out.println("Recorded " + current.size() + " answers as the new census.");
+            if (!forgotten.isEmpty())
+                System.out.println("Forgot " + forgotten.size() + " answer(s) for roots the model no"
+                                   + " longer has: " + forgotten);
+        } else if (!moved.isEmpty()) {
+            System.out.println();
+            System.out.println("Not recorded. Once these have been looked at, --record makes them the"
+                               + " census the next run is judged against.");
+        }
+
+        if (broke > 0) {
+            System.out.println(broke + " step(s) broke in this tool, so this census is incomplete"
+                               + " whatever the diff says.");
+            return EXIT_ERROR;
+        }
+        if (undeclaredRefusal)
+            return EXIT_ERROR;
+        return moved.isEmpty() ? EXIT_OK : EXIT_VIOLATED;
+    }
+
+    /**
+     * Connects, and registers the authorization-push sink on the connection it just made.
+     *
+     * <p><b>One door, because eleven call sites is how a convention dies.</b> Every command here opened its
+     * own {@code ClientRuntime.connect(endpoint, DATA_SOURCE_ID, timeout(parsed))}, and adding the sink to
+     * each would have worked until the twelfth was written without it. {@code KbsCliUiVariablesResolver}
+     * records the same lesson from the other front end, where a fourth caller forgot to tell the resolver
+     * its server and the window fell back to localhost:80.
+     *
+     * <p><b>After the connection, never before.</b> Registering a bus endpoint CREATES the bus, and the bus
+     * substitutes {@code BUS_SERVER_*} at creation — so installing the sink at application start made
+     * {@code describe}, which is documented to need no server and no session, open a connection, and left
+     * the window reconnecting to localhost. Both were measured, and both are why this lives here rather
+     * than in {@code KbsCliJob}.
+     */
+    private static ClientRuntime connected(ServerEndpoint endpoint, CliArgs parsed) {
+        ClientRuntime runtime = ClientRuntime.connect(endpoint, DATA_SOURCE_ID, timeout(parsed));
+        // Fully qualified, as DATA_SOURCE_ID's KbsDataSource is a few lines up: this file names the config
+        // package rather than importing from it.
+        org.kadampabookings.kbs.cli.config.AuthorizationPushSink.install();
+        return runtime;
+    }
+
+    /**
+     * The declaration this run judges against: the one bundled with the tool, or the working copy
+     * {@code --declared} names.
+     *
+     * <p><b>There is no filesystem default</b>, and that is the whole reason the declaration is a resource
+     * rather than a file beside the census. A default path that might not exist would let a sweep skip the
+     * join and print a clean run — the shape this project paid for in {@code DeviceLoginApprovalUrlCheck}
+     * and {@code AnonymousQueryCheck}, where something that could not run reported that nothing was wrong.
+     * Bundled, it is present or the build is broken, and a broken build says so.
+     *
+     * <p>{@code --declared} exists for one situation: somebody classifying, who wants this run to read the
+     * file they are editing rather than the copy the last {@code mvn compile} put in {@code target/classes}.
+     * A path that does not resolve is refused here rather than falling back to the bundled copy, because
+     * falling back would answer a question nobody asked.
+     */
+    private static VisibilityDeclaration declarationFor(CliArgs parsed) throws IOException {
+        String override = parsed.value("declared", null);
+        if (override == null)
+            return VisibilityDeclaration.bundled();
+        Path file = Path.of(override);
+        if (!Files.isRegularFile(file))
+            throw new IllegalArgumentException("--declared " + override + " is not a file. Drop the option"
+                + " to use the declaration bundled with the tool.");
+        try (BufferedReader reader = Files.newBufferedReader(file)) {
+            return VisibilityDeclaration.parse(reader);
+        }
     }
 
     /** What the scenario would ask, and what it would not — the half that needs no server. */
@@ -1167,7 +1695,7 @@ public final class KbsCli {
         BaselineStore baselines = new BaselineStore(logDirectory);
         String baselineKey = BaselineStore.keyFor(probe.name(), parameters);
 
-        try (ClientRuntime runtime = ClientRuntime.connect(server, DATA_SOURCE_ID, timeout(parsed))) {
+        try (ClientRuntime runtime = connected(server, parsed)) {
             if (anonymous)
                 // Declining to open this tool's cache was never enough: the WebFX client restores a SECOND
                 // copy from local storage in its own constructor. See CallerSession.forgetInheritedSession.
@@ -1185,6 +1713,7 @@ public final class KbsCli {
             DqlRunner runner = new DqlRunner(DATA_SOURCE_ID, timeout(parsed));
             long count;
             boolean refused = false;
+            ReadPolicy.Refusal refusalReason = null;
             try {
                 count = runner.run(probe.dql(), parameters).count();
             } catch (RuntimeException e) {
@@ -1198,7 +1727,8 @@ public final class KbsCli {
                 // as a clean pass, which is the failure this whole arrangement exists to prevent, so a
                 // statement that is merely wrong must still be an error. READ_POLICY_REFUSAL is the policy's
                 // own sentence, and AnonymousProbeCheck reads its source to pin that it still is.
-                if (!isReadPolicyRefusal(e)) {
+                refusalReason = readRefusalReason(e);
+                if (refusalReason == null) {
                     runLog.append(callerName, audience, probe.name(), probe.dql(), -1);
                     throw e;
                 }
@@ -1218,8 +1748,13 @@ public final class KbsCli {
             if (parameters.length > 0)
                 System.out.println("with     " + Arrays.toString(parameters));
             if (refused)
-                System.out.println("refused  " + READ_POLICY_REFUSAL
-                                   + "  — turned away, so there is no count");
+                // The sentence the server actually sent, not the read policy's in every case: a column
+                // deny and the guard's fail-closed answer are different refusals meaning different
+                // things, and printing one under the other's words is the kind of label this tool exists
+                // not to produce.
+                System.out.println("refused  " + refusalReason.sentence()
+                                   + "  — turned away " + refusalReason.because()
+                                   + ", so there is no count");
             else
                 ResultPrinter.printCount(System.out, "count", count);
 
@@ -1274,7 +1809,8 @@ public final class KbsCli {
                                    + " event, so the per-cell invariants are not evaluated.");
 
             Invariant.Measurement measurement = refused
-                ? Invariant.Measurement.refused(probe.name(), caller == null ? callerName : caller.label())
+                ? Invariant.Measurement.refused(probe.name(),
+                                                caller == null ? callerName : caller.label(), refusalReason)
                 : new Invariant.Measurement(
                     probe.name(), caller == null ? callerName : caller.label(), count,
                     baseline == null ? null : baseline.count(), reachable);
@@ -1717,10 +2253,27 @@ public final class KbsCli {
      * command line at all. {@code --param} is whatever somebody is being looked up by, which in this
      * database is usually a person.
      *
+     * <p>Every FIXED probe parameter joins them, read off the catalogue rather than listed here. A fixed
+     * parameter is one the probe binds itself precisely because a real value must not travel on a command
+     * line — {@code --madeUpToken} is the first — and a run that supplies one is refused. But the refusal
+     * happens at DISPATCH, and JLine has recorded the line by then: without this, the one mistake the
+     * fixed-parameter machinery exists to stop would be refused and then written to disk. Taking the
+     * names from {@link Probes} rather than repeating them means the second fixed parameter is covered
+     * without a second edit, in a file nobody would think to come back to.
+     *
      * <p>Withheld from the FILE, not from the session: the up arrow still recalls these lines while the
      * repl is open. What is being refused is the copy that outlives the process.
      */
-    private static final List<String> NEVER_WRITTEN_DOWN = List.of("--cartUuid", "--param");
+    private static final List<String> NEVER_WRITTEN_DOWN = neverWrittenDown();
+
+    private static List<String> neverWrittenDown() {
+        List<String> options = new ArrayList<>(List.of("--cartUuid", "--param"));
+        for (Probe probe : Probes.all())
+            for (String parameter : probe.parameters())
+                if (probe.isFixed(parameter) && !options.contains("--" + parameter))
+                    options.add("--" + parameter);
+        return List.copyOf(options);
+    }
 
     /**
      * The history, minus the lines that must not outlive the session.
@@ -1805,7 +2358,8 @@ public final class KbsCli {
      */
     static final List<String> REPL_COMMANDS =
         List.of("help", "probes", "scenarios", "rehearsal", "signin", "device-login", "guest", "signout",
-                "status", "as", "describe", "probe", "scenario", "query", "analyze", "forget-history",
+                "status", "as", "describe", "probe", "scenario", "sweep", "query", "analyze",
+                "forget-history",
                 "table", "quit", "exit");
 
     /** The options a bare statement would swallow, in the order a reader would try them. */
@@ -2463,7 +3017,7 @@ public final class KbsCli {
         if (parameters.length > 0)
             System.out.println("with     " + Arrays.toString(parameters));
 
-        try (ClientRuntime runtime = ClientRuntime.connect(server, DATA_SOURCE_ID, timeout(parsed))) {
+        try (ClientRuntime runtime = connected(server, parsed)) {
             // 1 — as the administrator
             CallerSession.restore(admin, timeout(parsed));
             DqlAnalyze.arm(statement, timeout(parsed));
@@ -2585,7 +3139,7 @@ public final class KbsCli {
         ServerEndpoint server = anonymous ? endpointOf(parsed.value("server", null)) : ServerEndpoint.parse(entry.server());
         String callerName = anonymous ? ANONYMOUS_CALLER : entry.username();
 
-        try (ClientRuntime runtime = ClientRuntime.connect(server, DATA_SOURCE_ID, timeout(parsed))) {
+        try (ClientRuntime runtime = connected(server, parsed)) {
             if (anonymous) {
                 // See CallerSession.forgetInheritedSession: not opening this tool's cache left a second,
                 // unmentioned copy in local storage, which the client restores before any of this runs.
@@ -2761,6 +3315,11 @@ public final class KbsCli {
         // rule for exactly that: "an option that is quietly ignored is worse than one that is refused".
         Map.entry("scenario", withoutCaller(Map.ofEntries(
             Map.entry("confirm-personal-data", Arity.FLAG), Map.entry("dry-run", Arity.FLAG)))),
+        Map.entry("sweep", withoutCaller(Map.ofEntries(
+            Map.entry("as", Arity.REPEATABLE), Map.entry("dry-run", Arity.FLAG),
+            Map.entry("record", Arity.FLAG), Map.entry("all", Arity.FLAG),
+            Map.entry("declared", Arity.OPTION),
+            Map.entry("anonymous-only", Arity.FLAG), Map.entry("signed-in-only", Arity.FLAG)))),
         Map.entry("probe", common(Map.ofEntries(
             Map.entry("caller", Arity.OPTION), Map.entry("limit", Arity.OPTION),
             Map.entry("offset", Arity.OPTION), Map.entry("table", Arity.OPTION),
@@ -2786,11 +3345,21 @@ public final class KbsCli {
             Map.entry("table", Arity.OPTION)))));
 
     /** The arguments nearly every command takes, plus whatever is particular to one. */
-    /** The common options MINUS the two that would choose a caller — see the scenario entry for why. */
+    /**
+     * The common options MINUS the two that would choose a caller — see the scenario entry for why.
+     *
+     * <p>The removal happens on the COMMON base, before {@code particular} is merged in, so a command
+     * that deliberately re-declares one keeps it. Removing afterwards instead silently deleted
+     * {@code sweep}'s own {@code --as}: the help advertised {@code [--as <slot>]...}, {@code sweep} read
+     * {@code values("as")}, and the parser answered {@code Unknown option '--as'} — this map's whole
+     * purpose, defeated by the helper that builds it. {@code scenario} re-declares neither, so it is
+     * unaffected and still refuses both.
+     */
     private static Map<String, Arity> withoutCaller(Map<String, Arity> particular) {
-        Map<String, Arity> all = new LinkedHashMap<>(common(particular));
+        Map<String, Arity> all = new LinkedHashMap<>(common(Map.of()));
         all.remove("as");
         all.remove("audience");
+        all.putAll(particular);
         return all;
     }
 
@@ -3014,12 +3583,28 @@ public final class KbsCli {
      */
     static final String READ_POLICY_REFUSAL = ReadPolicy.REFUSAL;
 
+    /** The deny list's own sentence, and the guard's fail-closed one. See {@link ReadPolicy}. */
+    static final String DENY_REFUSAL = ReadPolicy.DENY_REFUSAL;
+    static final String UNCHECKABLE_REFUSAL = ReadPolicy.UNCHECKABLE_REFUSAL;
+
     /** What a refused read records: distinct from a failure's -1 and from a genuine count of 0. */
     static final long REFUSED_IN_LOG = -2;
 
-    /** Whether this failure is the read policy turning the caller away, rather than anything going wrong. */
+    /**
+     * Whether this failure is the SERVER turning the caller away, rather than anything going wrong.
+     *
+     * <p>Three sentences qualify now rather than one — the read policy's, the client read deny list's,
+     * and the guard's fail-closed answer — and {@link #readRefusalReason} says which. Still narrow:
+     * anything else is rethrown and exits 2, because a match that caught any failure would report a
+     * broken bus as a clean pass.
+     */
     static boolean isReadPolicyRefusal(Throwable failure) {
         return ReadPolicy.isRefusal(failure);
+    }
+
+    /** Which of the server's three refusals this is, or null when it is not one. */
+    static ReadPolicy.Refusal readRefusalReason(Throwable failure) {
+        return ReadPolicy.reasonFor(failure);
     }
 
     private static Object[] parametersFor(Probe probe, CliArgs parsed) {
@@ -3027,6 +3612,16 @@ public final class KbsCli {
         for (int i = 0; i < parameters.length; i++) {
             String name = probe.parameters().get(i);
             String value = parsed.value(name, null);
+            // A placeholder the CATALOGUE binds. Refused rather than overridden when a run supplies one:
+            // the only fixed value here is a made-up capability token, and the mistake worth stopping is
+            // somebody passing a real one, which proves nothing extra and lands a credential in a shell
+            // history. See Probe.fixedParameterRefusal.
+            if (probe.isFixed(name)) {
+                if (value != null)
+                    throw new IllegalArgumentException(probe.fixedParameterRefusal(name));
+                parameters[i] = probe.bindValues(java.util.Map.of())[i];
+                continue;
+            }
             if (value == null)
                 throw new IllegalArgumentException("Probe '" + probe.name() + "' needs --" + name
                                                    + " (bound to $" + (i + 1) + ").");
@@ -3352,6 +3947,35 @@ public final class KbsCli {
                            leaving the database by the same door rows use.
                            Exit 1 if an invariant was violated, 3 if NOTHING could be judged -
                            which is not a pass - and 2 if it could not run at all.
+              sweep        [--as <slot>]... [--anonymous-only] [--signed-in-only] [--dry-run]
+                           [--record] [--all]
+                           counts EVERY entity in the model as each caller, and reports what moved
+                           since the last recorded run. The catalogue asks the questions somebody
+                           thought to write down; this asks all of them, which is how a root nobody
+                           had considered shows up. It carries no invariants and asserts nothing:
+                           some roots are SUPPOSED to answer a signed-out caller, so the verdict is
+                           the comparison rather than an expected number.
+                           Asked as every slot holding a live session unless --as names them;
+                           --anonymous-only asks with no session at all, which needs --server.
+                           --record makes this run the census the next one is judged against. Do
+                           that once the findings have been looked at, not before.
+                           Each root is also reported against the DECLARATION bundled with the
+                           tool - who every class is supposed to be readable by - so a root that
+                           is open and always was shows up, where the census only reports what
+                           moved. Only the signed-out answer is judged, because a caller slot is
+                           a label you typed. A class the model holds and the declaration does
+                           not exits 2: that is "nobody has said", not a judgement.
+                           --declared <file> reads a working copy instead of the bundled one,
+                           for while you are classifying.
+                           --all also lists the drift, new entities and no-longer-asked ones.
+                           Tens of seconds against staging - 137 entities, some over millions of
+                           rows; 548 steps in 37s on 2026-12-04. Production has more rows and
+                           live traffic, and has not been timed. OPENED,
+                           CLOSED, WIDENED and RECLASSIFIED are findings and exit 1; a count that
+                           merely drifted is traffic and is only counted - on a live server people
+                           are booking, and a diff that is always loud is one nobody reads.
+                           Exit 3 when nothing is recorded for this host yet: that is not a pass
+                           either, it means there was nothing to compare with.
               guest        [--audience <arm>, default front-office]
                signs in as a GUEST — the identity a booking's cart link buys, which is
                            neither a signed-in person nor nobody. The read rules govern "a caller

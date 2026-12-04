@@ -1,5 +1,7 @@
 package org.kadampabookings.kbs.cli;
 
+import org.kadampabookings.kbs.cli.readscope.ReadPolicy;
+
 import java.nio.file.Files;
 import java.nio.file.Path;
 
@@ -19,6 +21,15 @@ import java.nio.file.Path;
  *   <li><b>Too wide</b> — a match that caught any failure would report a broken bus as a clean pass, which
  *       is the exact inversion this arrangement exists to prevent. Pinned by the negatives below.</li>
  * </ul>
+ *
+ * <h3>Three sentences now, not one, and telling them apart is the point</h3>
+ *
+ * <p>The read policy's refusal was the only one this tool knew until the client read deny probes needed
+ * the other two: the deny list's, and the guard's fail-closed answer for a statement it could not check.
+ * Widening the match without carrying the REASON would have been the "too wide" failure above in a subtler
+ * form — the closed-root canary would accept a deny-list refusal as proof that {@code Person} is still
+ * closed, and the deny probes would accept a no-session refusal as proof that a column is denied. Each
+ * would be green on evidence about something else.
  *
  * <p>Reading a server plugin's source to hold a client constant against it is the arrangement
  * {@code DeviceLoginGatewayCheck} already uses for a gateway's outcome codes and the migration that
@@ -80,6 +91,44 @@ public final class ReadPolicyRefusalCheck {
         check("a null message is not a refusal",
               !KbsCli.isReadPolicyRefusal(new RuntimeException((String) null)));
         check("and neither is nothing at all", !KbsCli.isReadPolicyRefusal(null));
+
+        section("The deny list's sentence, and the guard's, are the ones they really send");
+        Path inspector = Path.of(args.length > 0 ? args[0] : ".").resolve(
+            "webfx-stack-fork/webfx-stack-orm-dql-query-interceptor/src/main/java/"
+            + "dev/webfx/stack/orm/dql/query/interceptor/DqlClientQueryInspector.java");
+        String inspectorSource = Files.exists(inspector) ? Files.readString(inspector) : "";
+        check("the inspector's source was found", !inspectorSource.isEmpty());
+        check("and it still refuses a denied read with exactly the sentence this client matches",
+              inspectorSource.contains("DENIED_REFUSAL = \"" + KbsCli.DENY_REFUSAL + "\""));
+        Path guard = Path.of(args.length > 0 ? args[0] : ".").resolve(
+            "webfx-stack-fork/webfx-stack-db-query/src/main/java/dev/webfx/stack/db/query/"
+            + "ClientQueryGuard.java");
+        String guardSource = Files.exists(guard) ? Files.readString(guard) : "";
+        check("the guard's source was found", !guardSource.isEmpty());
+        check("and its fail-closed answer is still the sentence this client matches",
+              guardSource.contains("UNCHECKABLE_REFUSED = \"" + KbsCli.UNCHECKABLE_REFUSAL + "\""));
+
+        section("Each refusal is recognised AS ITSELF, which is what a probe needs");
+        check("the read policy's",
+              ReadPolicy.reasonFor(new RuntimeException("Server error: " + KbsCli.READ_POLICY_REFUSAL))
+              == ReadPolicy.Refusal.NO_SESSION);
+        check("the deny list's",
+              ReadPolicy.reasonFor(new RuntimeException("outer", new RuntimeException(
+                  "Server error: " + KbsCli.DENY_REFUSAL))) == ReadPolicy.Refusal.CLIENT_READ_DENIED);
+        check("and the guard's",
+              ReadPolicy.reasonFor(new RuntimeException("Server error: " + KbsCli.UNCHECKABLE_REFUSAL))
+              == ReadPolicy.Refusal.UNCHECKABLE);
+        check("the three sentences are distinct — none contains another",
+              ReadPolicy.Refusal.values().length == 3
+              && java.util.Arrays.stream(ReadPolicy.Refusal.values())
+                     .noneMatch(a -> java.util.Arrays.stream(ReadPolicy.Refusal.values())
+                         .anyMatch(b -> a != b && a.sentence().contains(b.sentence()))));
+        check("and anything else is still no refusal at all",
+              ReadPolicy.reasonFor(new RuntimeException("This query reads data")) == null
+              && ReadPolicy.reasonFor(new RuntimeException("cannot be checked")) == null);
+        check("every reason can say which it was, mid-sentence",
+              java.util.Arrays.stream(ReadPolicy.Refusal.values())
+                  .allMatch(r -> r.because() != null && r.because().length() > 10));
 
         section("A refusal is recorded distinctly from a failure and from a genuine zero");
         check("refused is not the failure marker", KbsCli.REFUSED_IN_LOG != -1);

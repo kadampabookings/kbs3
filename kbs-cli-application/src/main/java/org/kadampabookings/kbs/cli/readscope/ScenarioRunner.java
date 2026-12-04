@@ -7,6 +7,7 @@ import dev.webfx.stack.db.query.cli.DqlResult;
 import dev.webfx.stack.db.query.cli.DqlRunner;
 import dev.webfx.stack.db.query.cli.ServerEndpoint;
 import dev.webfx.stack.db.query.cli.SessionCache;
+import org.kadampabookings.kbs.cli.config.AuthorizationPushSink;
 import org.kadampabookings.kbs.cli.analyze.DqlAnalyze;
 
 import java.nio.file.Path;
@@ -145,8 +146,31 @@ public final class ScenarioRunner {
      */
     public static ServerEndpoint serverFor(Scenario scenario, Path confDirectory,
                                            ServerEndpoint explicitEndpoint, long nowMillis) {
-        for (SessionCache.Entry entry : sessionsFor(scenario, confDirectory, nowMillis).values())
-            return ServerEndpoint.parse(entry.server());
+        return serverForSlots(scenario.requiredSlots(), confDirectory, explicitEndpoint, nowMillis);
+    }
+
+    /**
+     * The same answer for a run that has not been built yet, from the slots it would name.
+     *
+     * <p>Here because a front end has to be able to say which host a run will ask BEFORE it starts —
+     * the window names the census a record would go into while the operator is still choosing. Working
+     * that out from the server box instead is the mistake this exists to stop: the box is what the
+     * operator typed, and {@link #run} asks whatever the slots say. A window that labelled its census
+     * from the box could record a staging measurement into production's file, and every later
+     * comparison would be against a census taken somewhere else.
+     */
+    public static ServerEndpoint serverForSlots(List<String> slots, Path confDirectory,
+                                                ServerEndpoint explicitEndpoint, long nowMillis) {
+        SessionCache cache = new SessionCache(confDirectory);
+        for (String slot : slots) {
+            try {
+                SessionCache.Entry entry = cache.load(nowMillis, slot);
+                if (entry != null)
+                    return ServerEndpoint.parse(entry.server());
+            } catch (Exception unreadable) {
+                // Unreadable means unavailable, as in sessionsFor -- the precondition is what reports it.
+            }
+        }
         return explicitEndpoint;
     }
 
@@ -175,6 +199,16 @@ public final class ScenarioRunner {
         if (endpoint == null && !steps.isEmpty())
             throw new IllegalStateException("No slot records a server this tool can parse.");
         try (ClientRuntime runtime = connector.connect(endpoint)) {
+            // REDUNDANT TODAY, AND KEPT. Both front ends already install the sink at their own single
+            // connect door -- KbsCli.connected and KbsCliUiVariablesResolver.connect -- so this adds
+            // nothing to either. It is here because it is the only FRONT-END-AGNOSTIC point: Connector is
+            // "supplied by each front end", and a third one would arrive through this line before anybody
+            // thought about grants pushes. A scenario is also where the push actually floods, since every
+            // step changes caller and the server pushes on each change, so if exactly one place were to
+            // have it, this is the one. install() is idempotent, so the overlap costs a boolean read.
+            // INSIDE the try, after the connection: registering earlier CREATES the bus, which is what
+            // broke `describe` and sent the window to localhost:80. See AuthorizationPushSink.
+            AuthorizationPushSink.install();
             for (ScenarioPlan.Step step : steps) {
                 Outcome outcome = execute(scenario, step, sessions, baselines, dataSourceId,
                                           timeoutMillis, parameters);
@@ -195,7 +229,9 @@ public final class ScenarioRunner {
         Probe probe = step.probe();
         if (step.skipped())
             return new Outcome(step, Status.SKIPPED, null, 0, step.skip(), null, List.of());
-        Object[] values = probe.parameters().stream().map(parameters::get).toArray();
+        // Through the probe, not straight off the run's map: one parameter in this catalogue is bound by
+        // the catalogue itself (see Probe.fixedParameters), and a run neither supplies nor overrides it.
+        Object[] values = probe.bindValues(parameters);
         String[] names = null;   // the catalogue writes $1-style placeholders, so names are not sent
         long started = System.currentTimeMillis();
         try {
@@ -203,6 +239,7 @@ public final class ScenarioRunner {
             long count;
             boolean refused = false;
             String refusal = null;
+            ReadPolicy.Refusal refusalReason = null;
             if (scenario.analyses()) {
                 // Arm as the administrator, ask as the caller, collect as the administrator -- the three
                 // steps the window's Analyze takes, for the same reason: the plan of a scoped read IS
@@ -225,7 +262,13 @@ public final class ScenarioRunner {
                 // and the two no-session invariants, which read exactly that, reported the closed roots
                 // HELD over reads that never ran. A green instrument over silence is the failure this
                 // arc was misled by once already; KbsCli.probe has always narrowed it, and so does this.
-                if (!ReadPolicy.isRefusal(refusedBy))
+                // WHICH refusal, carried as far as the relation. Three things refuse a client read and
+                // they mean different things -- the policy closing a root, the deny list refusing a
+                // column, and the guard refusing a statement it could not check -- so a relation that
+                // wants "the deny list refused this" can say so, and one handed the wrong refusal
+                // answers "not proven" instead of going green on evidence about something else.
+                refusalReason = ReadPolicy.reasonFor(refusedBy);
+                if (refusalReason == null)
                     throw refusedBy;   // the outer catch records it as FAILED, which is what it is
                 refused = true;
                 refusal = refusedBy.getMessage();
@@ -250,7 +293,7 @@ public final class ScenarioRunner {
             // a refusal. The factory leaves the baseline null, so those relations answer NOT_EVALUATED --
             // which the window paints blue and the exit code treats as "nothing was judged, not a pass".
             Invariant.Measurement measurement = refused
-                ? Invariant.Measurement.refused(probe.name(), step.callerLabel())
+                ? Invariant.Measurement.refused(probe.name(), step.callerLabel(), refusalReason)
                 : new Invariant.Measurement(probe.name(), step.callerLabel(), count,
                                             baselines.get(probe.name()), null, false);
             List<Invariant.Verdict> verdicts = new ArrayList<>();
@@ -321,6 +364,30 @@ public final class ScenarioRunner {
         if (problem != null)
             throw new IllegalStateException(problem);
         return session;
+    }
+
+    /**
+     * Every slot this scenario needs, with the arm its session is signed in as.
+     *
+     * <h3>Why this is the CONFIRMED arm and not a guess</h3>
+     *
+     * <p>Because a run that got this far proved it. {@link #confirmed} calls
+     * {@code CallerSession.confirmAudience} on every session restore — which reads the audience back off
+     * the token the server minted — and throws when it is not the one {@link ScenarioPlan} assumed from
+     * the cache. So for a run that completed, the cache's record and the server's token agree about every
+     * slot, and this map is as good as the token.
+     *
+     * <p>Read AFTER a run, from the same cache the run read, rather than returned by {@link #run}:
+     * changing that signature would reach every front end for a value only the sweep records. The window
+     * between the two is this process, and a sign-in in that window would be a different run.
+     *
+     * @return slot name to arm, in the scenario's own slot order; slots with no session are absent
+     */
+    public static Map<String, Audience> confirmedArms(Scenario scenario, Path confDirectory) {
+        Map<String, Audience> arms = new LinkedHashMap<>();
+        sessionsFor(scenario, confDirectory, System.currentTimeMillis())
+            .forEach((slot, entry) -> arms.put(slot, entry.audience()));
+        return arms;
     }
 
     /** Every slot the scenario needs, with what the cache holds for it — absent ones simply missing. */

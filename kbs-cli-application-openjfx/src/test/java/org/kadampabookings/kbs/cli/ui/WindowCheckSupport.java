@@ -1,0 +1,212 @@
+package org.kadampabookings.kbs.cli.ui;
+
+import dev.webfx.platform.boot.spi.impl.ApplicationModuleBooterManager;
+import javafx.application.Platform;
+import javafx.scene.Node;
+import javafx.scene.Parent;
+import javafx.scene.control.ComboBox;
+import javafx.scene.control.Label;
+import javafx.scene.control.ListView;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+
+/**
+ * What a check of the WINDOW needs that an ordinary check does not: a JavaFX toolkit, and a process that
+ * has booted far enough to hold the domain model.
+ *
+ * <h3>Not a check</h3>
+ *
+ * <p>The name ends in {@code Support}, deliberately. {@code scripts/checks/read-scope-ui/run.sh} runs every
+ * compiled class whose name ends in {@code Check}, which is how a check written in a new package cannot be
+ * forgotten; a helper that ended in {@code Check} would be "run" as an empty one and counted among the
+ * passes. {@code SessionCacheCheckSupport} next door is named for the same reason.
+ *
+ * <h3>Headless, and why it is Monocle rather than a flag</h3>
+ *
+ * <p>JavaFX 25 ships no headless glass platform — there is no {@code com/sun/glass/ui/headless} in the jar
+ * and {@code -Dglass.platform=Headless} dies at toolkit startup. {@code org.testfx:openjfx-monocle:21.0.2}
+ * supplies one in pure Java, selected by two system properties the runner passes and nothing here names, so
+ * no pom and no module declaration is touched by it. When the forks move to JavaFX 26 (JDK-8324941), the
+ * migration is to drop Monocle from the runner and pass {@code -Dglass.platform=headless}; nothing in this
+ * file changes. The whole of it is in {@code docs/guides/headless-javafx-checks.md}.
+ *
+ * <h3>Boot before the toolkit</h3>
+ *
+ * <p>{@link ApplicationModuleBooterManager#initialize()} runs the MODULE booters and not the application
+ * jobs — so it costs about 6 ms, registers the serial codecs, and does not start the CLI's own job, which
+ * would take the process and want a command line. Without it the model loads, knows nothing, and
+ * {@code DomainClass} lists come back EMPTY rather than failing: a check would then assert happily about
+ * zero roots.
+ *
+ * @author Claude Code
+ */
+public final class WindowCheckSupport {
+
+    private WindowCheckSupport() {}
+
+    private static int passed, failed;
+
+    /** One assertion, reported either way, because a check that only speaks when it fails hides its scope. */
+    public static void check(String why, boolean ok) {
+        if (ok)
+            passed++;
+        else
+            failed++;
+        System.out.println((ok ? "  ok   " : "  FAIL ") + why);
+    }
+
+    /** A heading, so a failure can be read back to the question it belongs to. */
+    public static void section(String title) {
+        System.out.println();
+        System.out.println(title);
+    }
+
+    /** A body that may throw, because almost everything a window check touches declares something. */
+    public interface Body {
+        void run() throws Exception;
+    }
+
+    /**
+     * Boots, starts the toolkit, runs the body ON the FX application thread, and exits with the tally.
+     *
+     * <p>Exits the process itself: {@code Platform.startup} leaves a non-daemon FX thread, so a check that
+     * simply returned from {@code main} would hang the suite rather than report it.
+     */
+    public static void run(String name, Body body) {
+        ApplicationModuleBooterManager.setBootLogging(false);
+        ApplicationModuleBooterManager.initialize();
+        CountDownLatch up = new CountDownLatch(1);
+        Platform.startup(up::countDown);
+        int exit;
+        try {
+            up.await();
+            CountDownLatch done = new CountDownLatch(1);
+            Platform.runLater(() -> {
+                try {
+                    body.run();
+                } catch (Throwable broke) {
+                    broke.printStackTrace();
+                    failed++;
+                } finally {
+                    done.countDown();
+                }
+            });
+            done.await();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            failed++;
+        } finally {
+            System.out.println();
+            System.out.println(name + ": " + passed + " passed, " + failed + " failed");
+            exit = failed > 0 ? 1 : 0;
+            Platform.exit();
+        }
+        System.exit(exit);
+    }
+
+    // ---------------------------------------------------------------- reading the scene graph
+
+    /**
+     * Whether two marks were drawn from the same SVG paths — how a check tells a padlock from a circle,
+     * and an OPEN padlock from a shut one.
+     *
+     * <p>Shape and colour are two separate statements in {@code VisibilityMark} (the shape is what the
+     * declaration says, the colour whether the measurement agrees), so a check that compared only colours
+     * would pass on a window that drew one glyph for everything.
+     */
+    public static boolean sameShape(Node a, Node b) {
+        return svgOf(a).equals(svgOf(b));
+    }
+
+    /** Every SVG path inside a node, in draw order. */
+    public static List<String> svgOf(Node node) {
+        List<String> paths = new ArrayList<>();
+        collect(node, paths);
+        return paths;
+    }
+
+    private static void collect(Node node, List<String> into) {
+        if (node instanceof javafx.scene.shape.SVGPath path)
+            into.add(path.getContent());
+        if (node instanceof Parent parent)
+            for (Node child : parent.getChildrenUnmodifiable())
+                collect(child, into);
+    }
+
+    /** The caller selector, found by the one item only it holds rather than by position. */
+    public static ComboBox<?> callerCombo(Node node) {
+        if (node instanceof ComboBox<?> box)
+            for (Object item : box.getItems())
+                if (KbsCliUiApplication.VISITOR_ITEM.equals(item))
+                    return box;
+        return firstChild(node, child -> callerCombo(child));
+    }
+
+    /** The editable server box — the only editable combo in the window. */
+    public static ComboBox<?> serverCombo(Node node, ComboBox<?> notThis) {
+        if (node instanceof ComboBox<?> box && box != notThis && box.isEditable())
+            return box;
+        return firstChild(node, child -> serverCombo(child, notThis));
+    }
+
+    /** The list of domain classes, found by what its items ARE. */
+    public static ListView<?> classList(Node node) {
+        if (node instanceof ListView<?> list)
+            for (Object item : list.getItems())
+                if (item instanceof dev.webfx.stack.orm.domainmodel.DomainClass)
+                    return list;
+        return firstChild(node, child -> classList(child));
+    }
+
+    /** The legend under the class list, found by what it says. */
+    public static Label legend(Node node) {
+        if (node instanceof Label label && label.getText() != null
+            && label.getText().contains(" of ") && label.getText().contains("judged for"))
+            return label;
+        return firstChild(node, child -> legend(child));
+    }
+
+    private interface Finder<T> {
+        T in(Node node);
+    }
+
+    private static <T> T firstChild(Node node, Finder<T> finder) {
+        if (node instanceof Parent parent)
+            for (Node child : parent.getChildrenUnmodifiable()) {
+                T found = finder.in(child);
+                if (found != null)
+                    return found;
+            }
+        return null;
+    }
+
+    // ---------------------------------------------------------------- reaching into the window
+
+    /** A private field of the application, because what is being checked is what it SHOWS, not its API. */
+    public static Object field(Object on, String name) throws Exception {
+        java.lang.reflect.Field field = on.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(on);
+    }
+
+    /**
+     * A private STATIC of a window class — the marks and column indexes a check must not re-spell.
+     *
+     * <p>Read rather than copied: a check that wrote "✖" of its own would keep passing on the day
+     * somebody changed the glyph, which is the one thing it is there to notice.
+     */
+    public static Object staticField(Class<?> on, String name) throws Exception {
+        java.lang.reflect.Field field = on.getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(null);
+    }
+
+    /** Hands a panel the answers a run would have measured, so a check needs no server. */
+    public static void set(Object on, String name, Object value) throws Exception {
+        java.lang.reflect.Field field = on.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(on, value);
+    }
+}

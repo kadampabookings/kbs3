@@ -509,6 +509,21 @@ public final class ReplCheck {
         check("and a statement with a person in it IS written, which the mode is what bounds",
               !KbsCli.carriesSomethingPrivate("select id from Person where email = 'a@b.c'"));
 
+        // A fixed parameter exists because a real value must not travel on a command line. The run is
+        // refused -- but at dispatch, after JLine has recorded the line, so the refusal alone would have
+        // left the mistake it stops sitting in the file. Asserted off the catalogue rather than against
+        // the literal, so a second fixed parameter is covered by this check the day it is added.
+        check("every FIXED probe parameter is withheld too",
+              Probes.all().stream()
+                    .flatMap(probe -> probe.parameters().stream().filter(probe::isFixed))
+                    .allMatch(parameter ->
+                        KbsCli.carriesSomethingPrivate("probe whatever --" + parameter + " abc")));
+        check("and there is at least one, so that is not vacuously true",
+              Probes.all().stream().anyMatch(probe ->
+                  probe.parameters().stream().anyMatch(probe::isFixed)));
+        check("a parameter the RUN supplies is not withheld — only the fixed ones are",
+              !KbsCli.carriesSomethingPrivate("probe messages-for-event --eventId 1857"));
+
         section("Ending the session is safe even if nothing was ever connected");
         // The REPL closes in a finally, which runs after a line that failed before connecting anything.
         ClientRuntime.stopReusingConnections();

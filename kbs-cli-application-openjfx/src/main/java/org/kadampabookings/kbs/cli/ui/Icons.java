@@ -76,18 +76,22 @@ final class Icons {
         "M21 3v5h-5"};
 
     /**
-     * lucide-react v0.474.0 "list-checks" — the read-scope probes and the scenarios over them.
+     * lucide-react v0.474.0 "shield" — the read-scope probes and the scenarios over them.
      *
-     * <p>Path data in the original, so nothing is converted. A checklist rather than a shield: what this
-     * tool does is ASK and judge, and a shield would claim the answers are reassuring before anybody
-     * has run them.
+     * <p>Path data in the original, so nothing is converted. Copied from
+     * {@code kbs3-react/node_modules/lucide-react/dist/esm/icons/shield.js}.
+     *
+     * <p>This was {@code list-checks}, on the argument that the tool ASKS and judges, and that a shield
+     * would claim the answers are reassuring before anybody has run them. The overclaiming worry is
+     * real and it is why this is the PLAIN shield and never {@code shield-check}: a tick would say the
+     * controls hold, which is exactly what this panel exists to find out and currently answers "not
+     * everywhere". But a rail icon names a subject rather than asserting a state — the gear does not
+     * claim the settings are right — and every scenario here is about who may read what. Against that,
+     * a checklist reads as a to-do list, which in a three-icon rail is the more misleading of the two.
      */
-    private static final String[] LIST_CHECKS = {
-        "m3 17 2 2 4-4",
-        "m3 7 2 2 4-4",
-        "M13 6h8",
-        "M13 12h8",
-        "M13 18h8"};
+    private static final String[] SHIELD = {
+        "M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2"
+        + " 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"};
 
     /** lucide-react v0.474.0 "play" — a polygon there ("6 3 20 12 6 21 6 3"), closed into a path here. */
     private static final String[] PLAY = {"M6 3 L20 12 L6 21 Z"};
@@ -151,6 +155,30 @@ final class Icons {
         "M6 6 h0.01",
         "M6 18 h0.01"};
 
+    /**
+     * lucide-react v0.474.0 "radar" — the sweep: every root in the model, asked and compared.
+     *
+     * <p>Copied from {@code kbs3-react/node_modules/lucide-react/dist/esm/icons/radar.js}. Its
+     * {@code <circle cx=12 cy=12 r=2>} becomes the two half-arcs a path needs, as {@link #USER}'s does;
+     * everything else is lucide's own path data and will diff against it character for character.
+     *
+     * <p><b>A subject, not a state</b>, which is the rule the plain {@link #SHIELD} was chosen under and
+     * for the same reason: a radar sweeps, and says nothing about whether what it finds is reassuring.
+     * {@code scan-search} was the alternative and claims less accurately — this does not look for a
+     * thing somebody named, it asks every root there is, which is the entire argument for it existing.
+     * {@code git-compare} names the diff, which is only half of what the panel does and the half that
+     * cannot happen on a first run.
+     */
+    private static final String[] RADAR = {
+        "M19.07 4.93A10 10 0 0 0 6.99 3.34",
+        "M4 6h.01",
+        "M2.29 9.62A10 10 0 1 0 21.31 8.35",
+        "M16.24 7.76A6 6 0 1 0 8.23 16.67",
+        "M12 18h.01",
+        "M17.99 11.66A6 6 0 0 1 15.77 16.67",
+        "M14 12 a2 2 0 1 1 -4 0 a2 2 0 1 1 4 0",
+        "m13.41 10.59 5.66-5.66"};
+
     /** lucide-react v0.474.0 "log-out" — its {@code <polyline>} is open, so the arrow head is not closed. */
     private static final String[] LOG_OUT = {
         "M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4",
@@ -198,6 +226,66 @@ final class Icons {
     private static final String[] SETTINGS = {
         "M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z",
         "M15 12 a3 3 0 1 1 -6 0 a3 3 0 1 1 6 0"};
+
+    /**
+     * lucide-react v0.474.0 "lock" and "lock-open" — the declared visibility of one root, in the Domain
+     * list and nowhere else.
+     *
+     * <p>Both begin as a {@code <rect width=18 height=11 x=3 y=11 rx=2 ry=2>}, hand-converted the way
+     * {@link #SETTINGS}'s circle was: start at {@code (x+rx, y)} and walk the four sides, each corner a
+     * 2-unit arc. The shackle is the part that differs — closed, it comes back down to {@code v4};
+     * open, it stops at {@code 9.9-1}, which is lucide's own asymmetry and not a truncation.
+     *
+     * <p><b>The glyph carries the DECLARATION, never the measurement.</b> The count beside it already
+     * says what was read; a lock that repeated that would be a second copy of one fact and no copy of
+     * the other. See {@code VisibilityMark}, which is the only place either is turned into a picture.
+     */
+    private static final String[] LOCK_BODY = {
+        "M5 11 h14 a2 2 0 0 1 2 2 v7 a2 2 0 0 1 -2 2 h-14 a2 2 0 0 1 -2 -2 v-7 a2 2 0 0 1 2 -2 Z"};
+
+    private static final String[] LOCK = {LOCK_BODY[0], "M7 11V7a5 5 0 0 1 10 0v4"};
+
+    private static final String[] LOCK_OPEN = {LOCK_BODY[0], "M7 11V7a5 5 0 0 1 9.9-1"};
+
+    /**
+     * lucide-react v0.474.0 "circle-help" — a root the declaration says NOTHING about.
+     *
+     * <p>Deliberately not a lock in any colour. "Nobody has said" is not an expectation that can agree
+     * or disagree with a measurement, and it is the one state the sweep REFUSES on — the Food/FoodGroup
+     * case. Drawn as a different shape so it cannot be read as a quiet verdict.
+     *
+     * <p>Its {@code <circle cx=12 cy=12 r=10>} is written out in {@link #SETTINGS}'s form, and
+     * {@code M12 17h.01} is a zero-length segment that the round cap draws as the question mark's dot.
+     */
+    private static final String[] CIRCLE_HELP = {
+        "M22 12 a10 10 0 1 1 -20 0 a10 10 0 1 1 20 0",
+        "M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3",
+        "M12 17h.01"};
+
+    /**
+     * lucide-react v0.474.0 "circle-minus" — a root this judgement deliberately does not reach.
+     *
+     * <p>The opposite of {@link #CIRCLE_HELP} and easy to confuse with it, which is why they are
+     * different shapes: this one means somebody DID decide — `reviewed`, governed by its own scope —
+     * or that the caller on screen is one the declaration does not judge for this root yet. A gap in
+     * the file and a deliberate abstention must not look alike.
+     */
+    private static final String[] CIRCLE_MINUS = {
+        "M22 12 a10 10 0 1 1 -20 0 a10 10 0 1 1 20 0",
+        "M8 12h8"};
+
+    /**
+     * lucide-react v0.474.0 "loader-circle" — something is in flight, and the window is waiting on it.
+     *
+     * <p>Path data in the original, so like {@link #ROTATE_CW} this will diff against lucide character
+     * for character. Three quarters of a circle: the GAP is the whole icon, because a shape that is
+     * rotationally symmetric cannot be seen to turn, and a spinner that cannot be seen to turn is a
+     * decoration that says nothing.
+     *
+     * <p>Not {@code ROTATE_CW}, which is the Rerun button's arrow and already means "ask again". Two
+     * controls three inches apart must not wear the same picture for "press me" and "wait".
+     */
+    private static final String[] LOADER_CIRCLE = {"M21 12a9 9 0 1 1-6.219-8.56"};
 
     private Icons() {
     }
@@ -259,7 +347,25 @@ final class Icons {
 
     /** The read-scope probes, and the scenarios that run groups of them. */
     static Node probes(double size) {
-        return icon(size, false, LIST_CHECKS);
+        return icon(size, false, SHIELD);
+    }
+
+    /** The sweep panel's tool in the vertical bar. */
+    static Node sweep(double size) {
+        return icon(size, false, RADAR);
+    }
+
+    /**
+     * The status bar's spinner: an arc the caller turns, rather than a picture that turns itself.
+     *
+     * <p>The rotation is deliberately NOT built in here. An animation that started with the node would
+     * run for as long as the window is open whether or not anything is happening, and it would be
+     * invisible to a check — what the operator is owed is that it turns while a run is in flight and
+     * stops when the run ends, which is a statement about the WINDOW. So the window owns the
+     * transition and this owns the shape.
+     */
+    static Node spinner(double size) {
+        return icon(size, false, LOADER_CIRCLE);
     }
 
     /** Ask this tab's own statement again. */
@@ -282,6 +388,26 @@ final class Icons {
         return icon(size, false, PANEL_LEFT_CLOSE);
     }
 
+    /** Declared readable by the caller on screen. The INK is the verdict — see {@code VisibilityMark}. */
+    static Node lockOpen(double size, Color ink) {
+        return icon(size, false, ink, LOCK_OPEN);
+    }
+
+    /** Declared NOT readable by the caller on screen. */
+    static Node lockClosed(double size, Color ink) {
+        return icon(size, false, ink, LOCK);
+    }
+
+    /** No row in the declaration at all. */
+    static Node undeclared(double size, Color ink) {
+        return icon(size, false, ink, CIRCLE_HELP);
+    }
+
+    /** A root the declaration deliberately does not judge for this caller. */
+    static Node notJudged(double size, Color ink) {
+        return icon(size, false, ink, CIRCLE_MINUS);
+    }
+
     /**
      * One icon, scaled from lucide's 24-unit box into a square of {@code size}.
      *
@@ -299,6 +425,19 @@ final class Icons {
      */
     private static Node icon(double size, boolean filled, String... paths) {
         return icon(size, filled, Theme.INK, paths);
+    }
+
+    /**
+     * The same icon in ONE colour rather than a theme property.
+     *
+     * <p>For an ink that is a VERDICT: it comes from {@link Theme} like every other colour here, but it
+     * is re-decided per cell rather than bound, because which of three colours applies depends on the
+     * row and not only on the theme. {@code restyleChrome} already calls {@code classes.refresh()} on a
+     * flip, which re-runs the cell and re-asks Theme — the same arrangement the result tables' verdict
+     * marks use, and the reason a bound property would buy nothing here.
+     */
+    private static Node icon(double size, boolean filled, Color ink, String... paths) {
+        return icon(size, filled, new javafx.beans.property.SimpleObjectProperty<>(ink), paths);
     }
 
     private static Node icon(double size, boolean filled,
