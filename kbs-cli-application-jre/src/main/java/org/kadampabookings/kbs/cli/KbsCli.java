@@ -61,6 +61,7 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Supplier;
 
 /**
@@ -1201,7 +1202,7 @@ public final class KbsCli {
                 return EXIT_ERROR;
             }
             if (parsed.flag("record")) {
-                census.record(current);
+                census.record(current, Set.copyOf(entities));
                 System.out.println("Nothing was recorded for "
                     + (host == null ? "this host" : host) + " before, so this run is the first census"
                     + " rather than a comparison: " + current.size() + " answers in " + census.file()
@@ -1259,9 +1260,15 @@ public final class KbsCli {
         }
 
         if (parsed.flag("record")) {
-            census.record(current);
+            // The model's entity list goes with the answers so a root that has LEFT the model is dropped
+            // rather than merged forward. Without it a removed class sits here as a "not asked" line on
+            // every run from now on -- Food and FoodGroup did exactly that when they were removed.
+            List<String> forgotten = census.record(current, Set.copyOf(entities));
             System.out.println();
             System.out.println("Recorded " + current.size() + " answers as the new census.");
+            if (!forgotten.isEmpty())
+                System.out.println("Forgot " + forgotten.size() + " answer(s) for roots the model no"
+                                   + " longer has: " + forgotten);
         } else if (!moved.isEmpty()) {
             System.out.println();
             System.out.println("Not recorded. Once these have been looked at, --record makes them the"

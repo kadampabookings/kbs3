@@ -11,6 +11,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+
+import org.kadampabookings.kbs.cli.readscope.EntitySweep;
 import java.util.Set;
 import java.util.TreeSet;
 
@@ -353,6 +355,30 @@ public final class SweepCensus {
      * deleting the file is one command. The other direction loses measurements nobody can retake.
      */
     public void record(Map<String, Answer> answers) throws IOException {
+        record(answers, null);
+    }
+
+    /**
+     * Record this run's answers, forgetting the roots that have left the model.
+     *
+     * <p>{@link #record(Map)} MERGES, so a narrowed run keeps what it did not ask — without that,
+     * {@code sweep --anonymous-only --record} after a full run would throw away every signed-in answer.
+     * But merging cannot tell a narrowed run from a root that is genuinely gone, so a removed class would
+     * sit in the census as a "not asked" line on every run from then on. That is the always-loud failure
+     * this tool argues against, in miniature.
+     *
+     * <p>The sweep can tell them apart, because it holds the model's entity list: narrowing picks fewer
+     * CALLERS, never fewer entities. So a recorded key whose ENTITY is no longer in the model is dead —
+     * no caller will ever answer for it again — and only that key is dropped.
+     *
+     * <p>Found by removing {@code Food} and {@code FoodGroup} from KBS2's model on 2026-12-04, which the
+     * sweep itself had found: in the model, in no database. Their four keys survived the re-record.
+     *
+     * @param entitiesStillInModel the entity names the model holds now, or null to merge everything
+     * @return the keys forgotten, so the caller can say so rather than drop them silently
+     */
+    public List<String> record(Map<String, Answer> answers, Set<String> entitiesStillInModel)
+            throws IOException {
         refuseSymbolicLink();
         Files.createDirectories(file.getParent());
         // Created owner-only BEFORE anything is written, so the content is never briefly world-readable.
@@ -364,8 +390,17 @@ public final class SweepCensus {
                 Files.createFile(file);   // Windows: the ACL is the platform's business, not this tool's
             }
         Properties properties = new Properties();
-        // What was there first, so this run's answers overwrite only the keys it actually asked.
+        List<String> forgotten = new ArrayList<>();
+        // What was there first, so this run's answers overwrite only the keys it actually asked --
+        // except the keys whose entity has left the model, which nothing will ever answer again.
         load().forEach((key, answer) -> {
+            if (entitiesStillInModel != null && !answers.containsKey(key)) {
+                String entity = EntitySweep.entityOf(key.substring(0, Math.max(key.lastIndexOf('|'), 0)));
+                if (entity != null && !entitiesStillInModel.contains(entity)) {
+                    forgotten.add(key);
+                    return;
+                }
+            }
             properties.setProperty(key, answer.value());
             properties.setProperty(key + ".at", String.valueOf(answer.recordedAtMillis()));
         });
@@ -382,6 +417,7 @@ public final class SweepCensus {
         PosixFileAttributeView view = Files.getFileAttributeView(file, PosixFileAttributeView.class);
         if (view != null)
             view.setPermissions(OWNER_ONLY);
+        return List.copyOf(forgotten);
     }
 
     /**

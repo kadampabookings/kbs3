@@ -5,6 +5,7 @@ import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * That the census tells apart the changes that matter from the ones that do not.
@@ -185,6 +186,40 @@ public class SweepCensusCheck {
                   SweepCensus.callerOf("sweep:Person@nobody").equals(SweepCensus.NOBODY)
                   && SweepCensus.callerOf(null).equals(SweepCensus.NOBODY)
                   && SweepCensus.callerOf("sweep:Person|").equals(SweepCensus.NOBODY));
+
+            section("A root that LEFT the model is forgotten; a narrowed run still keeps its own");
+            // The two look identical to a merge and are opposites. Narrowing picks fewer CALLERS, so the
+            // entity is still in the model and its other answers must survive -- without that,
+            // `sweep --anonymous-only --record` after a full run destroys every signed-in answer. A
+            // removed CLASS is gone for every caller, and merging it forward makes it a "not asked" line
+            // on every run from then on. Found for real: removing Food and FoodGroup from KBS2's model
+            // on 2026-12-04 left their four keys in the census.
+            SweepCensus withDead = new SweepCensus(directory, "deadroots");
+            Map<String, SweepCensus.Answer> before = new LinkedHashMap<>();
+            before.put(SweepCensus.keyFor("sweep:Food@nobody", null), unanswered(SweepCensus.ABSENT));
+            before.put(SweepCensus.keyFor("sweep:Food", "bo"), unanswered(SweepCensus.ABSENT));
+            before.put(SweepCensus.keyFor("sweep:Person@nobody", null), counted(49_667));
+            before.put(SweepCensus.keyFor("sweep:Person", "bo"), counted(1));
+            withDead.record(before);
+            check("all four start in the census", withDead.load().size() == 4);
+
+            // An anonymous-only re-record: Person is still in the model, so its signed-in answer stays;
+            // Food is not, so both of its go.
+            Map<String, SweepCensus.Answer> anonymousOnly = new LinkedHashMap<>();
+            anonymousOnly.put(SweepCensus.keyFor("sweep:Person@nobody", null), counted(49_670));
+            List<String> forgotten = withDead.record(anonymousOnly, Set.of("Person"));
+            Map<String, SweepCensus.Answer> after = withDead.load();
+            check("the removed root's answers are forgotten, both callers", forgotten.size() == 2);
+            check("and reported rather than dropped silently",
+                  forgotten.stream().allMatch(k -> k.contains("Food")));
+            check("the signed-in answer for a root STILL in the model survives the narrowed run",
+                  after.containsKey(SweepCensus.keyFor("sweep:Person", "bo"))
+                  && after.get(SweepCensus.keyFor("sweep:Person", "bo")).count() == 1L);
+            check("the asked answer is updated",
+                  after.get(SweepCensus.keyFor("sweep:Person@nobody", null)).count() == 49_670L);
+            check("and nothing of the dead root is left", after.size() == 2);
+            check("merging with no model given forgets nothing, as before",
+                  withDead.record(anonymousOnly, null).isEmpty());
 
             section("A signed-in caller's drift is listed, never folded into the count");
             // THE CASE: Person|fo going from 1 (the caller's own row, read scope enforcing) to 49,667
