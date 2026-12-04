@@ -2645,6 +2645,21 @@ public final class KbsCliUiApplication extends Application {
     private final Button sweepRun = new Button("Run sweep");
     private final Button sweepRecord = new Button("Record this run");
     private Label sweepNote, sweepProgress, sweepAgainst;
+
+    /**
+     * How far through the run is, as a bar above the line that counts it.
+     *
+     * <p>DETERMINATE, and that is the point rather than a detail: the panel already says how many counts
+     * a run will be before anybody presses anything, so there is a denominator and an indeterminate
+     * barber's pole would be throwing it away. A sweep is 548 counts against staging and some of them are
+     * over millions of rows — what an operator wants to know at step 300 is whether to wait, and only a
+     * fraction answers that.
+     *
+     * <p>It is not a second opinion about the count. The fraction and the sentence under it are set in the
+     * same block from the same {@code done}, so a bar that disagreed with the words would have to be made
+     * to disagree.
+     */
+    private javafx.scene.control.ProgressBar sweepBar;
     private final ListView<SweepCensus.Difference> sweepDiff = new ListView<>();
 
     /**
@@ -2766,6 +2781,22 @@ public final class KbsCliUiApplication extends Application {
         sweepProgress = new Label();
         sweepProgress.setWrapText(true);
         sweepProgress.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
+        sweepBar = new javafx.scene.control.ProgressBar(0);
+        // The panel's full width. A progress bar at its default 150px beside a wrapped sentence reads as
+        // a control somebody forgot to lay out, and the whole value of the thing is the proportion it
+        // draws — which is easier to judge the wider it is.
+        sweepBar.setMaxWidth(Double.MAX_VALUE);
+        // AND A MINIMUM HEIGHT, which is not belt and braces: a VBox short of room shrinks its children
+        // towards their minimum, a Control's minimum height is zero, and this panel is routinely short of
+        // room because two lists below it grow. So the bar laid out at 324 x 0 — present, visible,
+        // managed, drawing nothing. Every assertion about it passed; a screenshot is what caught it. The
+        // three wrapped labels here already carry this line for the same reason.
+        sweepBar.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
+        // UNMANAGED as well as invisible. Hidden alone, it would hold its own height open for the life of
+        // the window, so the panel would carry a blank strip between the buttons and the line under them
+        // whenever nothing was running. No stylesheet of its own: the dark theme redefines -fx-accent and
+        // -fx-control-inner-background, which is what a ProgressBar draws its fill and its track from.
+        showSweepBar(false);
         sweepRun.setOnAction(event -> runSweep());
         sweepRecord.setOnAction(event -> recordSweep());
         sweepRecord.setDisable(true);
@@ -2827,14 +2858,51 @@ public final class KbsCliUiApplication extends Application {
         VBox.setVgrow(sweepDeclared, Priority.ALWAYS);
 
         HBox actions = new HBox(6, sweepRun, sweepRecord);
-        VBox box = new VBox(6, title, sweepNote, sweepAnonymous, sweepSignedIn, actions, sweepProgress,
-                            sweepAgainst, sweepDiff, sweepDeclaredNote, sweepDeclared);
+        // The bar ABOVE the line it counts, and directly under the button that starts it: the eye goes to
+        // where it pressed, and the sentence underneath then qualifies the picture rather than the
+        // picture arriving as an afterthought below the prose.
+        VBox box = new VBox(6, title, sweepNote, sweepAnonymous, sweepSignedIn, actions, sweepBar,
+                            sweepProgress, sweepAgainst, sweepDiff, sweepDeclaredNote, sweepDeclared);
         box.setPadding(new Insets(10));
         box.setMinWidth(0);
         sweepDiff.setMinWidth(0);
         sweepDeclared.setMinWidth(0);
         syncSweep();
         return box;
+    }
+
+    /**
+     * How far the run has got, as a fraction and as a sentence — one statement in two forms.
+     *
+     * <p>A method rather than two lines inside the worker's {@code runLater}, and the reason is that this
+     * is the only part of the bar that moves. Everything else about it — that it appears, where it sits,
+     * that every ending removes it — can be checked without a server; the arithmetic cannot, because a
+     * step needs one. Here, a check can call it with 300 of 548 and read back both the fraction and the
+     * words, so the denominator is pinned and the two cannot drift apart.
+     *
+     * <p>{@code counted} is read now rather than copied when the step finished, which is what the line
+     * it replaces did: the three tallies are a running total and the point of them is to be current.
+     */
+    private void sweepCounted(int done, int total, int[] counted) {
+        sweepBar.setProgress(total <= 0 ? 0 : done / (double) total);
+        sweepProgress.setText(done + " of " + total + " counted — " + counted[0] + " answered, "
+                              + counted[1] + " refused, " + counted[2] + " absent, "
+                              + sweptBroke + " broke");
+    }
+
+    /**
+     * Puts the bar on screen at zero, or takes it away entirely.
+     *
+     * <p>Taken AWAY rather than left full at the end. A finished bar sitting at 100% is the one state a
+     * progress bar cannot describe: it looks identical to a run that is still going and happens to be
+     * nearly done, and the sentence under it already says what the run came to. Nothing on screen should
+     * have to be read twice to find out whether it is live.
+     */
+    private void showSweepBar(boolean showing) {
+        sweepBar.setVisible(showing);
+        sweepBar.setManaged(showing);
+        if (!showing)
+            sweepBar.setProgress(0);
     }
 
     /**
@@ -2869,9 +2937,18 @@ public final class KbsCliUiApplication extends Application {
         if (blocked == null && scenarioRunning && !sweepRunning)
             blocked = "A scenario is running. One run at a time: both sign in on the same connection.";
         sweepRun.setDisable(sweepRunning || blocked != null);
+        // NEITHER BRANCH WRITES OVER A RUN. The prediction already stood aside; the refusal did not, so
+        // clearing the server box while 548 counts were in flight replaced the countdown with "Name a
+        // server above" — over a run that was still going, against the host it froze when it started.
+        // With a bar underneath the words that is no longer merely untidy: the two would contradict each
+        // other on screen. What a run in flight needs said about it is what it is doing.
+        if (sweepRunning) {
+            sayCensusAge(slots);
+            return;
+        }
         if (blocked != null)
             sweepProgress.setText(blocked);
-        else if (!sweepRunning) {
+        else {
             int steps = sweepStepCount(entities, slots);
             sweepProgress.setText(steps + " counts — " + entities + " roots over "
                 + describeSweepCallers(slots)
@@ -3123,6 +3200,11 @@ public final class KbsCliUiApplication extends Application {
         sweptEntities = java.util.Set.copyOf(entities);
         sweptBroke = 0;
         sweptPlanned = sweepStepCount(entities.size(), slots);
+        // At zero, and after every refusal above has had its chance to return: a bar that appeared and
+        // then vanished because the run could not start would be the panel flickering an answer it
+        // already knew.
+        sweepBar.setProgress(0);
+        showSweepBar(true);
         // THE HOST THE RUN ASKS, not the one in the box, and through the same method as the line that
         // predicted it above the button. KbsCli.sweep takes its host from the same rule.
         sweptHost = censusHostLabel(slots, asked);
@@ -3199,10 +3281,7 @@ public final class KbsCliUiApplication extends Application {
                                                         outcome.step().probe().anonymous(),
                                                         arm, answer));
                         int done = rows.size();
-                        Platform.runLater(() -> sweepProgress.setText(
-                            done + " of " + total + " counted — " + counted[0] + " answered, "
-                            + counted[1] + " refused, " + counted[2] + " absent, "
-                            + sweptBroke + " broke"));
+                        Platform.runLater(() -> sweepCounted(done, total, counted));
                     });
             } catch (Exception e) {
                 failure = String.valueOf(e.getMessage());
@@ -3312,6 +3391,9 @@ public final class KbsCliUiApplication extends Application {
         }
         showSweepDiff(refusal != null);
         showSweepDeclaration(refusal != null);
+        // HERE, because this is the sweep's settled(): a refusal, a run that stopped part way and a run
+        // that finished all arrive through it, so there is no ending that leaves a bar behind.
+        showSweepBar(false);
         sweepRunning = false;
         setBusy(false);
         syncRerun();
