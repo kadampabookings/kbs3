@@ -4,6 +4,7 @@ import javafx.scene.control.Label;
 import javafx.scene.control.ListView;
 import javafx.stage.Stage;
 import org.kadampabookings.kbs.cli.readscope.SweepCensus;
+import org.kadampabookings.kbs.cli.readscope.VisibilityDeclaration;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -31,6 +32,36 @@ public final class SweepDeclarationCheck {
         WindowCheckSupport.run("SweepDeclarationCheck", SweepDeclarationCheck::checks);
     }
 
+    /**
+     * Two classes the bundled declaration says NO client may read, taken FROM the declaration rather
+     * than written down here.
+     *
+     * <p>They used to be written down: Tag and Metrics. Both were deprecated classes, both were pruned
+     * out of the domain model on 2026-12-05, both lost their declaration row in the same change, and
+     * this check failed four assertions about a UI that had not changed at all. The `none` tier is the
+     * most removal-prone tier in the file by construction -- it is the one whose members nothing reads
+     * -- so a fixture naming a member of it is a fixture with an expiry date.
+     *
+     * <p>Driver is excluded because the last section needs a `none` root of its OWN, one these answers
+     * never mention.
+     */
+    private static final List<String> NONE_ROOTS = noneRoots();
+
+    private static List<String> noneRoots() {
+        VisibilityDeclaration declaration = VisibilityDeclaration.bundled();
+        List<String> none = new ArrayList<>();
+        for (String className : new java.util.TreeSet<>(declaration.declaredClasses()))
+            if (declaration.entryFor(className).read() == VisibilityDeclaration.Audience.NONE
+                && !"Driver".equals(className))
+                none.add(className);
+        if (none.size() < 2)
+            throw new IllegalStateException("the bundled declaration holds " + none.size() + " class(es)"
+                + " declared `none` besides Driver, and this check needs two. If the tier has genuinely"
+                + " emptied, the sections below are about a situation that can no longer arise and they"
+                + " should go, rather than be pointed at a different tier.");
+        return List.of(none.get(0), none.get(1));
+    }
+
     private static SweepCensus.Answer counted(long n) {
         return SweepCensus.Answer.counted(n, 1L);
     }
@@ -52,9 +83,9 @@ public final class SweepDeclarationCheck {
               lines.contains("Organization")
               && lines.contains("public pages reading them do not work"));
         check("a client reading a root it is outside is its own section",
-              lines.contains("OUTSIDE the root's audience") && lines.contains("Tag"));
-        check("ZERO IS STILL SERVED — Tag answered 0 and is a finding",
-              lines.contains("Tag — declared none"));
+              lines.contains("OUTSIDE the root's audience") && lines.contains(NONE_ROOTS.get(0)));
+        check("ZERO IS STILL SERVED — " + NONE_ROOTS.get(0) + " answered 0 and is a finding",
+              lines.contains(NONE_ROOTS.get(0) + " — declared none"));
         check("and the finding is per CALLER, so one root can appear once per slot that read it",
               lines.contains("which bo is outside") && lines.contains("which fo is outside"));
         check("a reviewed root is in neither list", !lines.contains("Person"));
@@ -84,7 +115,7 @@ public final class SweepDeclarationCheck {
         check("and the note no longer blames a missing arm",
               !((Label) field(app, "sweepDeclaredNote")).getText().contains("NO ARM was recorded"));
         check("while the none/server tier reads the same either way — it never needed an arm",
-              armed.contains("Tag — declared none"));
+              armed.contains(NONE_ROOTS.get(0) + " — declared none"));
         set(app, "sweptArms", Map.of());
 
         section("A root in the judged tier that nothing asked is named, not counted as shut");
@@ -132,10 +163,10 @@ public final class SweepDeclarationCheck {
         answers.put(SweepCensus.keyFor("sweep:Event@nobody", "nobody"), counted(5210));
         answers.put(SweepCensus.keyFor("sweep:Organization@nobody", "nobody"), refused());
         answers.put(SweepCensus.keyFor("sweep:Person@nobody", "nobody"), refused());
-        answers.put(SweepCensus.keyFor("sweep:Tag@nobody", "nobody"), counted(0));
-        answers.put(SweepCensus.keyFor("sweep:Tag", "bo"), counted(0));
-        answers.put(SweepCensus.keyFor("sweep:Tag", "fo"), counted(0));
-        answers.put(SweepCensus.keyFor("sweep:Metrics", "bo"), counted(82746));
+        answers.put(SweepCensus.keyFor("sweep:" + NONE_ROOTS.get(0) + "@nobody", "nobody"), counted(0));
+        answers.put(SweepCensus.keyFor("sweep:" + NONE_ROOTS.get(0), "bo"), counted(0));
+        answers.put(SweepCensus.keyFor("sweep:" + NONE_ROOTS.get(0), "fo"), counted(0));
+        answers.put(SweepCensus.keyFor("sweep:" + NONE_ROOTS.get(1), "bo"), counted(82746));
         answers.put(SweepCensus.keyFor("sweep:Letter", "fo"), counted(27281));
         answers.put(SweepCensus.keyFor("sweep:Driver", "bo"), refused());
         return answers;
@@ -150,7 +181,7 @@ public final class SweepDeclarationCheck {
         swept.clear();
         swept.putAll(answers);
         set(app, "sweptEntities", java.util.Set.of("Letter", "Event", "Organization", "Person",
-                                                   "Tag", "Metrics", "Driver"));
+                                                   NONE_ROOTS.get(0), NONE_ROOTS.get(1), "Driver"));
         set(app, "sweptHost", "staging");
         java.lang.reflect.Method show = KbsCliUiApplication.class
             .getDeclaredMethod("showSweepDeclaration", boolean.class);

@@ -28,24 +28,28 @@
 # Every class in the domain model has exactly one row; VisibilityDeclarationCheck refuses a class
 # with no row and a value outside either vocabulary, so neither a model change nor a typo passes.
 #
+# A class that LEAVES the model loses its row here, and the row is not kept as a record. Twenty went
+# on 2026-12-05, when the deprecated classes no live class reaches stopped being generated into
+# DomainModelSnapshot.json. A judgement about a class a client cannot name is not a weaker judgement,
+# it is a statement about nothing: the sweep cannot ask, the report cannot judge, and the row's only
+# remaining effect is to make every tally here read twenty higher than the model. What those rows
+# knew lives on where it still bites - ClientReadDenyProbes.unnameable() carries, per table, why it
+# was denied and what read it last, and the deny itself stands in ClientReadUnusedTables in case the
+# class ever comes back. check-visibility-declaration.py fails on a row for an absent class.
+#
 class	read	bounded	note
 AccountingAccount	none	-	KBS2 only - not used by KBS3.
 AccountingAccountType	none	-	KBS2 only - not used by KBS3.
 Activity	none	-	KBS2 only - not used by KBS3.
-ActivityState	none	-	Legacy KBS3 class, no longer used; its one reader is commented out. Removable from the domain model.
 AllocationRule	bo	-	
 Attendance	fo	-	
-AuthorizationAssignment	none	-	Deprecated. Read by the legacy back-office profile panel until 2026-12-05 ({class: 'AuthorizationAssignment'} in ModalityClientProfilePanel, showing a user their roles); declared `bo` for the one day that reader stood, 2026-12-04 to 2026-12-05. The panel no longer asks, so this is `none` again and the table is denied. Nineteen rows: which role each managed person holds, and through management_id who granted it.
-AuthorizationManagement	none	-	Deprecated. Reached by the same profile panel through `management.manager.fullName` until 2026-12-05, which is why it was `bo` for the day between. NOT ids-only despite the anonymiser's reason: manager_id and user_id are both NOT NULL foreign keys to person, so its nine rows say which named person administers which named person's authorisations.
 AuthorizationOrganizationAdmin	server	-	
 AuthorizationOrganizationUserAccess	bo	-	
 AuthorizationRole	bo	-	
 AuthorizationRoleOperation	bo	-	
 AuthorizationRule	bo	-	
-AuthorizationScope	none	-	Deprecated; removable from the domain model.
 AuthorizationSuperAdmin	server	-	
 Book	public	-	
-BookablePeriod	none	-	Deprecated, and empty (0 rows, 2026-12-02 copy, which does not truncate it). Named by scheduled-item generation in `!exists(select BookablePeriod ...)` until that clause was removed on 2026-12-05 (generation-queries.ts); declared `bo` for the day between. Nothing holds a foreign key TO it, so the model never called it reachable and only the client sources ever said otherwise.
 BookingForm	public	-	
 BookingFormLayout	none	-	KBS2 only - not used by KBS3.
 BracketPattern	bo	-	Read by the back-office letters editor (letter-constants.ts). The server renders brackets too.
@@ -53,8 +57,6 @@ Buddha	public	-
 Building	bo	-	
 BuildingZone	bo	-	
 Cart	reviewed	token	Governed by its own read rule. Anonymous reads bind on cart.uuid (resume-payment, cart existence probe).
-CartMessage	none	-	KBS2 only - not used by KBS3.
-CartMessageCondition	none	-	KBS2 only - not used by KBS3.
 Channel	server	-	
 ChatMessage	reviewed	-	Governed by its own read rule. In FrontOfficeTablesWritePolicy.FRONT_OFFICE_ENTITIES.
 ChatMessageReaction	reviewed	-	Governed by its own read rule. In FrontOfficeTablesWritePolicy.FRONT_OFFICE_ENTITIES.
@@ -64,7 +66,6 @@ Conversation	reviewed	-	Governed by its own read rule. In FrontOfficeTablesWrite
 ConversationParticipant	reviewed	-	Governed by its own read rule. In FrontOfficeTablesWritePolicy.FRONT_OFFICE_ENTITIES.
 Country	public	-	
 Currency	public	-	
-DateInfo	none	-	KBS2's table, 918 rows. Read by KBS3 until 2026-12-05 through stored DQL rather than source: ten active `filter` rows named it and the registration bookings screen runs their whereClauses (use-booking-filters.ts). Those rows were deleted from both databases, so this is `none` again. Stored DQL is a reader no grep over the sources can find - check `filter`, `bracket_pattern` and the condition columns before trusting a `none` here.
 DayTemplate	bo	-	
 DevIssue	super	-	
 Document	reviewed	yes	Governed by its own read rule. NoPrincipalReadPolicy.BOUNDED_ONLY_ROOTS: a caller with no session must bind.
@@ -97,8 +98,6 @@ Letter	bo	-
 LetterType	bo	-	
 List	bo	-	
 ListItem	bo	-	
-LtTestEvent	none	-	Deprecated; removable from the domain model. KBSX (KBS3 experimental), not KBS2.
-LtTestSet	none	-	Deprecated; removable from the domain model. KBSX (KBS3 experimental), not KBS2.
 MagicLink	reviewed	-	Governed by its own read rule.
 Mail	bo	-	Written by the front office; read in the back office.
 MailAccount	bo	-	
@@ -106,7 +105,6 @@ Media	public	-
 MediaConsumption	bo	-	Written by the front office; read in the back office.
 Method	public	-	
 MethodSupport	bo	-	
-Metrics	none	-	Deprecated; removable from the domain model.
 MoneyAccount	bo	-	
 MoneyAccountType	bo	-	
 MoneyFlow	bo	-	
@@ -118,11 +116,9 @@ News	public	-
 Operation	public	-	
 OperationGroup	bo	-	
 Option	bo	-	Read by the back-office passes page (use-accommodation-options.ts). May be removable now in-person festivals are all on KBS3 - asked David.
-OptionCondition	none	-	KBS2 only - not used by KBS3.
 Organization	public	-	
 OrganizationType	public	-	
 Package	none	-	KBS2 only - not used by KBS3.
-PackageItem	none	-	KBS2 only - not used by KBS3.
 PassTemplate	bo	-	
 Person	reviewed	-	Governed by its own read rule.
 PersonAccountMove	bo	-	
@@ -141,19 +137,12 @@ ScheduledBoundary	public	-
 ScheduledItem	public	-	
 Sector	none	-	KBS2 only - not used by KBS3.
 Series	public	-	
-SessionAgent	none	-	Deprecated; removable from the domain model.
-SessionApplication	none	-	Deprecated; removable from the domain model.
-SessionConnection	none	-	Deprecated; removable from the domain model.
-SessionProcess	none	-	Deprecated; removable from the domain model.
-SessionUser	none	-	Deprecated; removable from the domain model.
 Site	public	-	
 SiteItemFamily	bo	-	
 SmtpAccount	bo	-	
 SmtpQuota	bo	-	Might be deprecated.
 SoldOutItem	public	-	
 SupportReport	fo	-	Every reader binds the person: the front office asks `where person=$1 and event=$2` (use-support-conversation), the back office the same (use-viewer-context). NOT public: the earlier row gave its presence in FrontOfficeTablesWritePolicy.FRONT_OFFICE_ENTITIES as the reason, which is a WRITE permission and says nothing about who may read. The row links a person to an issue.
-Tag	none	-	Deprecated; removable from the domain model.
-Tagged	none	-	Deprecated; removable from the domain model.
 Teacher	public	-	
 Timeline	public	-	
 Topic	public	-	

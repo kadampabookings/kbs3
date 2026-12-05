@@ -1166,8 +1166,10 @@ public final class KbsCliUiApplication extends Application {
      * Which caller the marks are about — the signed-out one, or a slot the census recorded.
      *
      * <p>It has to be a choice rather than a fixed column, because the judgement is not a property of
-     * the ROOT. {@code verdictFor} judges all 137 for the caller with no session; {@code
-     * clientVerdictFor} judges 33 of them for a signed-in one. One mark per row with no caller named
+     * the ROOT. {@code verdictFor} judges EVERY class in the model for the caller with no session;
+     * {@code clientVerdictFor} judges the subset a census recorded an arm for, which is smaller and
+     * moves with the run. The counts are deliberately not written here: they were, and they went stale
+     * the day twenty classes left the model. One mark per row with no caller named
      * would be read as "this class is open", full stop, which is the one sentence the declaration
      * cannot support.
      */

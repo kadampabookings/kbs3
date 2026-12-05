@@ -15,7 +15,8 @@ import dev.webfx.stack.com.bus.call.BusCallService;
  * {@code ScenarioRunner.becomeCaller} forgets or restores a session before each one. Both directions
  * qualify, a return to the signed-out caller included — the session still holds a real user at that moment,
  * which the syncer treats as a logout transition rather than as a public client re-stating itself. So a full
- * sweep is roughly one push per step: 137 roots over four callers is 548 of them.
+ * sweep is roughly one push per step: 117 roots over four callers is 468 of them (it was 548 until
+ * twenty deprecated classes left the domain model on 2026-12-05).
  *
  * <p>Nothing was listening. {@code ModalityAuthorizationClientModuleBooter} registers this address, and it
  * lives in {@code modality-crm-client-authz-required-plugin}, which this executable does not include. So
