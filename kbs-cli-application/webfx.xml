@@ -13,7 +13,7 @@
 
          ONE EXCEPTION, and it is named rather than left to be discovered: SweepCensus reads and writes a
          file. It was in the executable, where the rest of persistence still is, until the WINDOW needed
-         the same census the terminal writes -- and the two executables cannot share it there, because
+         the same census the terminal writes — and the two executables cannot share it there, because
          nothing can depend on an executable (see the comment in kbs-cli-application-openjfx/webfx.xml,
          which learned that the expensive way). The alternative was a second copy of the owner-only
          creation, the symbolic-link refusal and the merge rule, in a window; a security property with two
@@ -26,14 +26,14 @@
 
          A SECOND EXCEPTION, named rather than slipped in beside the first: VisibilityDeclaration reads a
          resource, domain-class-visibility.tsv, which ships beside it. It is here and not in the executable
-         for the reason the census is -- the window and the terminal must judge against the same
+         for the reason the census is — the window and the terminal must judge against the same
          declaration, and a second copy of a classification is a classification with one copy that rots.
          Bundling it is also what removes the failure a file would have: there is no path to pass and no
          working directory to depend on, so a sweep cannot silently skip the join and report a clean run.
 
          The cost is the same cost, and smaller: getResourceAsStream does not exist on a browser target
          either, so a page would need the declaration handed to it rather than read. Parsing is already
-         separated from loading for exactly that -- VisibilityDeclaration.parse takes a Reader and knows
+         separated from loading for exactly that — VisibilityDeclaration.parse takes a Reader and knows
          nothing about where the text came from, so only bundled() would not go across. -->
 
     <exported-packages>
