@@ -7,7 +7,6 @@ module kbs.cli.application.jre {
 
     // Direct dependencies modules
     requires kbs.cli.application;
-    requires modality.base.shared.domainmodel;
     requires modality.crm.shared.authn;
     requires org.jline;
     requires webfx.platform.boot;

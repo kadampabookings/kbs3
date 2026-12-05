@@ -11,7 +11,6 @@ module kbs.cli.application.openjfx {
     requires javafx.graphics;
     requires jfx.incubator.richtext;
     requires kbs.cli.application;
-    requires modality.base.shared.domainmodel;
     requires modality.crm.shared.authn;
     requires webfx.kit.javafxgraphics.openjfx;
     requires webfx.kit.platform.visibility.openjfx;
