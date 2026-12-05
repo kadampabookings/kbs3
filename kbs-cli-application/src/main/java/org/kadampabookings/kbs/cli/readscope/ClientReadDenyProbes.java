@@ -367,31 +367,24 @@ public final class ClientReadDenyProbes {
     }
 
     /**
-     * The two denied tables a client can still NAME, and so the two this group can still measure.
+     * The one denied table a client can still NAME, and so the only one this group can still measure.
      *
      * <p>There were twenty-one on 2026-12-05 — sixteen declared on 2026-12-04 and five more the next day —
-     * and all twenty-one passed against staging that afternoon. Nineteen of them left the same evening,
-     * not because the deny went but because the class did: {@link #UNNAMEABLE_TABLES} says what happened
-     * and why a retired probe is the stronger state rather than a gap.
+     * and all twenty-one passed against staging that afternoon. Twenty have since left, not because the
+     * deny went but because the class did: {@link #UNNAMEABLE_TABLES} says what happened and why a retired
+     * probe is the stronger state rather than a gap.
      *
-     * <p>These two stayed for opposite reasons. {@code accounting_account_type} is still in the model
-     * because {@code AccountingAccount} survives the pruning ({@code ItemFamily.account} points at it) and
-     * this type hangs off that. {@code driver} is still in the model because KBS2 never marked it
-     * deprecated, so nothing proposed it for removal — and it is the only one of the three
-     * person-revealing tables on the deny list that a probe still watches.
+     * <p>{@code accounting_account_type} is the one that stays, and it is the harder case. It is in the
+     * model not on its own account but through a chain: {@code ItemFamily.account} points at
+     * {@code AccountingAccount}, which points at this. The pruning walk is transitive, so a class two hops
+     * from a live field is as reachable as one hop, and no flag on this class can change that. Cutting
+     * {@code ItemFamily.account} takes both out together; nothing short of that takes either.
      */
     private static final List<Probe> UNUSED_TABLES = List.of(
         unusedTable("accounting_account_type", "AccountingAccountType",
                     "KBS2's accounting account types; KBS3 has no accounting screens. Still nameable, and"
                     + " so still probed: AccountingAccount survives the model pruning because"
-                    + " ItemFamily.account points at it, and this is the type it hangs off."),
-        unusedTable("driver", "Driver",
-                    "KBS2's drivers: person_id plus three booleans over 45 rows, so this is one of the"
-                    + " three tables on the deny list that say something about somebody — which of 45"
-                    + " people drive, and which of them manage. The other two, session_user and"
-                    + " authorization_management, are now unnameable as well as denied. Driver is not:"
-                    + " nothing ever marked it deprecated in KBS2, so the pruning never reached it and"
-                    + " this probe is the only thing measuring it."));
+                    + " ItemFamily.account points at it, and this is the type it hangs off."));
 
     /**
      * The nineteen denials that stopped being measurable on 2026-12-05, and why that is the stronger state.
@@ -478,7 +471,18 @@ public final class ClientReadDenyProbes {
                    "The set those load-test events belonged to."),
         unnameable("metrics", "Metrics",
                    "Deprecated telemetry, 82,746 rows and the largest table on the deny list. The back"
-                   + " office's /monitor page asks the server's monitoring addresses instead."));
+                   + " office's /monitor page asks the server's monitoring addresses instead."),
+        // THE TWENTIETH, and the only one that did not arrive with the 2026-12-05 batch. Driver was the
+        // last denied table a client could still name that says anything about a person, and it stayed
+        // nameable for a reason that was an accident rather than a decision: KBS2 had never marked it
+        // deprecated, so the pruning walk never considered it. Marking the class deprecated in KBS2's
+        // own metadata is all it took -- the flag's only effect inside KBS2 is a strikethrough in its
+        // Development tree (TextCellRenderer), so nothing there changes behaviour.
+        unnameable("driver", "Driver",
+                   "KBS2's drivers: person_id plus three booleans over 45 rows, so it said which of 45"
+                   + " named people drive and which of them manage. It was the last of the three"
+                   + " person-revealing tables on the deny list that a client could still name; the"
+                   + " other two, session_user and authorization_management, went on 2026-12-05."));
 
     // ===== the other half: reads no declared rule forbids, which must still answer ===============
 

@@ -42,8 +42,10 @@ public final class SweepDeclarationCheck {
      * most removal-prone tier in the file by construction -- it is the one whose members nothing reads
      * -- so a fixture naming a member of it is a fixture with an expiry date.
      *
-     * <p>Driver is excluded because the last section needs a `none` root of its OWN, one these answers
-     * never mention.
+     * <p>THREE are taken, not two: the last section needs a `none` root of its OWN, one the answers never
+     * mention, so that it is neither answered nor refused. That was Driver until 2026-12-05, when its class
+     * was marked deprecated in KBS2 and left the model -- which is this same lesson arriving a third time
+     * inside one day.
      */
     private static final List<String> NONE_ROOTS = noneRoots();
 
@@ -51,15 +53,14 @@ public final class SweepDeclarationCheck {
         VisibilityDeclaration declaration = VisibilityDeclaration.bundled();
         List<String> none = new ArrayList<>();
         for (String className : new java.util.TreeSet<>(declaration.declaredClasses()))
-            if (declaration.entryFor(className).read() == VisibilityDeclaration.Audience.NONE
-                && !"Driver".equals(className))
+            if (declaration.entryFor(className).read() == VisibilityDeclaration.Audience.NONE)
                 none.add(className);
-        if (none.size() < 2)
+        if (none.size() < 3)
             throw new IllegalStateException("the bundled declaration holds " + none.size() + " class(es)"
-                + " declared `none` besides Driver, and this check needs two. If the tier has genuinely"
-                + " emptied, the sections below are about a situation that can no longer arise and they"
-                + " should go, rather than be pointed at a different tier.");
-        return List.of(none.get(0), none.get(1));
+                + " declared `none`, and this check needs three. If the tier has genuinely emptied, the"
+                + " sections below are about a situation that can no longer arise and they should go,"
+                + " rather than be pointed at a different tier.");
+        return List.of(none.get(0), none.get(1), none.get(2));
     }
 
     private static SweepCensus.Answer counted(long n) {
@@ -119,15 +120,16 @@ public final class SweepDeclarationCheck {
         set(app, "sweptArms", Map.of());
 
         section("A root in the judged tier that nothing asked is named, not counted as shut");
-        // Driver is declared `none` and the only signed-in answers here are for OTHER roots, so it
-        // neither answered nor refused any client. It used to fall out of both tallies with nothing
-        // naming it, which made a sweep's own gap read exactly like a control working.
+        // The third `none` root is declared `none` and the only signed-in answers here are for OTHER
+        // roots, so it neither answered nor refused any client. It used to fall out of both tallies with
+        // nothing naming it, which made a sweep's own gap read exactly like a control working.
         Map<String, SweepCensus.Answer> gap = both();
-        gap.remove(SweepCensus.keyFor("sweep:Driver", "bo"));
+        gap.remove(SweepCensus.keyFor("sweep:" + NONE_ROOTS.get(2), "bo"));
         String withAGap = judge(app, gap);
-        check("the root the sweep never asked about is named: " + firstLineAbout(withAGap, "Driver"),
+        check("the root the sweep never asked about is named: "
+              + firstLineAbout(withAGap, NONE_ROOTS.get(2)),
               withAGap.contains("neither answered nor refused")
-              && withAGap.contains("Driver"));
+              && withAGap.contains(NONE_ROOTS.get(2)));
         check("and it is NOT counted among the roots that refused every caller that asked",
               !((Label) field(app, "sweepDeclaredNote")).getText()
                   .contains("1 root(s) that no client may read refused"));
@@ -168,7 +170,7 @@ public final class SweepDeclarationCheck {
         answers.put(SweepCensus.keyFor("sweep:" + NONE_ROOTS.get(0), "fo"), counted(0));
         answers.put(SweepCensus.keyFor("sweep:" + NONE_ROOTS.get(1), "bo"), counted(82746));
         answers.put(SweepCensus.keyFor("sweep:Letter", "fo"), counted(27281));
-        answers.put(SweepCensus.keyFor("sweep:Driver", "bo"), refused());
+        answers.put(SweepCensus.keyFor("sweep:" + NONE_ROOTS.get(2), "bo"), refused());
         return answers;
     }
 
@@ -181,7 +183,8 @@ public final class SweepDeclarationCheck {
         swept.clear();
         swept.putAll(answers);
         set(app, "sweptEntities", java.util.Set.of("Letter", "Event", "Organization", "Person",
-                                                   NONE_ROOTS.get(0), NONE_ROOTS.get(1), "Driver"));
+                                                   NONE_ROOTS.get(0), NONE_ROOTS.get(1),
+                                                   NONE_ROOTS.get(2)));
         set(app, "sweptHost", "staging");
         java.lang.reflect.Method show = KbsCliUiApplication.class
             .getDeclaredMethod("showSweepDeclaration", boolean.class);

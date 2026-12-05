@@ -70,7 +70,6 @@ DayTemplate	bo	-
 DevIssue	super	-	
 Document	reviewed	yes	Governed by its own read rule. NoPrincipalReadPolicy.BOUNDED_ONLY_ROOTS: a caller with no session must bind.
 DocumentLine	g	-	
-Driver	none	-	KBS2 only - not used by KBS3.
 Error	none	-	Written by the front office; no client reads it (DBeaver only so far).
 Event	public	-	
 EventPart	public	-	
