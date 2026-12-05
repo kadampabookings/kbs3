@@ -354,6 +354,11 @@ public final class ClientReadDenyProbes {
      * than derived, so that a class whose SQL name is not its snake_case (there is none today) would be a
      * line somebody writes rather than a silent no-op: {@code denyTable} matches what the compiler emits,
      * and a deny on a table name that does not exist refuses nothing at all and says nothing about it.
+     *
+     * <p><b>Nothing calls this today</b>, since {@link #UNUSED_TABLES} emptied on 2026-12-05 — javac will
+     * say so. It is kept rather than deleted with its last caller: the day one of the twenty-one classes
+     * comes back is the day a probe over it is possible again, and the argument above for spelling the
+     * entity out is the part that would be lost and rediscovered.
      */
     private static Probe unusedTable(String table, String entity, String why) {
         return denied(
@@ -367,27 +372,32 @@ public final class ClientReadDenyProbes {
     }
 
     /**
-     * The one denied table a client can still NAME, and so the only one this group can still measure.
+     * EMPTY, and that is the finished state rather than a gap.
      *
-     * <p>There were twenty-one on 2026-12-05 — sixteen declared on 2026-12-04 and five more the next day —
-     * and all twenty-one passed against staging that afternoon. Twenty have since left, not because the
-     * deny went but because the class did: {@link #UNNAMEABLE_TABLES} says what happened and why a retired
-     * probe is the stronger state rather than a gap.
+     * <p>There were twenty-one denied tables on 2026-12-05 — sixteen declared on 2026-12-04 and five more
+     * the next day — and all twenty-one passed against staging that afternoon. All twenty-one have since
+     * left this list, not because any deny went but because the classes did: {@link #UNNAMEABLE_TABLES}
+     * holds every one, with what happened to it.
      *
-     * <p>{@code accounting_account_type} is the one that stays, and it is the harder case. It is in the
-     * model not on its own account but through a chain: {@code ItemFamily.account} points at
-     * {@code AccountingAccount}, which points at this. The pruning walk is transitive, so a class two hops
-     * from a live field is as reachable as one hop, and no flag on this class can change that. Cutting
-     * {@code ItemFamily.account} takes both out together; nothing short of that takes either.
+     * <p>{@code accounting_account_type} was the last, and it was the harder case: it sat in the model not
+     * on its own account but through a chain — {@code ItemFamily.account} → {@code AccountingAccount} →
+     * this — and the pruning walk is transitive, so no flag on this class could reach it. Cutting
+     * {@code ItemFamily.account} took all three out together, which is what happened on 2026-12-05 once
+     * the generator learned to drop a dropped class's field rows with it and cutting a foreign key stopped
+     * leaving a field that miscompiles.
+     *
+     * <p><b>So this group measures nothing live, and nothing is left for it to measure.</b> A probe here
+     * proves a deny REFUSES a query; there is no longer a denied table a client can name, so there is no
+     * such query to send. What stands in its place is not weaker: the compiler refuses the name before the
+     * deny list is consulted, and {@code ModelReachabilityCheck} holds every retirement against the loaded
+     * model on each CI run — so a class coming back fails the build rather than quietly restoring a probe
+     * nobody reinstated. The list is kept, rather than deleted with its last entry, because the day one of
+     * those classes returns is the day this group has work again.
      */
-    private static final List<Probe> UNUSED_TABLES = List.of(
-        unusedTable("accounting_account_type", "AccountingAccountType",
-                    "KBS2's accounting account types; KBS3 has no accounting screens. Still nameable, and"
-                    + " so still probed: AccountingAccount survives the model pruning because"
-                    + " ItemFamily.account points at it, and this is the type it hangs off."));
+    private static final List<Probe> UNUSED_TABLES = List.of();
 
     /**
-     * The nineteen denials that stopped being measurable on 2026-12-05, and why that is the stronger state.
+     * All twenty-one denials, which stopped being measurable on 2026-12-05, and why that is stronger.
      *
      * <p>Every one of these was a passing probe the day before. The domain model then lost their classes —
      * {@code DomainModelLoader.pruneUnreachableDeprecatedClasses} drops the KBS2 classes marked deprecated
@@ -413,6 +423,13 @@ public final class ClientReadDenyProbes {
      * {@code session_user} (login-session history no erasure routine reaches).
      */
     private static final List<Unnameable> UNNAMEABLE_TABLES = List.of(
+        // The last one to go, and the only one that needed a FIELD cut rather than a class flag: it was
+        // two hops from a live field (ItemFamily.account -> AccountingAccount -> this), and the walk is
+        // transitive. Deprecating ItemFamily.account in KBS2 took all three classes out at once.
+        unnameable("accounting_account_type", "AccountingAccountType",
+                   "KBS2's accounting account types; KBS3 has no accounting screens. It was the last"
+                   + " denied table a client could still NAME, and so the last thing the live deny probes"
+                   + " measured -- which is why this register's arrival emptied UNUSED_TABLES."),
         unnameable("cart_message", "CartMessage",
                    "KBS2's cart messaging, which KBS3's booking flow never adopted."),
         unnameable("cart_message_condition", "CartMessageCondition",

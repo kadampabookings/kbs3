@@ -30,7 +30,9 @@
 #
 # A class that LEAVES the model loses its row here, and the row is not kept as a record. Twenty went
 # on 2026-12-05, when the deprecated classes no live class reaches stopped being generated into
-# DomainModelSnapshot.json. A judgement about a class a client cannot name is not a weaker judgement,
+# DomainModelSnapshot.json, and SIX more the same day once the generator learned to drop a dropped
+# class's fields with it -- which made cutting a foreign key safe, and so made AccountingAccount,
+# AccountingAccountType, Activity, BookingFormLayout, Package and Sector removable. A judgement about a class a client cannot name is not a weaker judgement,
 # it is a statement about nothing: the sweep cannot ask, the report cannot judge, and the row's only
 # remaining effect is to make every tally here read twenty higher than the model. What those rows
 # knew lives on where it still bites - ClientReadDenyProbes.unnameable() carries, per table, why it
@@ -38,9 +40,6 @@
 # class ever comes back. check-visibility-declaration.py fails on a row for an absent class.
 #
 class	read	bounded	note
-AccountingAccount	none	-	KBS2 only - not used by KBS3.
-AccountingAccountType	none	-	KBS2 only - not used by KBS3.
-Activity	none	-	KBS2 only - not used by KBS3.
 AllocationRule	bo	-	
 Attendance	fo	-	
 AuthorizationOrganizationAdmin	server	-	
@@ -51,7 +50,6 @@ AuthorizationRule	bo	-
 AuthorizationSuperAdmin	server	-	
 Book	public	-	
 BookingForm	public	-	
-BookingFormLayout	none	-	KBS2 only - not used by KBS3.
 BracketPattern	bo	-	Read by the back-office letters editor (letter-constants.ts). The server renders brackets too.
 Buddha	public	-	
 Building	bo	-	
@@ -83,7 +81,7 @@ FrontendAccount	reviewed	-	Governed by its own read rule.
 GatewayCompany	reviewed	-	Governed by its own read rule.
 GatewayParameter	reviewed	-	Governed by its own read rule.
 History	bo	-	Generated server-side by HistoryRecorder in the document submit path; the back office also inserts rows directly. Not in the front-office write whitelist.
-Image	none	-	KBS2 only - not used by KBS3.
+Image	fo	-	Read by the signed-in front office: the orders query asks for `event.(...,image.url,...)` (map-order.ts) and renders it on the order card. The earlier row said `none - KBS2 only - not used by KBS3`, which was simply false, and it survived the 2026-12-05 pruning review on the strength of that sentence. Buddha.image and Teacher.image point here too; nothing reads those two today.
 Invitation	fo	-	
 Issue	public	-	
 Item	public	-	
@@ -117,7 +115,6 @@ OperationGroup	bo	-
 Option	bo	-	Read by the back-office passes page (use-accommodation-options.ts). May be removable now in-person festivals are all on KBS3 - asked David.
 Organization	public	-	
 OrganizationType	public	-	
-Package	none	-	KBS2 only - not used by KBS3.
 PassTemplate	bo	-	
 Person	reviewed	-	Governed by its own read rule.
 PersonAccountMove	bo	-	
@@ -134,7 +131,6 @@ Resource	bo	-
 ResourceConfiguration	bo	-	
 ScheduledBoundary	public	-	
 ScheduledItem	public	-	
-Sector	none	-	KBS2 only - not used by KBS3.
 Series	public	-	
 Site	public	-	
 SiteItemFamily	bo	-	
