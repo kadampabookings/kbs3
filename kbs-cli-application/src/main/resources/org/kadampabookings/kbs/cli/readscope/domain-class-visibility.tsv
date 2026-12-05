@@ -30,14 +30,28 @@
 #
 # A class that LEAVES the model loses its row here, and the row is not kept as a record. Twenty went
 # on 2026-12-05, when the deprecated classes no live class reaches stopped being generated into
-# DomainModelSnapshot.json, and SIX more the same day once the generator learned to drop a dropped
+# DomainModelSnapshot.json, and SEVEN more the same day once the generator learned to drop a dropped
 # class's fields with it -- which made cutting a foreign key safe, and so made AccountingAccount,
-# AccountingAccountType, Activity, BookingFormLayout, Package and Sector removable. A judgement about a class a client cannot name is not a weaker judgement,
-# it is a statement about nothing: the sweep cannot ask, the report cannot judge, and the row's only
-# remaining effect is to make every tally here read twenty higher than the model. What those rows
-# knew lives on where it still bites - ClientReadDenyProbes.unnameable() carries, per table, why it
-# was denied and what read it last, and the deny itself stands in ClientReadUnusedTables in case the
-# class ever comes back. check-visibility-declaration.py fails on a row for an absent class.
+# AccountingAccountType, Activity, BookingFormLayout, Package and Sector removable.
+#
+# Image was the seventh and took the longest, because its row here was WRONG in both directions in one
+# day. It said `none - KBS2 only - not used by KBS3`; the front office did read it, so the row became
+# `fo`; and then the reader turned out to fetch `image.url` and never draw it -- the order card builds
+# its cover from the CDN. The fetch is deleted, the three foreign keys (Event/Buddha/Teacher.image) are
+# deprecated, and the class is gone, so the row goes with it. Neither `none` nor `fo` was the answer:
+# the answer was that nothing should have been loading it. It is also the one of the twenty-seven
+# with NO deny standing behind it. ClientReadUnusedTables lists tables that are KBS2-only, deprecated
+# or KBSX, and `image` is none of those -- it was a live, read class until this morning, and putting
+# it there would file it under a reason that is not its own. It is beyond NAMING exactly as the other
+# twenty-six are, because the model no longer holds the class; it is simply not denied as well.
+#
+# A judgement about a class a client cannot name is not a weaker judgement, it is a statement about
+# nothing: the sweep cannot ask, the report cannot judge, and the row's only remaining effect is to
+# make every tally here read twenty-seven higher than the model. What those rows knew lives on where
+# it still bites - ClientReadDenyProbes.unnameable() carries, per table, why it was denied and what
+# read it last, and for the twenty-one on the deny list the deny itself stands in
+# ClientReadUnusedTables in case the class ever comes back. check-visibility-declaration.py fails on
+# a row for an absent class.
 #
 class	read	bounded	note
 AllocationRule	bo	-	
@@ -81,7 +95,6 @@ FrontendAccount	reviewed	-	Governed by its own read rule.
 GatewayCompany	reviewed	-	Governed by its own read rule.
 GatewayParameter	reviewed	-	Governed by its own read rule.
 History	bo	-	Generated server-side by HistoryRecorder in the document submit path; the back office also inserts rows directly. Not in the front-office write whitelist.
-Image	fo	-	Read by the signed-in front office: the orders query asks for `event.(...,image.url,...)` (map-order.ts) and renders it on the order card. The earlier row said `none - KBS2 only - not used by KBS3`, which was simply false, and it survived the 2026-12-05 pruning review on the strength of that sentence. Buddha.image and Teacher.image point here too; nothing reads those two today.
 Invitation	fo	-	
 Issue	public	-	
 Item	public	-	
