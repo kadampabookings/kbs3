@@ -75,7 +75,7 @@ public final class ClientReadDenyProbeCheck {
         Path authz = root.resolve("modality-fork/modality-crm/modality-crm-server-authz-required-plugin"
                                   + "/src/main/java/one/modality/crm/server/services/authz");
         // BOTH declaring files, because there are two and the second one arrived after this check did.
-        // A check that went on reading one of them would pass over sixteen denies with no probe behind
+        // A check that went on reading one of them would pass over twenty-one denies with no probe behind
         // them -- which is precisely the drift it was written to catch, in the one direction it could not
         // see. Any file here that declares is read: a THIRD reason to deny a table will show up without
         // anybody having to remember this line.
@@ -94,8 +94,8 @@ public final class ClientReadDenyProbeCheck {
         // the shape of green this whole tool is written against. The floor is deliberately well under
         // today's count: it is here to catch a parser that stopped working, not to be a second tally.
         // A floor that would also fail if ONE of the two files stopped being read: ClientReadSecrets
-        // declares 22 and ClientReadUnusedTables 16, so either alone is under it. Still well under the
-        // 38 they make together -- it is here to catch a parser that stopped working, not to be a second
+        // declares 22 and ClientReadUnusedTables 21, so either alone is under it. Still well under the
+        // 43 they make together -- it is here to catch a parser that stopped working, not to be a second
         // tally that drifts into a lie the first time somebody adds a line.
         check("and enough declarations were parsed out of them to be reading the real thing — "
               + declarations.size(), declarations.size() >= 30);

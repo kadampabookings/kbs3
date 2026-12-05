@@ -9,7 +9,7 @@ import java.util.Map;
  *
  * <p>Two files declare, for two different reasons, and this catalogue mirrors both:
  * {@code ClientReadSecrets} holds the columns whose disclosure is a way in, and
- * {@code ClientReadUnusedTables} the sixteen tables no KBS3 client reads at all. The second is surface
+ * {@code ClientReadUnusedTables} the twenty-one tables no KBS3 client reads at all. The second is surface
  * rather than secrecy; the probe it needs is the same shape either way, which is why they share a group.
  *
  * <h3>The gap these close</h3>
@@ -27,8 +27,9 @@ import java.util.Map;
  * because each one calls {@code declare()} itself before looking.
  *
  * <p><b>Measured for the first time on 2026-12-03, against staging: all 17 passed</b> — 13 refused by the
- * deny list's own sentence and 4 answered. (Seventeen was the whole group then; the unused-table denies
- * bring it to 33, and they have not been measured anywhere yet.) That run establishes three things for
+ * deny list's own sentence and 4 answered. (Seventeen was the whole group then; sixteen unused-table
+ * denies brought it to 33 the next day, and five more to 38 on 2026-12-05. The 33 were asked of staging
+ * on 2026-12-04; the last five have not been measured anywhere, and production has had none of them.) That run establishes three things for
  * that deployment and only for it: {@code declare()} is running, the inspector is registered, and every
  * denied DQL field still maps to the SQL column the list names — the last being the one no offline
  * check can reach, since a rename on
@@ -301,12 +302,13 @@ public final class ClientReadDenyProbes {
     // ===== the tables no KBS3 client reads, denied for surface rather than secrecy ===============
     //
     // ClientReadUnusedTables, not ClientReadSecrets: KBS2-only, deprecated and KBSX classes, closed so
-    // that no client ever starts reading one by accident. Nothing here is a secret and only `driver`
-    // touches a person at all, so the reason each is denied is one clause rather than a paragraph.
+    // that no client ever starts reading one by accident. Nothing here is a secret, and THREE of them
+    // touch a person -- `driver`, `session_user` and `authorization_management` -- so the reason each is
+    // denied is one clause rather than a paragraph, and those three say who.
     //
     // EVERY ONE OF THESE IS THE EMPTY-TABLE TRAP, and that is why they are probed at all rather than
-    // trusted to a list that compiles. Eight of the sixteen read zero on staging -- three because they
-    // are empty, five because the anonymiser truncates them -- so a deny that never reached this
+    // trusted to a list that compiles. NINE of the twenty-one read zero on staging -- five because they
+    // are empty, four because the anonymiser truncates them -- so a deny that never reached this
     // deployment answers 0 and looks exactly like a deny that works.
     // Invariant.REFUSED_FOR_EVERY_CALLER treats an answer of zero as a violation, which is the whole
     // reason it can: the statement compiling at all is the failure.
@@ -314,7 +316,7 @@ public final class ClientReadDenyProbes {
     /**
      * One probe over a table {@code ClientReadUnusedTables.declare()} denies whole.
      *
-     * <p>Built from a list rather than written out sixteen times, because the per-table judgement is
+     * <p>Built from a list rather than written out twenty-one times, because the per-table judgement is
      * the {@code why} and everything else about them is identical — the same statement shape, the same
      * single invariant, the same signed-in caller. The entity name is spelled out beside the table rather
      * than derived, so that a class whose SQL name is not its snake_case (there is none today) would be a
@@ -333,13 +335,19 @@ public final class ClientReadDenyProbes {
     }
 
     /**
-     * The sixteen, in the order {@code ClientReadUnusedTables.declare()} declares them.
+     * The twenty-one, in the order {@code ClientReadUnusedTables.declare()} declares them.
      *
-     * <p>{@code authorization_scope} is NOT among them, and its absence is the one worth knowing about:
-     * it has no reader and no rows, and it came off the list because promoting
-     * {@code AuthorizationAssignment} to {@code bo} in the same change made
-     * {@code AuthorizationAssignment.scope} a live inbound foreign key. See
+     * <p><b>Sixteen on 2026-12-04, twenty-one on 2026-12-05.</b> The five that arrived late are the ones
+     * a reader had saved: {@code date_info} (stored DQL in the {@code filter} table),
+     * {@code authorization_assignment} and {@code authorization_management} (the legacy profile panel),
+     * {@code bookable_period} (an {@code !exists} subquery in scheduled-item generation), and
+     * {@code authorization_scope}, which had no reader at all and came off the list anyway because
+     * promoting {@code AuthorizationAssignment} to {@code bo} made {@code AuthorizationAssignment.scope} a
+     * live inbound foreign key. Putting that back to {@code none} is all it needed. See
      * {@code ClientReadUnusedTables}.
+     *
+     * <p><b>These five have never been measured anywhere.</b> The sixteen were asked of staging on
+     * 2026-12-04 (33 steps, 4 asked, 29 refused) and of production not at all.
      */
     private static final List<Probe> UNUSED_TABLES = List.of(
         unusedTable("accounting_account_type", "AccountingAccountType",
@@ -348,6 +356,11 @@ public final class ClientReadDenyProbes {
                     "KBS2's cart messaging, which KBS3's booking flow never adopted."),
         unusedTable("cart_message_condition", "CartMessageCondition",
                     "The conditions behind those KBS2 cart messages."),
+        unusedTable("date_info", "DateInfo",
+                    "KBS2's per-event date configuration, 918 rows. Read by KBS3 until 2026-12-05 through"
+                    + " DQL stored in ten `filter` rows, which is a reader no grep over the sources could"
+                    + " find — and the `filter` table can be written again, so a probe here is also the"
+                    + " alarm for somebody re-creating one of those rows."),
         unusedTable("option_condition", "OptionCondition",
                     "KBS2's option conditions, 6,006 rows of booking-form logic KBS3 does not evaluate."),
         unusedTable("package_item", "PackageItem",
@@ -355,7 +368,30 @@ public final class ClientReadDenyProbes {
         unusedTable("driver", "Driver",
                     "KBS2's drivers: person_id plus three booleans over 45 rows, so this is one of the two"
                     + " tables on this list that say something about somebody — which of 45 people drive,"
-                    + " and which of them manage. The other is session_user."),
+                    + " and which of them manage. The others are session_user and"
+                    + " authorization_management."),
+        unusedTable("authorization_assignment", "AuthorizationAssignment",
+                    "Deprecated KBS3 authorisation: nineteen rows saying which role each managed person"
+                    + " holds, and through management_id who granted it. Read by the legacy back-office"
+                    + " profile panel until 2026-12-05. While it was readable, any back-office client"
+                    + " could read every role grant in the system."),
+        unusedTable("authorization_management", "AuthorizationManagement",
+                    "The third table here with an edge onto a person, and nothing in its name says so:"
+                    + " manager_id and user_id are both NOT NULL foreign keys to person, so its nine rows"
+                    + " say which named person administers which named person's authorisations. The"
+                    + " anonymiser calls it `ids only`, which is true of the columns and misleading about"
+                    + " the join."),
+        unusedTable("authorization_scope", "AuthorizationScope",
+                    "Empty, and the one table on this list that never had a reader. It came off the list"
+                    + " on 2026-12-04 all the same, because declaring AuthorizationAssignment readable"
+                    + " made AuthorizationAssignment.scope a live inbound foreign key; putting that back"
+                    + " to `none` is all it took to return."),
+        unusedTable("bookable_period", "BookablePeriod",
+                    "Deprecated booking configuration, and empty in production (0 rows on a staging copy"
+                    + " that does NOT truncate it). Nothing holds a foreign key to it; the only reader was"
+                    + " an !exists subquery in scheduled-item generation, removed 2026-12-05 — a deny"
+                    + " refuses a statement that merely MENTIONS the table, so that subquery would have"
+                    + " taken the whole removal query down with it."),
         unusedTable("session_agent", "SessionAgent",
                     "A session model no KBS3 code reads or writes — and NOT mere bookkeeping: this one"
                     + " holds user-agent strings, which are device fingerprints."),
@@ -480,7 +516,7 @@ public final class ClientReadDenyProbes {
     /**
      * Every probe in this group, in the order a run should read them.
      *
-     * <p>The secrets first, then the sixteen unused tables, then the reads that must still answer — so
+     * <p>The secrets first, then the twenty-one unused tables, then the reads that must still answer — so
      * a run reads as the two declaring files do, and the pairs that catch a rule which has grown too wide
      * come last rather than being buried in the middle of a long refusal list.
      */

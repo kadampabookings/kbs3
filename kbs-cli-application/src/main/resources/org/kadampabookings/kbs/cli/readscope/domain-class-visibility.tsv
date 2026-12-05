@@ -35,8 +35,8 @@ Activity	none	-	KBS2 only - not used by KBS3.
 ActivityState	none	-	Legacy KBS3 class, no longer used; its one reader is commented out. Removable from the domain model.
 AllocationRule	bo	-	
 Attendance	fo	-	
-AuthorizationAssignment	bo	-	Deprecated, and still READ: the legacy back-office profile panel shows a user their roles with {class: 'AuthorizationAssignment'} (ModalityClientProfilePanel, a plugin-module of kbs-backoffice-application). Declared `none` until 2026-12-04, when it was proposed for a table deny and the client sources said otherwise. The reader is itself deprecated and due for removal; when it goes, this row returns to `none` and the table joins the ClientReadUnusedTables deny list — postponed 2026-12-04, not dropped.
-AuthorizationManagement	bo	-	Deprecated, and still READ: reached by the same profile panel through `management.manager.fullName`, so a table deny on it would refuse a query rooted at AuthorizationAssignment. Declared `none` until 2026-12-04. The reader is itself deprecated and due for removal; when it goes, this row returns to `none` and the table joins the ClientReadUnusedTables deny list — postponed 2026-12-04, not dropped.
+AuthorizationAssignment	none	-	Deprecated. Read by the legacy back-office profile panel until 2026-12-05 ({class: 'AuthorizationAssignment'} in ModalityClientProfilePanel, showing a user their roles); declared `bo` for the one day that reader stood, 2026-12-04 to 2026-12-05. The panel no longer asks, so this is `none` again and the table is denied. Nineteen rows: which role each managed person holds, and through management_id who granted it.
+AuthorizationManagement	none	-	Deprecated. Reached by the same profile panel through `management.manager.fullName` until 2026-12-05, which is why it was `bo` for the day between. NOT ids-only despite the anonymiser's reason: manager_id and user_id are both NOT NULL foreign keys to person, so its nine rows say which named person administers which named person's authorisations.
 AuthorizationOrganizationAdmin	server	-	
 AuthorizationOrganizationUserAccess	bo	-	
 AuthorizationRole	bo	-	
@@ -45,7 +45,7 @@ AuthorizationRule	bo	-
 AuthorizationScope	none	-	Deprecated; removable from the domain model.
 AuthorizationSuperAdmin	server	-	
 Book	public	-	
-BookablePeriod	bo	-	Deprecated, and still READ: scheduled-item generation names it in `!exists(select BookablePeriod where startScheduledItem=si or endScheduledItem=si)` (generation-queries.ts). Nothing holds a foreign key TO it, so the model calls it unreachable and only the client sources say otherwise. Declared `none` until 2026-12-04. The reader is itself deprecated and due for removal; when it goes, this row returns to `none` and the table joins the ClientReadUnusedTables deny list — postponed 2026-12-04, not dropped.
+BookablePeriod	none	-	Deprecated, and empty (0 rows, 2026-12-02 copy, which does not truncate it). Named by scheduled-item generation in `!exists(select BookablePeriod ...)` until that clause was removed on 2026-12-05 (generation-queries.ts); declared `bo` for the day between. Nothing holds a foreign key TO it, so the model never called it reachable and only the client sources ever said otherwise.
 BookingForm	public	-	
 BookingFormLayout	none	-	KBS2 only - not used by KBS3.
 BracketPattern	bo	-	Read by the back-office letters editor (letter-constants.ts). The server renders brackets too.
@@ -64,7 +64,7 @@ Conversation	reviewed	-	Governed by its own read rule. In FrontOfficeTablesWrite
 ConversationParticipant	reviewed	-	Governed by its own read rule. In FrontOfficeTablesWritePolicy.FRONT_OFFICE_ENTITIES.
 Country	public	-	
 Currency	public	-	
-DateInfo	bo	-	KBS2's table, and still READ by KBS3: ten active `filter` rows store DQL naming it, and the registration bookings screen selects those whereClauses and runs them (use-booking-filters.ts). Stored DQL is a reader no grep over the sources can find. Declared `none` until 2026-12-04. The reader is itself deprecated and due for removal; when it goes, this row returns to `none` and the table joins the ClientReadUnusedTables deny list — postponed 2026-12-04, not dropped.
+DateInfo	none	-	KBS2's table, 918 rows. Read by KBS3 until 2026-12-05 through stored DQL rather than source: ten active `filter` rows named it and the registration bookings screen runs their whereClauses (use-booking-filters.ts). Those rows were deleted from both databases, so this is `none` again. Stored DQL is a reader no grep over the sources can find - check `filter`, `bracket_pattern` and the condition columns before trusting a `none` here.
 DayTemplate	bo	-	
 DevIssue	super	-	
 Document	reviewed	yes	Governed by its own read rule. NoPrincipalReadPolicy.BOUNDED_ONLY_ROOTS: a caller with no session must bind.
