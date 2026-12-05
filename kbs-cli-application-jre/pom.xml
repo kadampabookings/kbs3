@@ -236,14 +236,12 @@
             <groupId>dev.webfx</groupId>
             <artifactId>webfx-stack-db-query</artifactId>
             <version>0.1.0-SNAPSHOT</version>
-            <scope>test</scope>
         </dependency>
 
         <dependency>
             <groupId>dev.webfx</groupId>
             <artifactId>webfx-stack-orm-datasourcemodel-service</artifactId>
             <version>0.1.0-SNAPSHOT</version>
-            <scope>test</scope>
         </dependency>
 
     </dependencies>
