@@ -92,6 +92,7 @@ public final class CensusColumnCheck {
         check("for the visitor it is every declared root that is not `reviewed` — "
               + judgedForAVisitor + " of " + roots + ": " + legend.getText(),
               legend.getText().startsWith(judgedForAVisitor + " of " + roots));
+        String visitorLegend = legend.getText();
 
         // ASSERTED, not skipped when absent. The runner seeds a census of its own into the temporary
         // conf directory precisely so this case runs everywhere; if the slot is missing, the seed is
@@ -104,6 +105,10 @@ public final class CensusColumnCheck {
         // THE SEEDED CENSUS CARRIES AN ARM FOR `bo` AND NOT FOR `fo`, so one file exercises both
         // halves: what an arm buys, and what its absence costs.
         caller.getSelectionModel().select("bo");
+        // Kept for the last check: since DevIssue moved super -> bo (2026-12-06) no class is declared
+        // `super`, so a back-office arm judges exactly the roots a visitor does and the two COUNTS are
+        // rightly equal. What must still differ is the legend the selector shows.
+        String backOfficeLegend = legend.getText();
         check("with the arm confirmed it is every tier but `reviewed` and `super` — "
               + judgedForABackOffice + " of " + roots + ": " + legend.getText(),
               legend.getText().startsWith(judgedForABackOffice + " of " + roots));
@@ -134,7 +139,7 @@ public final class CensusColumnCheck {
         check("and both differ from the visitor's legend — a selector that changed nothing would read"
               + " exactly like one that works",
               judgedForAVisitor != judgedForAnArmlessClient
-              && judgedForAVisitor != judgedForABackOffice);
+              && !backOfficeLegend.equals(visitorLegend));
         caller.getSelectionModel().select(KbsCliUiApplication.VISITOR_ITEM);
     }
 }
