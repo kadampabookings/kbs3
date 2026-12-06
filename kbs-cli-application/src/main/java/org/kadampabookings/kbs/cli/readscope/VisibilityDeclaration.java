@@ -2,15 +2,15 @@ package org.kadampabookings.kbs.cli.readscope;
 
 import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.io.Reader;
-import java.nio.charset.StandardCharsets;
+import java.io.StringReader;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
+
+import one.modality.base.shared.services.domainmodel.DomainClassVisibility;
 
 /**
  * What every domain class is DECLARED to be readable by, so a sweep can say which roots are wrong rather
@@ -77,7 +77,16 @@ import java.util.Set;
  */
 public final class VisibilityDeclaration {
 
-    /** The resource beside this class. Not a path: a classpath name, resolved against this package. */
+    /**
+     * The declaration's file name, for messages only — this class no longer opens it.
+     *
+     * <p>It used to be a classpath name resolved against this package, because the file shipped beside this
+     * class. It now lives in {@code modality-base-shared-domainmodel}, next to the model snapshot, and
+     * {@link DomainClassVisibility} is the one thing that opens it: the SERVER enforces the {@code public}
+     * tier from the same rows, and {@code kbs3} depends on {@code modality-fork} rather than the reverse,
+     * so the file had to move to be readable from both sides. Keeping a second copy here was the
+     * alternative, and the file's own header records why that is not done.
+     */
     public static final String RESOURCE_NAME = "domain-class-visibility.tsv";
 
     /**
@@ -334,14 +343,10 @@ public final class VisibilityDeclaration {
      *                               and every run into a clean one.
      */
     public static VisibilityDeclaration bundled() {
-        InputStream in = VisibilityDeclaration.class.getResourceAsStream(RESOURCE_NAME);
-        if (in == null)
-            throw new IllegalStateException(
-                "The visibility declaration is missing from this build: no resource '" + RESOURCE_NAME
-                + "' beside " + VisibilityDeclaration.class.getName() + ". It is packaged with the module,"
-                + " so this is a broken build rather than a missing file -- recompile"
-                + " kbs3/kbs-cli-application rather than looking for it on disk.");
-        try (Reader reader = new InputStreamReader(in, StandardCharsets.UTF_8)) {
+        // DomainClassVisibility.text() throws when the resource is missing or empty, with a message naming
+        // the module that packages it. Not re-checked here: two guards on one file is two messages to keep
+        // true, and the one that fires would be whichever happened to run first.
+        try (Reader reader = new StringReader(DomainClassVisibility.text())) {
             return parse(reader);
         } catch (IOException cannotRead) {
             throw new IllegalStateException("The visibility declaration could not be read: "

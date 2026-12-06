@@ -75,7 +75,7 @@ public final class ClientReadDenyProbeCheck {
         Path authz = root.resolve("modality-fork/modality-crm/modality-crm-server-authz-required-plugin"
                                   + "/src/main/java/one/modality/crm/server/services/authz");
         // BOTH declaring files, because there are two and the second one arrived after this check did.
-        // A check that went on reading one of them would pass over sixteen denies with no probe behind
+        // A check that went on reading one of them would pass over twenty-one denies with no probe behind
         // them -- which is precisely the drift it was written to catch, in the one direction it could not
         // see. Any file here that declares is read: a THIRD reason to deny a table will show up without
         // anybody having to remember this line.
@@ -94,8 +94,8 @@ public final class ClientReadDenyProbeCheck {
         // the shape of green this whole tool is written against. The floor is deliberately well under
         // today's count: it is here to catch a parser that stopped working, not to be a second tally.
         // A floor that would also fail if ONE of the two files stopped being read: ClientReadSecrets
-        // declares 22 and ClientReadUnusedTables 16, so either alone is under it. Still well under the
-        // 38 they make together -- it is here to catch a parser that stopped working, not to be a second
+        // declares 22 and ClientReadUnusedTables 21, so either alone is under it. Still well under the
+        // 43 they make together -- it is here to catch a parser that stopped working, not to be a second
         // tally that drifts into a lie the first time somebody adds a line.
         check("and enough declarations were parsed out of them to be reading the real thing — "
               + declarations.size(), declarations.size() >= 30);
@@ -106,18 +106,39 @@ public final class ClientReadDenyProbeCheck {
         check("every declaration was parsed exactly once",
               enforced.size() + watched.size() == declarations.size());
 
-        section("Every enforced declaration has a probe, and every probe a declaration");
+        section("Every enforced declaration is accounted for, and nothing is accounted for twice");
+        // A declaration is accounted for by a PROBE, which measures it against a running server, or by a
+        // RETIREMENT, which says the model no longer holds a class that could name the table -- so a
+        // probe's statement would not compile and its refusal would come from the parser rather than from
+        // the deny list. Nineteen moved from the first to the second on 2026-12-05 and the denials stayed
+        // where they were, so a check reading only the probes would have reported nineteen unmeasured
+        // denies, and a check that simply dropped them would have let a real gap in behind the same word.
+        //
+        // What stops "retired" becoming a hiding place is NOT here: ModelReachabilityCheck holds the same
+        // list against the LOADED model and fails if any of these names is nameable again, or has stopped
+        // being denied. This check only insists that every declaration is in exactly one of the two.
         Map<String, Probe> denied = ClientReadDenyProbes.deniedByDeclaration();
+        Map<String, ClientReadDenyProbes.Unnameable> retired = ClientReadDenyProbes.unnameableByDeclaration();
+        Set<String> accounted = new TreeSet<>(denied.keySet());
+        accounted.addAll(retired.keySet());
         check("the same set, both ways — " + enforced.size() + " declarations, " + denied.size()
-              + " probes", enforced.equals(denied.keySet()));
-        if (!enforced.equals(denied.keySet())) {
-            Set<String> unprobed = new TreeSet<>(enforced);
-            unprobed.removeAll(denied.keySet());
-            Set<String> undeclared = new TreeSet<>(denied.keySet());
+              + " probed and " + retired.size() + " retired as unnameable",
+              enforced.equals(accounted));
+        if (!enforced.equals(accounted)) {
+            Set<String> unaccounted = new TreeSet<>(enforced);
+            unaccounted.removeAll(accounted);
+            Set<String> undeclared = new TreeSet<>(accounted);
             undeclared.removeAll(enforced);
-            check("  declared and not probed: " + unprobed, unprobed.isEmpty());
-            check("  probed and not declared: " + undeclared, undeclared.isEmpty());
+            check("  declared, neither probed nor retired: " + unaccounted, unaccounted.isEmpty());
+            check("  probed or retired but not declared: " + undeclared, undeclared.isEmpty());
         }
+        Set<String> both = new TreeSet<>(denied.keySet());
+        both.retainAll(retired.keySet());
+        check("and none is both probed and retired — " + both, both.isEmpty());
+        check("every retirement names the class that went, so the probe can come back with it",
+              retired.values().stream().allMatch(u -> u.entity() != null && !u.entity().isBlank()));
+        check("and says why the table was denied in the first place",
+              retired.values().stream().allMatch(u -> u.why() != null && u.why().length() > 40));
 
         section("A WATCHED column never gets a refusal probe — it is served, so one would always fail");
         for (String key : watched)

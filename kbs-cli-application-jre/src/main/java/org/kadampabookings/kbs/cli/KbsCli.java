@@ -1393,7 +1393,9 @@ public final class KbsCli {
                 System.out.println(undeclared.size() + " class(es) in the model have no row in the"
                     + " declaration, so nobody has said what may read them: "
                     + String.join(", ", undeclared) + ". Add a row per class to "
-                    + VisibilityDeclaration.RESOURCE_NAME + " beside VisibilityDeclaration, then re-run.");
+                    + VisibilityDeclaration.RESOURCE_NAME + " in modality-base-shared-domainmodel"
+                    + " (beside DomainModelSnapshot.json), then re-run. A class with no row is refused"
+                    + " to callers with no session, so an undeclared class is closed, not open.");
                 // NOT a return. It used to be, and it threw the run away: a single missing row meant the
                 // census was never compared and --record never ran, so a root that had OPENED since the
                 // last census went unreported because an unrelated class had no judgement. The refusal is

@@ -13,7 +13,7 @@
 
          ONE EXCEPTION, and it is named rather than left to be discovered: SweepCensus reads and writes a
          file. It was in the executable, where the rest of persistence still is, until the WINDOW needed
-         the same census the terminal writes -- and the two executables cannot share it there, because
+         the same census the terminal writes — and the two executables cannot share it there, because
          nothing can depend on an executable (see the comment in kbs-cli-application-openjfx/webfx.xml,
          which learned that the expensive way). The alternative was a second copy of the owner-only
          creation, the symbolic-link refusal and the merge rule, in a window; a security property with two
@@ -24,17 +24,22 @@
          value model. The diff, the change kinds and what a run records (answerFor) are pure and would go
          across unchanged; only load and record would not. Process control stays next door.
 
-         A SECOND EXCEPTION, named rather than slipped in beside the first: VisibilityDeclaration reads a
-         resource, domain-class-visibility.tsv, which ships beside it. It is here and not in the executable
-         for the reason the census is -- the window and the terminal must judge against the same
-         declaration, and a second copy of a classification is a classification with one copy that rots.
-         Bundling it is also what removes the failure a file would have: there is no path to pass and no
-         working directory to depend on, so a sweep cannot silently skip the join and report a clean run.
+         THE SECOND EXCEPTION IS GONE, and what replaced it is worth reading. VisibilityDeclaration used
+         to read a resource, domain-class-visibility.tsv, bundled beside it here so the window and the
+         terminal could not judge against two different declarations. On 2026-12-05 the SERVER began
+         enforcing that file's `public` tier against callers with no session, which added a third reader
+         on the far side of a repository boundary: kbs3 depends on modality-fork and not the reverse, so
+         a server policy could not have read it here at all.
 
-         The cost is the same cost, and smaller: getResourceAsStream does not exist on a browser target
-         either, so a page would need the declaration handed to it rather than read. Parsing is already
-         separated from loading for exactly that -- VisibilityDeclaration.parse takes a Reader and knows
-         nothing about where the text came from, so only bundled() would not go across. -->
+         So the file moved to modality-base-shared-domainmodel, beside the model snapshot it is the other
+         half of, and DomainClassVisibility there is the only thing that opens it. This module no longer
+         reads a resource — bundled() parses the text that class hands over. The property the bundling was
+         for is unchanged and now covers one reader more: there is still no path to pass and no working
+         directory to depend on, so a sweep still cannot silently skip the join and report a clean run.
+
+         Parsing was already separated from loading for the browser case, and that is what made the move a
+         two-line change here: VisibilityDeclaration.parse takes a Reader and knows nothing about where the
+         text came from. -->
 
     <exported-packages>
         <source-packages/>

@@ -9,7 +9,7 @@ import java.util.Map;
  *
  * <p>Two files declare, for two different reasons, and this catalogue mirrors both:
  * {@code ClientReadSecrets} holds the columns whose disclosure is a way in, and
- * {@code ClientReadUnusedTables} the sixteen tables no KBS3 client reads at all. The second is surface
+ * {@code ClientReadUnusedTables} the twenty-one tables no KBS3 client reads at all. The second is surface
  * rather than secrecy; the probe it needs is the same shape either way, which is why they share a group.
  *
  * <h3>The gap these close</h3>
@@ -27,8 +27,12 @@ import java.util.Map;
  * because each one calls {@code declare()} itself before looking.
  *
  * <p><b>Measured for the first time on 2026-12-03, against staging: all 17 passed</b> — 13 refused by the
- * deny list's own sentence and 4 answered. (Seventeen was the whole group then; the unused-table denies
- * bring it to 33, and they have not been measured anywhere yet.) That run establishes three things for
+ * deny list's own sentence and 4 answered. (Seventeen was the whole group then; sixteen unused-table
+ * denies brought it to 33 the next day, and five more to 38 on 2026-12-05 — all 38 passing against
+ * staging that afternoon, 4 asked and 34 refused. The group is NINETEEN again as of that evening: the
+ * domain model stopped holding nineteen of those tables' classes, so a client can no longer name them and
+ * a probe could no longer prove anything about them. See {@link #UNNAMEABLE_TABLES}. Production has had
+ * none of these runs.) That run establishes three things for
  * that deployment and only for it: {@code declare()} is running, the inspector is registered, and every
  * denied DQL field still maps to the SQL column the list names — the last being the one no offline
  * check can reach, since a rename on
@@ -125,6 +129,22 @@ public final class ClientReadDenyProbes {
     private static final Map<String, Probe> WATCHED = new java.util.LinkedHashMap<>();
 
     /**
+     * The denied tables that carry NO probe, because no client can name them any more — the domain model
+     * has no class for them, so a probe's statement would not compile and its refusal would come from the
+     * parser rather than from the deny list. Keyed by declaration, so the pairing check can hold
+     * {@code enforced == denied + unnameable} and still refuse a deny that is simply unmeasured.
+     *
+     * <p>This is an exemption, which is the shape of thing that rots. {@code ModelReachabilityCheck}
+     * verifies it against the LOADED model every CI run: each table named here must really be absent, and
+     * must really still be denied. Put a class back and that check demands the probe back with it.
+     */
+    private static final Map<String, Unnameable> UNNAMEABLE = new java.util.LinkedHashMap<>();
+
+    /** A denied table the model no longer holds: why it was denied, and the class that used to name it. */
+    public record Unnameable(String table, String entity, String why) {
+    }
+
+    /**
      * The one value in this catalogue that is bound rather than asked for.
      *
      * <p>Deliberately not a token, not the shape of one, and not a value that could match a row. The
@@ -146,6 +166,19 @@ public final class ClientReadDenyProbes {
         if (DENIED.put(declaration, probe) != null)
             throw new IllegalStateException("Two probes claim the declaration '" + declaration + "'");
         return probe;
+    }
+
+    /**
+     * A denied table that has left the domain model: declared here, never probed. The entity name is kept
+     * because it is the thing that went — and because a probe becomes possible again the day it returns.
+     */
+    private static Unnameable unnameable(String table, String entity, String why) {
+        Unnameable retired = new Unnameable(table, entity, why);
+        if (UNNAMEABLE.put(table, retired) != null)
+            throw new IllegalStateException("Two entries retire the declaration '" + table + "'");
+        if (DENIED.containsKey(table))
+            throw new IllegalStateException("'" + table + "' is both probed and declared unnameable");
+        return retired;
     }
 
     /** A probe over a read no declared rule forbids: it must ANSWER. */
@@ -301,12 +334,13 @@ public final class ClientReadDenyProbes {
     // ===== the tables no KBS3 client reads, denied for surface rather than secrecy ===============
     //
     // ClientReadUnusedTables, not ClientReadSecrets: KBS2-only, deprecated and KBSX classes, closed so
-    // that no client ever starts reading one by accident. Nothing here is a secret and only `driver`
-    // touches a person at all, so the reason each is denied is one clause rather than a paragraph.
+    // that no client ever starts reading one by accident. Nothing here is a secret, and THREE of them
+    // touch a person -- `driver`, `session_user` and `authorization_management` -- so the reason each is
+    // denied is one clause rather than a paragraph, and those three say who.
     //
     // EVERY ONE OF THESE IS THE EMPTY-TABLE TRAP, and that is why they are probed at all rather than
-    // trusted to a list that compiles. Eight of the sixteen read zero on staging -- three because they
-    // are empty, five because the anonymiser truncates them -- so a deny that never reached this
+    // trusted to a list that compiles. NINE of the twenty-one read zero on staging -- five because they
+    // are empty, four because the anonymiser truncates them -- so a deny that never reached this
     // deployment answers 0 and looks exactly like a deny that works.
     // Invariant.REFUSED_FOR_EVERY_CALLER treats an answer of zero as a violation, which is the whole
     // reason it can: the statement compiling at all is the failure.
@@ -314,12 +348,17 @@ public final class ClientReadDenyProbes {
     /**
      * One probe over a table {@code ClientReadUnusedTables.declare()} denies whole.
      *
-     * <p>Built from a list rather than written out sixteen times, because the per-table judgement is
+     * <p>Built from a list rather than written out twenty-one times, because the per-table judgement is
      * the {@code why} and everything else about them is identical — the same statement shape, the same
      * single invariant, the same signed-in caller. The entity name is spelled out beside the table rather
      * than derived, so that a class whose SQL name is not its snake_case (there is none today) would be a
      * line somebody writes rather than a silent no-op: {@code denyTable} matches what the compiler emits,
      * and a deny on a table name that does not exist refuses nothing at all and says nothing about it.
+     *
+     * <p><b>Nothing calls this today</b>, since {@link #UNUSED_TABLES} emptied on 2026-12-05 — javac will
+     * say so. It is kept rather than deleted with its last caller: the day one of the twenty-one classes
+     * comes back is the day a probe over it is possible again, and the argument above for spelling the
+     * entity out is the part that would be lost and rediscovered.
      */
     private static Probe unusedTable(String table, String entity, String why) {
         return denied(
@@ -333,54 +372,134 @@ public final class ClientReadDenyProbes {
     }
 
     /**
-     * The sixteen, in the order {@code ClientReadUnusedTables.declare()} declares them.
+     * EMPTY, and that is the finished state rather than a gap.
      *
-     * <p>{@code authorization_scope} is NOT among them, and its absence is the one worth knowing about:
-     * it has no reader and no rows, and it came off the list because promoting
-     * {@code AuthorizationAssignment} to {@code bo} in the same change made
-     * {@code AuthorizationAssignment.scope} a live inbound foreign key. See
-     * {@code ClientReadUnusedTables}.
+     * <p>There were twenty-one denied tables on 2026-12-05 — sixteen declared on 2026-12-04 and five more
+     * the next day — and all twenty-one passed against staging that afternoon. All twenty-one have since
+     * left this list, not because any deny went but because the classes did: {@link #UNNAMEABLE_TABLES}
+     * holds every one, with what happened to it.
+     *
+     * <p>{@code accounting_account_type} was the last, and it was the harder case: it sat in the model not
+     * on its own account but through a chain — {@code ItemFamily.account} → {@code AccountingAccount} →
+     * this — and the pruning walk is transitive, so no flag on this class could reach it. Cutting
+     * {@code ItemFamily.account} took all three out together, which is what happened on 2026-12-05 once
+     * the generator learned to drop a dropped class's field rows with it and cutting a foreign key stopped
+     * leaving a field that miscompiles.
+     *
+     * <p><b>So this group measures nothing live, and nothing is left for it to measure.</b> A probe here
+     * proves a deny REFUSES a query; there is no longer a denied table a client can name, so there is no
+     * such query to send. What stands in its place is not weaker: the compiler refuses the name before the
+     * deny list is consulted, and {@code ModelReachabilityCheck} holds every retirement against the loaded
+     * model on each CI run — so a class coming back fails the build rather than quietly restoring a probe
+     * nobody reinstated. The list is kept, rather than deleted with its last entry, because the day one of
+     * those classes returns is the day this group has work again.
      */
-    private static final List<Probe> UNUSED_TABLES = List.of(
-        unusedTable("accounting_account_type", "AccountingAccountType",
-                    "KBS2's accounting account types; KBS3 has no accounting screens."),
-        unusedTable("cart_message", "CartMessage",
-                    "KBS2's cart messaging, which KBS3's booking flow never adopted."),
-        unusedTable("cart_message_condition", "CartMessageCondition",
-                    "The conditions behind those KBS2 cart messages."),
-        unusedTable("option_condition", "OptionCondition",
-                    "KBS2's option conditions, 6,006 rows of booking-form logic KBS3 does not evaluate."),
-        unusedTable("package_item", "PackageItem",
-                    "KBS2 packages, whose Package root is left readable because Rate.package points at it."),
-        unusedTable("driver", "Driver",
-                    "KBS2's drivers: person_id plus three booleans over 45 rows, so this is one of the two"
-                    + " tables on this list that say something about somebody — which of 45 people drive,"
-                    + " and which of them manage. The other is session_user."),
-        unusedTable("session_agent", "SessionAgent",
-                    "A session model no KBS3 code reads or writes — and NOT mere bookkeeping: this one"
-                    + " holds user-agent strings, which are device fingerprints."),
-        unusedTable("session_application", "SessionApplication",
-                    "The same deprecated session model."),
-        unusedTable("session_connection", "SessionConnection",
-                    "The same deprecated session model."),
-        unusedTable("session_process", "SessionProcess",
-                    "The same deprecated session model."),
-        unusedTable("session_user", "SessionUser",
-                    "The same deprecated session model, and the second table here with an edge onto a"
-                    + " person: session_user_user_id_fkey references person(id), so these rows are"
-                    + " login-session history. No erasure routine reaches them."),
-        unusedTable("tag", "Tag",
-                    "A tagging feature that was never finished; empty. Every `Tag` in the client sources"
-                    + " is a Lucide icon or a JSX tag variable."),
-        unusedTable("tagged", "Tagged",
-                    "The other half of that unfinished tagging; empty."),
-        unusedTable("lt_test_event", "LtTestEvent",
-                    "KBSX load-test residue — KBS3 experimental, not KBS2 — and 10,209 rows of it."),
-        unusedTable("lt_test_set", "LtTestSet",
-                    "The set those load-test events belonged to."),
-        unusedTable("metrics", "Metrics",
-                    "Deprecated telemetry, 82,746 rows and the largest table here. The back office's"
-                    + " /monitor page asks the server's monitoring addresses instead."));
+    private static final List<Probe> UNUSED_TABLES = List.of();
+
+    /**
+     * All twenty-one denials, which stopped being measurable on 2026-12-05, and why that is stronger.
+     *
+     * <p>Every one of these was a passing probe the day before. The domain model then lost their classes —
+     * {@code DomainModelLoader.pruneUnreachableDeprecatedClasses} drops the KBS2 classes marked deprecated
+     * that no live class can still reach by a foreign key — and a client cannot name a class the model does
+     * not hold. So the deny is no longer what refuses them; the compiler is, before the deny list is
+     * consulted at all.
+     *
+     * <p><b>The probes had to go rather than be left green.</b> {@code REFUSED_FOR_EVERY_CALLER} only HOLDS
+     * on {@code Refusal.CLIENT_READ_DENIED}; any other refusal is {@code notEvaluated} — "refused …, not by
+     * the deny list, so nothing was proven". Nineteen probes returning that is not a failure and not a
+     * pass: it is a suite that still reports 38 steps while measuring 19, which is the exact shape of green
+     * this tool exists to refuse.
+     *
+     * <p><b>The denials themselves stay.</b> Absence is not enforcement. A regenerated snapshot can put a
+     * class back — KBS2's {@code system.script} still carries every one of these rows, because KBS2 uses
+     * some of them — and on that day the deny is what stands between a client and the table while somebody
+     * notices. {@code ModelReachabilityCheck} is what notices: it holds this list against the loaded model
+     * and fails if a name here becomes nameable again, or stops being denied.
+     *
+     * <p>Three of these say something about a person and are worth naming twice:
+     * {@code authorization_assignment} (nineteen role grants and who made them),
+     * {@code authorization_management} (manager_id and user_id, both NOT NULL foreign keys to person) and
+     * {@code session_user} (login-session history no erasure routine reaches).
+     */
+    private static final List<Unnameable> UNNAMEABLE_TABLES = List.of(
+        // The last one to go, and the only one that needed a FIELD cut rather than a class flag: it was
+        // two hops from a live field (ItemFamily.account -> AccountingAccount -> this), and the walk is
+        // transitive. Deprecating ItemFamily.account in KBS2 took all three classes out at once.
+        unnameable("accounting_account_type", "AccountingAccountType",
+                   "KBS2's accounting account types; KBS3 has no accounting screens. It was the last"
+                   + " denied table a client could still NAME, and so the last thing the live deny probes"
+                   + " measured -- which is why this register's arrival emptied UNUSED_TABLES."),
+        unnameable("cart_message", "CartMessage",
+                   "KBS2's cart messaging, which KBS3's booking flow never adopted."),
+        unnameable("cart_message_condition", "CartMessageCondition",
+                   "The conditions behind those KBS2 cart messages."),
+        unnameable("date_info", "DateInfo",
+                   "KBS2's per-event date configuration, 918 rows. Read by KBS3 until 2026-12-05 through"
+                   + " DQL stored in ten `filter` rows, which is a reader no grep over the sources could"
+                   + " find. The `filter` table can still be written, but such a row would now fail to"
+                   + " compile rather than be refused."),
+        unnameable("option_condition", "OptionCondition",
+                   "KBS2's option conditions, 6,006 rows of booking-form logic KBS3 does not evaluate."),
+        unnameable("package_item", "PackageItem",
+                   "KBS2 packages. Package itself stays in the model because Rate.package points at it,"
+                   + " and stays undenied; only its item join leaves."),
+        unnameable("authorization_assignment", "AuthorizationAssignment",
+                   "Deprecated KBS3 authorisation: nineteen rows saying which role each managed person"
+                   + " holds, and through management_id who granted it. Read by the legacy back-office"
+                   + " profile panel until 2026-12-05. While it was readable, any back-office client"
+                   + " could read every role grant in the system."),
+        unnameable("authorization_management", "AuthorizationManagement",
+                   "The table with an edge onto a person that nothing in its name admits: manager_id and"
+                   + " user_id are both NOT NULL foreign keys to person, so its nine rows say which named"
+                   + " person administers which named person's authorisations. The anonymiser calls it"
+                   + " `ids only`, which is true of the columns and misleading about the join."),
+        unnameable("authorization_scope", "AuthorizationScope",
+                   "Empty, and the one table here that never had a reader at all."),
+        unnameable("bookable_period", "BookablePeriod",
+                   "Deprecated booking configuration, empty in production. Its Java entity class and"
+                   + " BookablePeriodImpl.ProvidedFactory still exist and are used as a TYPE by"
+                   + " modality-booking-frontoffice-bookingpage; registering a factory for a class the"
+                   + " model no longer holds is harmless, and was proved so rather than assumed."),
+        unnameable("session_agent", "SessionAgent",
+                   "A session model no KBS3 code reads or writes — and NOT mere bookkeeping: this one"
+                   + " holds user-agent strings, which are device fingerprints."),
+        unnameable("session_application", "SessionApplication",
+                   "One of the five session_* tables of that same deprecated model. No KBS3 code reads or"
+                   + " writes it; it is denied as part of the group rather than on its own account."),
+        unnameable("session_connection", "SessionConnection",
+                   "The same group again. Denied with the other four because a session model is only as"
+                   + " closed as its least closed table, and session_user is the one that names people."),
+        unnameable("session_process", "SessionProcess",
+                   "The last of the five, and the same reasoning: unread and unwritten by KBS3, closed as"
+                   + " part of the group rather than because this table alone discloses anything."),
+        unnameable("session_user", "SessionUser",
+                   "The same deprecated session model, and an edge onto a person:"
+                   + " session_user_user_id_fkey references person(id), so these rows are login-session"
+                   + " history. No erasure routine reaches them."),
+        unnameable("tag", "Tag",
+                   "A tagging feature that was never finished; empty. Every `Tag` in the client sources"
+                   + " is a Lucide icon or a JSX tag variable."),
+        unnameable("tagged", "Tagged",
+                   "The other half of that unfinished tagging; empty."),
+        unnameable("lt_test_event", "LtTestEvent",
+                   "KBSX load-test residue — KBS3 experimental, not KBS2 — and 10,209 rows of it."),
+        unnameable("lt_test_set", "LtTestSet",
+                   "The set those load-test events belonged to."),
+        unnameable("metrics", "Metrics",
+                   "Deprecated telemetry, 82,746 rows and the largest table on the deny list. The back"
+                   + " office's /monitor page asks the server's monitoring addresses instead."),
+        // THE TWENTIETH, and the only one that did not arrive with the 2026-12-05 batch. Driver was the
+        // last denied table a client could still name that says anything about a person, and it stayed
+        // nameable for a reason that was an accident rather than a decision: KBS2 had never marked it
+        // deprecated, so the pruning walk never considered it. Marking the class deprecated in KBS2's
+        // own metadata is all it took -- the flag's only effect inside KBS2 is a strikethrough in its
+        // Development tree (TextCellRenderer), so nothing there changes behaviour.
+        unnameable("driver", "Driver",
+                   "KBS2's drivers: person_id plus three booleans over 45 rows, so it said which of 45"
+                   + " named people drive and which of them manage. It was the last of the three"
+                   + " person-revealing tables on the deny list that a client could still name; the"
+                   + " other two, session_user and authorization_management, went on 2026-12-05."));
 
     // ===== the other half: reads no declared rule forbids, which must still answer ===============
 
@@ -477,10 +596,21 @@ public final class ClientReadDenyProbes {
         return Map.copyOf(WATCHED);
     }
 
+    /** The denied tables with no probe, because the model no longer holds a class that could name them. */
+    public static Map<String, Unnameable> unnameableByDeclaration() {
+        return Map.copyOf(UNNAMEABLE);
+    }
+
+    /** The same, in declaration order, which is the order {@code ClientReadUnusedTables} denies them. */
+    public static List<Unnameable> unnameableTables() {
+        return UNNAMEABLE_TABLES;
+    }
+
     /**
      * Every probe in this group, in the order a run should read them.
      *
-     * <p>The secrets first, then the sixteen unused tables, then the reads that must still answer — so
+     * <p>The secrets first, then the unused tables that are still nameable, then the reads that must
+     * still answer — so
      * a run reads as the two declaring files do, and the pairs that catch a rule which has grown too wide
      * come last rather than being buried in the middle of a long refusal list.
      */

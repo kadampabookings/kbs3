@@ -6,6 +6,8 @@
 module kbs.cli.application {
 
     // Direct dependencies modules
+    requires modality.base.shared.domainmodel;
+    requires webfx.platform.async;
     requires webfx.stack.com.bus.call;
     requires webfx.stack.db.query.cli;
     requires webfx.stack.db.querypush;
