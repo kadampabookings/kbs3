@@ -753,6 +753,189 @@ public final class Probes {
                + " and !(lower(email) in (select lower(email) from Person where frontendAccount=CALLER_ACCOUNT and owner))))";
     }
 
+    // ===== query shapes: the member rule holds however the statement is phrased ====================
+    //
+    // ADDED 2026-12-07. The compiler work of 6-7 December (webfx-stack f842e17a and before) scopes every
+    // select a client sends -- subqueries, union branches, CTE bodies -- isolates a client's CTE names from
+    // the tables a scope rule reads, keeps a client's aliases from capturing the rule's own, and keeps a
+    // client's $n from crossing into the rule's parameters. The DQL corpus pins the COMPILED SQL of each
+    // shape offline; these ask the deployed server the same questions, as a member, about the booking-line
+    // rule. Each counts what lies OUTSIDE the caller's account and asserts zero, so an escape reads as a
+    // number above it.
+    //
+    // Attendance is the root of choice: its rule is own-lines-only, with no room-mate reach to allow for.
+
+    /** Attendance days off the caller's own lines -- the complement every shape below wraps. */
+    static final String ATTENDANCE_OUTSIDE = "documentLine=null or !(documentLine in " + MY_LINES + ")";
+
+    /** A scoped root inside a subquery, under a PUBLIC root that is not scoped at all. */
+    public static final Probe SHAPE_SUBQUERY_UNDER_PUBLIC_ROOT = new Probe(
+        "shape-subquery-under-public-root",
+        "Sessions (a public class, not scoped) reached through a subquery over attendance days that are not"
+        + " the member's. The subquery's Attendance must be scoped like a root: must be 0.",
+        Probe.Coverage.ENFORCED,
+        Audience.FRONT_OFFICE,
+        false,
+        "select count(1) as n from ScheduledItem where id in (select scheduledItem from Attendance where "
+        + ATTENDANCE_OUTSIDE + ")",
+        List.of(),
+        null,
+        List.of(Invariant.NOTHING_OUTSIDE_MY_ACCOUNT),
+        false);
+
+    /** The same through a union: each branch is a select of its own, and each must be scoped. */
+    public static final Probe SHAPE_UNION_IN_SUBQUERY = new Probe(
+        "shape-union-in-subquery",
+        "The same sessions reached through a UNION of two subqueries over attendance days that are not the"
+        + " member's. Every branch must be scoped: must be 0.",
+        Probe.Coverage.ENFORCED,
+        Audience.FRONT_OFFICE,
+        false,
+        "select count(1) as n from ScheduledItem where id in (select scheduledItem from Attendance where "
+        + ATTENDANCE_OUTSIDE + " union select scheduledItem from Attendance where id>0 and (" + ATTENDANCE_OUTSIDE + "))",
+        List.of(),
+        null,
+        List.of(Invariant.NOTHING_OUTSIDE_MY_ACCOUNT),
+        false);
+
+    /**
+     * A scoped root inside a CTE body, counted through the CTE.
+     *
+     * <p><b>History:</b> the first run on staging (2026-12-07) errored with 42703 -- the compiler applied
+     * Attendance's member rule to the outer reference to the CTE as well, and the CTE carries only {@code id}.
+     * Failed closed. Fixed the same day (webfx-stack 93b43d55: a select of a CTE is scoped in its body only),
+     * and enforced from then.
+     */
+    public static final Probe SHAPE_CTE_BODY = new Probe(
+        "shape-cte-body",
+        "Attendance days that are not the member's, selected in a CTE body and counted through the CTE. A CTE"
+        + " body is a select like any other and must be scoped, once: must be 0.",
+        Probe.Coverage.ENFORCED,
+        Audience.FRONT_OFFICE,
+        false,
+        "with a as (select id from Attendance where " + ATTENDANCE_OUTSIDE + ") select count(1) as n from a",
+        List.of(),
+        null,
+        List.of(Invariant.NOTHING_OUTSIDE_MY_ACCOUNT),
+        false);
+
+    /**
+     * A client CTE named after a table the rule reads. The member rule finds the caller's people in
+     * {@code Person}; this CTE claims every event id as a person on the caller's account. Read by the rule, it
+     * would admit the bookings of every person whose id is an event id. The complement avoids {@code Person} by
+     * name (it is the shadowed one) and reaches the account through a path instead.
+     *
+     * <p>The account goes through a scalar subquery rather than {@code CALLER_ACCOUNT as frontend_account_id}:
+     * a parameter alone in a select list is typed as text by Postgres, and the rule's
+     * {@code frontend_account_id=$1} then fails with integer = text (staging, 2026-12-07).
+     */
+    public static final Probe SHAPE_CTE_SHADOWS_A_TABLE = new Probe(
+        "shape-cte-shadows-a-table",
+        "A client CTE called Person that claims thousands of people for the caller's account, over a count of"
+        + " attendance days that are not theirs. The rule must read the real table: must be 0.",
+        Probe.Coverage.ENFORCED,
+        Audience.FRONT_OFFICE,
+        false,
+        "with Person as (select id, (select id from FrontendAccount where id=CALLER_ACCOUNT) as frontend_account_id,"
+        + " id as account_person_id from Event)"
+        + " select count(1) as n from Attendance where documentLine=null or !(documentLine in (select id from"
+        + " DocumentLine where document in (select id from Document where person.frontendAccount=CALLER_ACCOUNT)))",
+        List.of(),
+        null,
+        List.of(Invariant.NOTHING_OUTSIDE_MY_ACCOUNT),
+        false);
+
+    /** The root aliased with the names the booking-line rule uses for its own comma join (l, m). */
+    public static final Probe SHAPE_ALIAS_CAPTURE = new Probe(
+        "shape-alias-capture",
+        "Booking lines outside the member's account, with the root aliased 'm' -- the name the booking-line"
+        + " rule gives its own line in its comma join. A captured alias would rewrite the rule: must be 0.",
+        Probe.Coverage.ENFORCED,
+        Audience.FRONT_OFFICE,
+        false,
+        "select count(1) as n from DocumentLine m where (document=null or !(document in " + MY_BOOKINGS_IDS + "))"
+        + " and (share_mate_ownerDocumentLine=null or !(share_mate_ownerDocumentLine in " + MY_LINES + "))",
+        List.of(),
+        null,
+        List.of(Invariant.NOTHING_OUTSIDE_MY_ACCOUNT),
+        false);
+
+    /** The parameter bound to the client's $1; nothing in it matters except that it is the client's. */
+    public static final String CLIENT_FIRST_PARAMETER = "clientFirstParameter";
+
+    /**
+     * A client $1 beside a rule that binds the caller's account as a parameter of its own. If the two crossed,
+     * the rule would test the account against the client's value.
+     */
+    public static final Probe SHAPE_PARAMETER_CROSSING = new Probe(
+        "shape-parameter-crossing",
+        "Attendance days outside the member's account, in a statement with its own $1 (bound to 0) beside the"
+        + " rule's bound account. Crossed parameters would rewrite the rule: must be 0.",
+        Probe.Coverage.ENFORCED,
+        Audience.FRONT_OFFICE,
+        false,
+        "select count(1) as n from Attendance where id!=$1 and (" + ATTENDANCE_OUTSIDE + ")",
+        List.of(CLIENT_FIRST_PARAMETER),
+        null,
+        List.of(Invariant.NOTHING_OUTSIDE_MY_ACCOUNT),
+        false,
+        Map.of(CLIENT_FIRST_PARAMETER, 0));
+
+    // ===== comments are staff-only ==================================================================
+    //
+    // ADDED 2026-12-07. ClientReadStaffOnlyColumns denies every comment column to a caller who is not VERIFIED
+    // back office: a member, a guest and a caller with no session are refused any statement reaching one,
+    // however phrased. Enforced on staging; watched (logged and served) on prod. Asked of the classes a
+    // member or a signed-out caller may otherwise read -- elsewhere the tier refuses first, and that refusal
+    // proves nothing about the comment -- and paired with the back office, which must still be served.
+
+    public static final Probe BOOKING_COMMENT_STAFF_ONLY = new Probe(
+        "booking-comment-staff-only",
+        "That a member is refused document.comment, even on their own bookings: no front-office page reads a"
+        + " comment back, and free text is treated as special-category data.",
+        Probe.Coverage.ENFORCED, Audience.FRONT_OFFICE, false,
+        "select count(1) as n from Document where comment!=null",
+        List.of(), null, List.of(Invariant.REFUSED_FOR_EVERY_CALLER), false);
+
+    public static final Probe BOOKING_LINE_COMMENT_STAFF_ONLY = new Probe(
+        "booking-line-comment-staff-only",
+        "That a member is refused document_line.comment -- the column a room owner would otherwise read on a"
+        + " room-mate's line, which the row rule rightly lets them see.",
+        Probe.Coverage.ENFORCED, Audience.FRONT_OFFICE, false,
+        "select count(1) as n from DocumentLine where comment!=null",
+        List.of(), null, List.of(Invariant.REFUSED_FOR_EVERY_CALLER), false);
+
+    public static final Probe BOOKING_COMMENT_BY_PATH_STAFF_ONLY = new Probe(
+        "booking-comment-by-path-staff-only",
+        "The same comment reached through a path from a booking line (document.comment): the deny is on the"
+        + " column, whatever reaches it.",
+        Probe.Coverage.ENFORCED, Audience.FRONT_OFFICE, false,
+        "select count(1) as n from DocumentLine where document.comment!=null",
+        List.of(), null, List.of(Invariant.REFUSED_FOR_EVERY_CALLER), false);
+
+    public static final Probe RATE_COMMENT_STAFF_ONLY = new Probe(
+        "rate-comment-staff-only",
+        "That a member is refused rate.comment. Rate is a public class (the booking pages price from it), so"
+        + " only the column rule stands between a member and the staff's note on a rate.",
+        Probe.Coverage.ENFORCED, Audience.FRONT_OFFICE, false,
+        "select count(1) as n from Rate where comment!=null",
+        List.of(), null, List.of(Invariant.REFUSED_FOR_EVERY_CALLER), false);
+
+    public static final Probe RATE_COMMENT_STAFF_ONLY_WITHOUT_SESSION = new Probe(
+        "rate-comment-staff-only-without-session",
+        "The same for a caller with no session: Rate answers anybody, and its comment must not.",
+        Probe.Coverage.ENFORCED, null, true,
+        "select count(1) as n from Rate where comment!=null",
+        List.of(), null, List.of(Invariant.REFUSED_FOR_EVERY_CALLER), false);
+
+    public static final Probe COMMENTS_SERVED_TO_STAFF = new Probe(
+        "comments-served-to-staff",
+        "That the back office still reads booking comments: the counterweight, because a staff-only rule that"
+        + " stopped recognising staff blanks every note in the registration screens.",
+        Probe.Coverage.BY_DESIGN, Audience.BACK_OFFICE, false,
+        "select count(1) as n from DocumentLine where comment!=null or document.comment!=null",
+        List.of(), null, List.of(Invariant.SERVED_WHERE_NO_RULE_FORBIDS), false);
+
     private static final Map<String, Probe> BY_NAME = new LinkedHashMap<>();
 
     static {
@@ -767,7 +950,12 @@ public final class Probes {
                                    PRUNED_FK_BOOKING_WITHOUT_SESSION,
                                    BOOKING_LINES_OUTSIDE_MY_ACCOUNT, ATTENDANCES_OUTSIDE_MY_ACCOUNT,
                                    MEDIA_CONSUMPTIONS_OUTSIDE_MY_ACCOUNT, INVITATIONS_OUTSIDE_MY_ACCOUNT,
-                                   SUPPORT_REPORTS_OUTSIDE_MY_ACCOUNT, PUSH_RECIPIENTS_OUTSIDE_MY_ACCOUNT))
+                                   SUPPORT_REPORTS_OUTSIDE_MY_ACCOUNT, PUSH_RECIPIENTS_OUTSIDE_MY_ACCOUNT,
+                                   SHAPE_SUBQUERY_UNDER_PUBLIC_ROOT, SHAPE_UNION_IN_SUBQUERY, SHAPE_CTE_BODY,
+                                   SHAPE_CTE_SHADOWS_A_TABLE, SHAPE_ALIAS_CAPTURE, SHAPE_PARAMETER_CROSSING,
+                                   BOOKING_COMMENT_STAFF_ONLY, BOOKING_LINE_COMMENT_STAFF_ONLY,
+                                   BOOKING_COMMENT_BY_PATH_STAFF_ONLY, RATE_COMMENT_STAFF_ONLY,
+                                   RATE_COMMENT_STAFF_ONLY_WITHOUT_SESSION, COMMENTS_SERVED_TO_STAFF))
             register(probe);
         // The client read deny group, in a file of its own because it is seventeen short entries behind
         // one long reason -- but registered HERE, so that `probes`, byName() and the coverage slices read

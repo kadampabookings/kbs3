@@ -7,7 +7,7 @@ import one.modality.base.shared.services.domainmodel.ModalityDomainModelProvider
  * Every probe's statement, and its row form, parses against the domain model the server loads.
  *
  * <p>ADDED 2026-12-07, after the six member row-rule probes reached staging written with {@code x not in (…)}:
- * DQL has no {@code not in} (it is {@code !(x in (…))}), the server refused all six with a parse error, and
+ * DQL had no {@code not in} then (it gained one the same day, webfx-stack 93b43d55), the server refused all six with a parse error, and
  * the run reported "this tool broke" rather than a verdict. The other checks read a probe's text and never
  * parsed it, so nothing offline could have said so. This one asks the parser — the same snapshot and parser
  * the server compiles with — for every probe in the catalogue, so a statement the server cannot read fails
@@ -42,9 +42,11 @@ public final class ProbeStatementParseCheck {
         }
         System.out.println();
         System.out.println("  (a stack trace below is the parser refusing the probes — expected)");
-        check("the parser refuses DQL's missing 'not in', so the loop above means something",
-              !parses(dm, "select count(1) as n from Document where id not in (select id from Document)"));
-        check("and a field the model does not have",
+        // FLIPPED 2026-12-07: DQL gained `not in` (webfx-stack 93b43d55, a NotIn term), so the statement this
+        // used to assert REFUSED now parses. What proves the loop above means something is the refusal below.
+        check("'not in' parses since webfx-stack 93b43d55",
+              parses(dm, "select count(1) as n from Document where id not in (select id from Document)"));
+        check("the parser refuses a field the model does not have, so the loop above means something",
               !parses(dm, "select fieldNobodyDeclared from Document"));
         finish();
     }
