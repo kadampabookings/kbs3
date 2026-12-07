@@ -1,5 +1,7 @@
 package org.kadampabookings.kbs.cli.readscope;
 
+import dev.webfx.stack.db.query.cli.Audience;
+
 import java.util.List;
 import java.util.Map;
 
@@ -183,13 +185,23 @@ public final class ClientReadDenyProbes {
 
     /** A probe over a read no declared rule forbids: it must ANSWER. */
     private static Probe served(String name, String summary, String dql) {
-        return new Probe(name, summary, Probe.Coverage.BY_DESIGN, null, false, dql,
+        return served(name, summary, dql, null);
+    }
+
+    /** The same, asked only of one arm: a read the visibility tiers keep from the other arm altogether. */
+    private static Probe served(String name, String summary, String dql, Audience arm) {
+        return new Probe(name, summary, Probe.Coverage.BY_DESIGN, arm, false, dql,
                          List.of(), null, List.of(Invariant.SERVED_WHERE_NO_RULE_FORBIDS), false);
     }
 
     /** The same, over a column that is WATCHED: served and reported, and the alarm for a blind promotion. */
     private static Probe watchedButServed(String declaration, String name, String summary, String dql) {
-        Probe probe = served(name, summary, dql);
+        return watchedButServed(declaration, name, summary, dql, null);
+    }
+
+    /** The same, asked only of one arm (see {@link #served(String, String, String, Audience)}). */
+    private static Probe watchedButServed(String declaration, String name, String summary, String dql, Audience arm) {
+        Probe probe = served(name, summary, dql, arm);
         if (WATCHED.put(declaration, probe) != null)
             throw new IllegalStateException("Two probes claim the watch '" + declaration + "'");
         return probe;
@@ -577,8 +589,11 @@ public final class ClientReadDenyProbes {
         "mail-content-watched-not-denied",
         "That mail.content is WATCHED and not denied: it still answers. A composed letter carries the"
         + " booking's [yourCart] bearer link, so this one is meant to be denied flat — when it is, this"
-        + " probe becomes a refusal probe in the same change rather than being deleted.",
-        "select count(1) as n from Mail where content != null");
+        + " probe becomes a refusal probe in the same change rather than being deleted. Asked of the back"
+        + " office only: Mail is a `bo` class, so the front-office tier refuses a member the whole table"
+        + " before the watch is reached, and that refusal is the tier's, not this column's.",
+        "select count(1) as n from Mail where content != null",
+        Audience.BACK_OFFICE);
 
     /**
      * Every refusal probe under the {@code ClientReadDenyList} key of the declaration it measures.

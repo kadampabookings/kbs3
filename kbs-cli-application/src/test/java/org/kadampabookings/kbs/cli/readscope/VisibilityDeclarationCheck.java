@@ -100,11 +100,23 @@ public class VisibilityDeclarationCheck {
               && tiny.verdictFor("Theirs", false) == VisibilityDeclaration.Verdict.NOT_JUDGED);
         check("a class with no row at all: undeclared, never allowed",
               tiny.verdictFor("Unheard", true) == VisibilityDeclaration.Verdict.UNDECLARED);
-        // Carried, not judged: a bounded root answering an UNBOUNDED count is the question, not the
-        // answer, and the sweep's probes are all unbounded counts. Recorded so the next arm has it.
-        check("bounded is read back as declared, and does not change the verdict",
-              tiny.entryFor("Keyed").bounded() == VisibilityDeclaration.Bounded.TOKEN
-              && tiny.verdictFor("Keyed", true) == VisibilityDeclaration.Verdict.ALLOWED);
+        // JUDGED SINCE 2026-12-07. The sweep's probes are unbounded counts and TokenBoundReadPolicy refuses
+        // exactly those, so a token-bound root refusing one is the rule working. Judged as plain public,
+        // the first enforced sweep reported both volunteer pages as broken.
+        check("bounded is read back as declared",
+              tiny.entryFor("Keyed").bounded() == VisibilityDeclaration.Bounded.TOKEN);
+        check("a token-bound root refusing an unbound count to a signed-out caller: closed, not broken",
+              tiny.verdictFor("Keyed", false) == VisibilityDeclaration.Verdict.CLOSED);
+        check("and answering one: VIOLATES — the token rule is not reaching it",
+              tiny.verdictFor("Keyed", true) == VisibilityDeclaration.Verdict.VIOLATES);
+        check("the same for a front-office caller: refused is closed, answered is served",
+              tiny.clientVerdictFor("Keyed", false, VisibilityDeclaration.Arm.FRONT_OFFICE)
+                  == VisibilityDeclaration.ClientVerdict.CLOSED_TO_CLIENTS
+              && tiny.clientVerdictFor("Keyed", true, VisibilityDeclaration.Arm.FRONT_OFFICE)
+                  == VisibilityDeclaration.ClientVerdict.SERVED_TO_A_CLIENT);
+        check("the back office is exempt from the token rule, so it is judged as public",
+              tiny.clientVerdictFor("Keyed", true, VisibilityDeclaration.Arm.BACK_OFFICE)
+                  == VisibilityDeclaration.ClientVerdict.ALLOWED_TO_A_CLIENT);
 
         section("With NO arm recorded: the one tier that needs no audience, and nothing else");
         // THE GAP THIS CLOSES: the sweep asked every root as every signed-in slot from its first run and

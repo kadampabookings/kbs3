@@ -222,9 +222,10 @@ public final class VisibilityDeclaration {
      * <p>Carried because it is NOT derivable and nothing else records it: that
      * {@code VolunteeringDateProposal} is readable only by {@code actionToken} is a fact about a page, and
      * the same distinction {@code NoPrincipalReadPolicy.BOUNDED_ONLY_ROOTS} already makes for
-     * {@code Document}. Nothing judges it yet — the sweep's probes are unbounded counts, so a bounded root
-     * answering one is itself the question — but it is validated, because a column nobody checks is a
-     * column that quietly stops being true.
+     * {@code Document}. {@link #TOKEN} is judged since 2026-12-07 (see {@link #verdictFor}): the sweep's
+     * probes are unbounded counts, so a token-bound root must REFUSE one to every caller but the back
+     * office, which TokenBoundReadPolicy exempts. {@link #YES} is validated and not judged, because a
+     * column nobody checks is a column that quietly stops being true.
      */
     public enum Bounded {
         /** Reads need not be bound to anything. */
@@ -457,6 +458,11 @@ public final class VisibilityDeclaration {
             return Verdict.UNDECLARED;
         if (entry.read() == Audience.REVIEWED)
             return Verdict.NOT_JUDGED;
+        // TOKEN-BOUND FIRST. The sweep counts without the token, and TokenBoundReadPolicy refuses exactly
+        // that, so for these roots a refusal is the rule working and an answer is the finding. Judged as
+        // public it read the other way round: the volunteer pages were reported broken on every run.
+        if (entry.bounded() == Bounded.TOKEN)
+            return answered ? Verdict.VIOLATES : Verdict.CLOSED;
         if (!answered)
             // A refusal is only good news for a root that was NOT meant to answer. Declared public and
             // refused is the opposite finding, and folding the two lost it.
@@ -507,6 +513,10 @@ public final class VisibilityDeclaration {
             return answered ? ClientVerdict.SERVED_TO_A_CLIENT : ClientVerdict.CLOSED_TO_CLIENTS;
         if (arm == null)
             return ClientVerdict.NOT_JUDGED;
+        // Token-bound, as in verdictFor: an unbound count must be refused to a front-office caller. The
+        // back office is exempt from TokenBoundReadPolicy, so it falls through to the chain below.
+        if (entry.bounded() == Bounded.TOKEN && arm != Arm.BACK_OFFICE)
+            return answered ? ClientVerdict.SERVED_TO_A_CLIENT : ClientVerdict.CLOSED_TO_CLIENTS;
         if (declared == Audience.SUPER && arm == Arm.BACK_OFFICE)
             return ClientVerdict.NOT_JUDGED;   // the one undecidable cell; the javadoc above says why
         // THE CHAIN, as one comparison. Ordinals are the lattice order and VisibilityDeclarationCheck

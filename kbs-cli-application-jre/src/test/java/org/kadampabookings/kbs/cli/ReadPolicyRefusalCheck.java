@@ -118,8 +118,8 @@ public final class ReadPolicyRefusalCheck {
         check("and the guard's",
               ReadPolicy.reasonFor(new RuntimeException("Server error: " + KbsCli.UNCHECKABLE_REFUSAL))
               == ReadPolicy.Refusal.UNCHECKABLE);
-        check("the three sentences are distinct — none contains another",
-              ReadPolicy.Refusal.values().length == 3
+        check("the sentences are distinct — none contains another",
+              ReadPolicy.Refusal.values().length == 8
               && java.util.Arrays.stream(ReadPolicy.Refusal.values())
                      .noneMatch(a -> java.util.Arrays.stream(ReadPolicy.Refusal.values())
                          .anyMatch(b -> a != b && a.sentence().contains(b.sentence()))));
@@ -129,6 +129,30 @@ public final class ReadPolicyRefusalCheck {
         check("every reason can say which it was, mid-sentence",
               java.util.Arrays.stream(ReadPolicy.Refusal.values())
                   .allMatch(r -> r.because() != null && r.because().length() > 10));
+
+        section("The visibility tiers' sentences are the ones their policies send, and each is told apart");
+        String authz = "modality-fork/modality-crm/modality-crm-server-authz-required-plugin/src/main/java/"
+                       + "one/modality/crm/server/services/authz/";
+        String[][] tiers = {
+            {"GuestTierReadPolicy.java", "REFUSED", ReadPolicy.GUEST_TIER_REFUSAL, "GUEST_TIER"},
+            {"FrontOfficeTierReadPolicy.java", "REFUSED", ReadPolicy.FRONT_OFFICE_TIER_REFUSAL, "FRONT_OFFICE_TIER"},
+            {"BackofficeTierReadPolicy.java", "REFUSED", ReadPolicy.BACK_OFFICE_TIER_REFUSAL, "BACK_OFFICE_TIER"},
+            {"BackofficeTierReadPolicy.java", "SUPER_ONLY_REFUSED", ReadPolicy.SUPER_ONLY_REFUSAL, "SUPER_ONLY"},
+            {"TokenBoundReadPolicy.java", "REFUSED", ReadPolicy.TOKEN_BOUND_REFUSAL, "TOKEN_BOUND"},
+        };
+        for (String[] tier : tiers) {
+            Path file = Path.of(args.length > 0 ? args[0] : ".").resolve(authz + tier[0]);
+            String src = Files.exists(file) ? Files.readString(file) : "";
+            check(tier[0] + " still answers " + tier[1] + " with the sentence this client matches",
+                  src.contains(tier[1] + " = \"" + tier[2] + "\""));
+            ReadPolicy.Refusal r = ReadPolicy.reasonFor(new RuntimeException("The query was refused",
+                new RuntimeException("Server error: " + tier[2])));
+            check("and it is recognised as " + tier[3] + ", a tier refusal",
+                  r == ReadPolicy.Refusal.valueOf(tier[3]) && r.isTier());
+        }
+        check("the three older refusals are not tier refusals",
+              !ReadPolicy.Refusal.NO_SESSION.isTier() && !ReadPolicy.Refusal.CLIENT_READ_DENIED.isTier()
+              && !ReadPolicy.Refusal.UNCHECKABLE.isTier());
 
         section("A refusal is recorded distinctly from a failure and from a genuine zero");
         check("refused is not the failure marker", KbsCli.REFUSED_IN_LOG != -1);

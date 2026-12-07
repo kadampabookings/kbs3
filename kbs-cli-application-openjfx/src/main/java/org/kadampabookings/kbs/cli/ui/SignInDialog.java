@@ -23,6 +23,7 @@ import javafx.scene.control.TextField;
 import javafx.scene.input.Clipboard;
 import javafx.scene.input.ClipboardContent;
 import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
 import javafx.stage.Modality;
 import javafx.stage.Stage;
@@ -201,6 +202,9 @@ final class SignInDialog {
         audience.setValue(audience.getItems().get(0));
         message.setWrapText(true);
         message.setMaxWidth(560);
+        // The same minimum the prose labels take: this one is where a refusal lands, and a refusal
+        // squeezed to no height by a dialog short of room is a sign-in that failed silently.
+        message.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
 
         // The two CREDENTIAL methods. A cart link is not one of them — it is a whole caller, which is why
         // it left this bar for the picker above: "guest" answers "signing in as what", and the tabs answer
@@ -210,6 +214,12 @@ final class SignInDialog {
         methods.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
         VBox guest = guestBox();
         VBox methodArea = new VBox();
+        // BOTH, and the outer one below: a VBox hands its spare height only to a child that asks, so
+        // setting this on the method area alone left the tab pane at its own preferred height inside a
+        // box that had grown. Measured that way round — the content region stayed 178 high for a 185-high
+        // warning, and the check went on failing.
+        VBox.setVgrow(methods, Priority.ALWAYS);
+        VBox.setVgrow(guest, Priority.ALWAYS);
 
         // The slot follows the picker — 'super', 'bo', 'fo', 'g' — until somebody types, and then it is
         // theirs. Registered before the first fill so that fill clears the flag its own setText raises.
@@ -227,11 +237,20 @@ final class SignInDialog {
         followPicker.run();
 
         VBox common = new VBox(6,
-            new Label("Signing in to " + server.describe()),
+            prose("Signing in to " + server.describe()),
             labelled("Sign in as", audience),
             labelled("Cache as slot", slot));
 
         VBox root = new VBox(10, common, methodArea, message);
+        // THE METHOD AREA TAKES THE SLACK, and this is not spacing — it is what keeps the password tab's
+        // warning on screen. A Label that wraps reports ONE LINE as its preferred height when asked
+        // without a width, which is the first thing every container asks: measured on this dialog's font,
+        // prefHeight(-1) is 17 and prefHeight(560) is 34, and neither maxWidth nor prefWidth moves the
+        // first number. So the TabPane reserved one line for a two-line warning and its content region
+        // cut the second one in half. The dialog had a hundred spare pixels below all of it; this is what
+        // hands them to the box that needs them. SignInDialogCheck measures the clip rather than the
+        // reservation, so the next paragraph that outgrows its box fails there instead of on screen.
+        VBox.setVgrow(methodArea, Priority.ALWAYS);
         root.setPadding(new Insets(12));
         stage.setTitle("Sign in");
         stage.initOwner(owner);
@@ -299,6 +318,7 @@ final class SignInDialog {
         });
         Label hedge = new Label();
         hedge.setWrapText(true);
+        hedge.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
         hedge.setMaxWidth(560);
         Button start = new Button("Request a code");
         Button copyLink = new Button("Copy link");
@@ -371,9 +391,9 @@ final class SignInDialog {
             });
         });
         VBox box = new VBox(8,
-            new Label("Nothing is typed here. Open the link, enter the code, and approve it as the person"
-                      + " whose session you want — including an account with a second factor, which no"
-                      + " password in this window could reach."),
+            prose("Nothing is typed here. Open the link, enter the code, and approve it as the person"
+                  + " whose session you want — including an account with a second factor, which no"
+                  + " password in this window could reach."),
             new HBox(8, start, copyLink, copyCode),
             link, code, hedge);
         box.setPadding(new Insets(10));
@@ -466,8 +486,8 @@ final class SignInDialog {
             labelled("Username", username),
             new HBox(8, new VBox(4, secretLabel, secret), new VBox(4, new Label(" "), sendCode)),
             signIn,
-            new Label("A second factor cannot be answered here. An account that has one must use the"
-                      + " browser tab; this will fail at the login rather than do something subtle."));
+            prose("A second factor cannot be answered here. An account that has one must use the"
+                  + " browser tab; this will fail at the login rather than do something subtle."));
         box.setPadding(new Insets(10));
         return new Tab("Password", box);
     }
@@ -527,14 +547,14 @@ final class SignInDialog {
             });
         });
         VBox box = new VBox(8,
-            new Label("The identity a booking's cart link buys: neither a signed-in person nor nobody. The"
-                      + " read rules govern \"a caller who is nobody\", and a guest is not that, so what one"
-                      + " may read is a question nothing else here can ask."),
+            prose("The identity a booking's cart link buys: neither a signed-in person nor nobody. The"
+                  + " read rules govern \"a caller who is nobody\", and a guest is not that, so what one"
+                  + " may read is a question nothing else here can ask."),
             labelled("Cart uuid (from the booking's link)", cart),
             signIn,
-            new Label("ALONE IN THIS TOOL, THIS CAN WRITE: the server mints and attaches a booking-access"
-                      + " link when the cart has none. Staging, not production. The address it belongs to is"
-                      + " never shown or logged."));
+            prose("ALONE IN THIS TOOL, THIS CAN WRITE: the server mints and attaches a booking-access"
+                  + " link when the cart has none. Staging, not production. The address it belongs to is"
+                  + " never shown or logged."));
         box.setPadding(new Insets(10));
         return box;
     }
@@ -649,6 +669,36 @@ final class SignInDialog {
         Thread thread = new Thread(work, "kbs-ui-signin");
         thread.setDaemon(true);
         thread.start();
+    }
+
+    /**
+     * A sentence, rather than a line — every paragraph in this dialog goes through here.
+     *
+     * <p>A JavaFX {@link Label} does not wrap by default, so each of these was one line clipped at the
+     * dialog's edge with an ellipsis. Two of them are WARNINGS — that a second factor cannot be answered
+     * on the password tab, and that the guest tab is the one path in this tool that can cause a write —
+     * and a warning that ends in "…" has been read by nobody. The browser tab's was cut at "including an
+     * account with a second factor, which no password in this window could reach", which is the sentence
+     * that tells somebody they are on the wrong tab.
+     *
+     * <p>A method and not four {@code setWrapText(true)} calls, for the reason {@code labelled} beside it
+     * is one: the next paragraph somebody adds here inherits the behaviour instead of having to remember
+     * it. {@code SignInDialogCheck} asks the scene graph the same question, so a plain {@code new Label}
+     * carrying prose fails rather than being quietly clipped.
+     *
+     * <p>{@code USE_PREF_SIZE} as the minimum height is the other half, and it is not belt and braces: a
+     * VBox short of room shrinks its children towards their minimum, and a Region's minimum is zero.
+     * Wrapping makes a paragraph two lines where it was one, which is when a dialog of fixed height runs
+     * out — so without this, wrapping the text is what would hide it. Measured in the guest box, which
+     * is the one that sits in a plain VBox: at a shell height of 240 the warning flattens from 34 to 17
+     * and loses its second line. Inside the tab pane the same squeeze does something different and
+     * worse, which {@code VBox.setVgrow} below is for.
+     */
+    private static Label prose(String text) {
+        Label label = new Label(text);
+        label.setWrapText(true);
+        label.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
+        return label;
     }
 
     private static VBox labelled(String text, javafx.scene.Node field) {
