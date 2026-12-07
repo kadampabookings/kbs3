@@ -831,6 +831,9 @@ public final class KbsCliUiApplication extends Application {
                 return;
             }
             if (chosen != null) {
+                // BEFORE the server change below: that can reload the census for another host, and the
+                // reload has to know whom to pick from the callers it finds there.
+                boolean switched = noteCallerSwitch(previousCaller, chosen);
                 previousCaller = chosen;
                 anonymousCaller = chosen.anonymous();
                 selectedSlot = chosen.anonymous() ? null : chosen.name();
@@ -838,6 +841,8 @@ public final class KbsCliUiApplication extends Application {
                 // header there. Anonymous has no server of its own and keeps whatever is in the header.
                 if (!chosen.anonymous())
                     serverBox.setValue(chosen.identity().server());
+                if (switched)
+                    followCensusCallerWanted();
             }
             showCaller();
         });
@@ -1381,6 +1386,10 @@ public final class KbsCliUiApplication extends Application {
         // The mark is decided per cell from the chosen caller, so changing it has to redraw them --
         // refresh() and not a repopulate, for the reason sayCensus gives: the filter owns the items.
         censusCaller.valueProperty().addListener((o, was, is) -> {
+            // A choice made here by hand wins over the session picker's until the next session switch.
+            // Every change the code makes itself is flagged, so anything else is a hand pick.
+            if (!censusCallerSetByCode)
+                censusCallerWanted = null;
             sayCensusLegend();
             classes.refresh();
         });
@@ -1500,9 +1509,60 @@ public final class KbsCliUiApplication extends Application {
                 slots.add(SweepCensus.callerOf(key));
         items.addAll(slots);
         String was = censusCaller.getValue();
-        censusCaller.getItems().setAll(items);
-        censusCaller.setValue(was != null && items.contains(was) ? was : VISITOR_ITEM);
+        censusCallerSetByCode = true;
+        try {
+            censusCaller.getItems().setAll(items);
+            censusCaller.setValue(was != null && items.contains(was) ? was : VISITOR_ITEM);
+        } finally {
+            censusCallerSetByCode = false;
+        }
+        followCensusCallerWanted();
         sayCensusLegend();
+    }
+
+    /**
+     * The census caller the session picker is on: the slot switched to, or the visitor for anonymous.
+     * Null once somebody picks a census caller by hand, until the next session switch.
+     *
+     * <p>KEPT rather than applied once, and re-applied on every census reload, because the census that
+     * holds that caller is often not loaded when the switch happens. At startup the picker restores the
+     * last session before the Domain panel even exists, and the census for its host is read later still;
+     * switching to a slot on another server reloads the census for that host. Applied once, the match
+     * was spent against an empty census and a later reload put the visitor back. A slot this census never
+     * swept as matches nothing, and the selection stays where it was rather than falling to the visitor
+     * -- "nothing recorded" on every row would read as a host nobody has swept.
+     */
+    private String censusCallerWanted;
+
+    /**
+     * Records which census caller to follow when the window moves from one caller to another, and says
+     * whether it did move.
+     *
+     * <p>Compared by name and kind, not by equals: refreshing the list re-creates every Caller (with a
+     * fresher slot) and puts the same person back, which is not a switch -- and treating it as one would
+     * undo a census choice somebody made by hand each time the list drops down.
+     */
+    private boolean noteCallerSwitch(Caller from, Caller to) {
+        boolean switched = from == null || from.kind() != to.kind() || !from.name().equals(to.name());
+        if (switched)
+            censusCallerWanted = to.anonymous() ? VISITOR_ITEM : to.name();
+        return switched;
+    }
+
+    /** True while the code itself changes the census selector, so the listener does not take it for a hand pick. */
+    private boolean censusCallerSetByCode;
+
+    /** Moves the census selector to the caller the session picker is on, if this census holds them. */
+    private void followCensusCallerWanted() {
+        String wanted = censusCallerWanted;
+        if (wanted != null && censusCaller.getItems().contains(wanted) && !wanted.equals(censusCaller.getValue())) {
+            censusCallerSetByCode = true;
+            try {
+                censusCaller.setValue(wanted);
+            } finally {
+                censusCallerSetByCode = false;
+            }
+        }
     }
 
     /**
@@ -4516,12 +4576,18 @@ public final class KbsCliUiApplication extends Application {
             status.setText("'" + wanted + "' expired after " + SessionCache.TTL_MILLIS / 60000
                            + " minutes. This window is a signed-out visitor until you pick it again and"
                            + " sign in.");
+        // HERE and not left to the picker's action handler: previousCaller is written before setValue,
+        // so the handler never sees a switch. This is the path that restores the last session at
+        // startup, and without it "marks for" stayed on the visitor after every restart.
+        boolean switched = noteCallerSwitch(previousCaller, keep);
         previousCaller = keep;
         slotPicker.setValue(keep);
         anonymousCaller = keep.anonymous();
         selectedSlot = keep.anonymous() ? null : keep.name();
         if (!keep.anonymous())
             serverBox.setValue(keep.identity().server());
+        if (switched)
+            followCensusCallerWanted();
         // A slot may have lapsed since the last look, which is what this method exists to notice -- so
         // the tab in front is asked whether it can still repeat itself.
         refreshRerunable();
