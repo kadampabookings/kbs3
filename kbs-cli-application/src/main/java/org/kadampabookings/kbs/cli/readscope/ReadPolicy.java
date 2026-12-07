@@ -1,7 +1,7 @@
 package org.kadampabookings.kbs.cli.readscope;
 
 /**
- * What the server says when it turns a client read away, and how to tell the three answers apart.
+ * What the server says when it turns a client read away, and how to tell its answers apart.
  *
  * <h3>Why a class of its own</h3>
  *
@@ -63,7 +63,31 @@ public final class ReadPolicy {
      */
     public static final String UNCHECKABLE_REFUSAL = "This query cannot be checked, so it was not run";
 
-    /** Which of the three turned the caller away. */
+    /**
+     * The visibility tiers' words (domain-class-visibility.tsv), one per tier policy on the server.
+     *
+     * <p>Added 2026-12-07. The tiers began enforcing on 5-6 December, and until this tool knew their
+     * sentences every tier refusal was rethrown as the tool having broken: a sweep recorded before then
+     * reported 112 of its 218 steps that way. A tier refusal is a rule about this DATA — the declaration
+     * keeps this kind of caller from the whole class — which is what tells it apart from {@link
+     * #UNCHECKABLE_REFUSAL}. Each is pinned against its policy's {@code REFUSED} constant by {@code
+     * ReadPolicyRefusalCheck}.
+     */
+    public static final String GUEST_TIER_REFUSAL = "This query needs a full account";
+
+    /** {@code FrontOfficeTierReadPolicy}: a class a signed-in member may not read at all. */
+    public static final String FRONT_OFFICE_TIER_REFUSAL = "This data is not available to the front office";
+
+    /** {@code BackofficeTierReadPolicy}: a class no client reads, back office included. */
+    public static final String BACK_OFFICE_TIER_REFUSAL = "This data is not available to the back office";
+
+    /** {@code BackofficeTierReadPolicy}: a {@code super} class, asked by a back-office user who is not one. */
+    public static final String SUPER_ONLY_REFUSAL = "This data is only available to a platform administrator";
+
+    /** {@code TokenBoundReadPolicy}: a token-bound class, read without binding its token. */
+    public static final String TOKEN_BOUND_REFUSAL = "This data is only available through its link";
+
+    /** Which of them turned the caller away. */
     public enum Refusal {
 
         /** {@code NoPrincipalReadPolicy}: this root is closed to a caller with no session. */
@@ -73,7 +97,28 @@ public final class ReadPolicy {
         CLIENT_READ_DENIED(DENY_REFUSAL, "by the client read deny list"),
 
         /** The guard could not check the statement, so it refused rather than run it. */
-        UNCHECKABLE(UNCHECKABLE_REFUSAL, "because the server could not check the statement at all");
+        UNCHECKABLE(UNCHECKABLE_REFUSAL, "because the server could not check the statement at all"),
+
+        /** {@code GuestTierReadPolicy}: a guest reads only {@code public} and {@code g} classes. */
+        GUEST_TIER(GUEST_TIER_REFUSAL, "by the guest tier, which keeps a guest from this class"),
+
+        /** {@code FrontOfficeTierReadPolicy}: a member reads only {@code public}, {@code g} and {@code fo}. */
+        FRONT_OFFICE_TIER(FRONT_OFFICE_TIER_REFUSAL, "by the front-office tier, which keeps a member from this class"),
+
+        /** {@code BackofficeTierReadPolicy}: a {@code server} or {@code none} class. */
+        BACK_OFFICE_TIER(BACK_OFFICE_TIER_REFUSAL, "by the back-office tier, which keeps every client from this class"),
+
+        /** {@code BackofficeTierReadPolicy}: a {@code super} class. */
+        SUPER_ONLY(SUPER_ONLY_REFUSAL, "by the back-office tier, which keeps this class for platform administrators"),
+
+        /** {@code TokenBoundReadPolicy}: a read of a token-bound class that does not bind its token. */
+        TOKEN_BOUND(TOKEN_BOUND_REFUSAL, "by the token rule, which answers this class only to its link");
+
+        /** Whether this is one of the visibility tiers' refusals: the declaration keeping a caller from a class. */
+        public boolean isTier() {
+            return this == GUEST_TIER || this == FRONT_OFFICE_TIER || this == BACK_OFFICE_TIER
+                   || this == SUPER_ONLY || this == TOKEN_BOUND;
+        }
 
         private final String sentence;
         private final String because;

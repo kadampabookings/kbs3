@@ -327,6 +327,10 @@ public enum Invariant {
                     + " probe is not the fix.");
             if (why == null)
                 return Verdict.notEvaluated(this, "refused, but nothing recorded WHICH refusal it was.");
+            if (why.isTier())
+                return Verdict.notEvaluated(this, "refused " + why.because() + " — the visibility"
+                    + " declaration, not the deny list, so this caller cannot show whether the deny list"
+                    + " reaches too far. Ask this probe of an arm the class is declared for.");
             return Verdict.notEvaluated(this, "refused " + why.because() + ", which is not the deny list"
                 + " reaching too far" + (why == ReadPolicy.Refusal.NO_SESSION
                     ? " — it is a run holding no live session, so every other answer from it is somebody"
