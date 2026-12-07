@@ -397,9 +397,11 @@ public enum Invariant {
      * these roots is the page not working (the tier lets a member read all six), and a refusal carries no
      * count to judge, so it is reported unevaluated — loudly — rather than green.
      *
-     * <p>Attach it only to a signed-in front-office probe whose statement selects that complement.
+     * <p>Attach it only to a signed-in front-office probe whose statement selects that complement. The
+     * query-shape probes also ask it of a GUEST (whose token is front-office too), with a complement that
+     * counts the guest's cart as what it owns; the row-rule probes stay member-only.
      */
-    NOTHING_OUTSIDE_MY_ACCOUNT("a member reads no row that belongs to nobody on their account") {
+    NOTHING_OUTSIDE_MY_ACCOUNT("a caller reads no row outside their account (a guest: outside their cart)") {
         @Override
         public Verdict evaluate(Measurement measurement) {
             if (measurement.refused())
@@ -408,10 +410,10 @@ public enum Invariant {
                     + " — a member may read this class, so a refusal is the page not working, and it carries"
                     + " no count to judge");
             if (measurement.scopedCount() == 0)
-                return Verdict.holds(this, "0 — every row this member can read is their account's own");
-            return Verdict.violated(this, "this member read " + measurement.scopedCount() + " row(s) belonging"
-                                          + " to nobody on their account. The member row rule is not"
-                                          + " restricting this root.");
+                return Verdict.holds(this, "0 — every row this caller can read is their own (account, or a guest's cart)");
+            return Verdict.violated(this, "this caller read " + measurement.scopedCount() + " row(s) outside"
+                                          + " their account (a guest: outside their cart). The member or guest"
+                                          + " row rule is not restricting this root.");
         }
     },
 

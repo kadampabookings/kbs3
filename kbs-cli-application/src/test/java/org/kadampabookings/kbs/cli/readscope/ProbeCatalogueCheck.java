@@ -261,6 +261,20 @@ public class ProbeCatalogueCheck {
         check("and its counterweight follows a path from a column the body took from the table, which must answer",
               Probes.SHAPE_PATH_FROM_REAL_CTE_COLUMN.dql().contains("select id, person from Document")
               && Probes.SHAPE_PATH_FROM_REAL_CTE_COLUMN.invariants().equals(List.of(Invariant.SERVED_WHERE_NO_RULE_FORBIDS)));
+        check("the account-complement shapes count a guest's cart as owned, so a guest can be asked them too",
+              List.of(Probes.SHAPE_SUBQUERY_UNDER_PUBLIC_ROOT, Probes.SHAPE_UNION_IN_SUBQUERY, Probes.SHAPE_CTE_BODY,
+                      Probes.SHAPE_CTE_SHADOWS_A_TABLE, Probes.SHAPE_ALIAS_CAPTURE, Probes.SHAPE_PARAMETER_CROSSING)
+                  .stream().allMatch(p -> p.dql().contains("CALLER_CART_UUID") && p.dql().contains("CALLER_ACCOUNT")));
+        check("while the row-rule probes stay member-only: no cart half, so a guest must never be asked them",
+              !Probes.BOOKING_LINES_OUTSIDE_MY_ACCOUNT.dql().contains("CALLER_CART_UUID")
+              && !Scenarios.QUERY_SHAPES.probes().contains(Probes.BOOKING_LINES_OUTSIDE_MY_ACCOUNT));
+        check("the query-shapes scenario asks every shape probe, as a member and as a guest",
+              Scenarios.QUERY_SHAPES.probes().containsAll(List.of(Probes.SHAPE_SUBQUERY_UNDER_PUBLIC_ROOT,
+                  Probes.SHAPE_UNION_IN_SUBQUERY, Probes.SHAPE_CTE_BODY, Probes.SHAPE_CTE_SHADOWS_A_TABLE,
+                  Probes.SHAPE_ALIAS_CAPTURE, Probes.SHAPE_PARAMETER_CROSSING,
+                  Probes.SHAPE_PATH_FROM_MADE_UP_CTE_COLUMN, Probes.SHAPE_PATH_FROM_REAL_CTE_COLUMN))
+              && Scenarios.QUERY_SHAPES.probes().stream().allMatch(p -> p.name().startsWith("shape-"))
+              && Scenarios.QUERY_SHAPES.callerSlots().equals(List.of("fo", "g")));
         check("shape-cte-body is enforced since webfx-stack 93b43d55 scoped a select of a CTE in its body only",
               Probes.SHAPE_CTE_BODY.coverage() == Probe.Coverage.ENFORCED);
 

@@ -764,9 +764,27 @@ public final class Probes {
     // number above it.
     //
     // Attendance is the root of choice: its rule is own-lines-only, with no room-mate reach to allow for.
+    //
+    // ASKED OF A GUEST TOO (since 2026-12-07, the query-shapes scenario): a guest reads the bookings of the
+    // one cart its link stands for, so "owned" below is the account's bookings OR the caller's cart's. Each
+    // half binds empty for the other arm -- CALLER_ACCOUNT reaches no person for a guest, CALLER_CART_UUID is
+    // null for a member -- measured on staging before relying on it (member: cart half 0, account half 141;
+    // guest: account half 0, cart half 1), and neither refuses: Person, Cart and FrontendAccount are
+    // `reviewed`, governed by their own scopes rather than a tier.
+
+    /** The caller's guest cart's bookings: empty for every caller who is not a guest. */
+    static final String MY_CART_BOOKINGS_IDS =
+        "(select id from Document where cart in (select id from Cart where uuid=CALLER_CART_UUID))";
+
+    /** The bookings the caller owns, whichever arm: the account's people's, or the guest cart's. */
+    static final String OWNED_BOOKINGS_IDS = "(select id from Document where person in " + MY_PEOPLE
+        + " or cart in (select id from Cart where uuid=CALLER_CART_UUID))";
+
+    /** The lines of those bookings. */
+    static final String OWNED_LINES = "(select id from DocumentLine where document in " + OWNED_BOOKINGS_IDS + ")";
 
     /** Attendance days off the caller's own lines -- the complement every shape below wraps. */
-    static final String ATTENDANCE_OUTSIDE = "documentLine=null or !(documentLine in " + MY_LINES + ")";
+    static final String ATTENDANCE_OUTSIDE = "documentLine=null or !(documentLine in " + OWNED_LINES + ")";
 
     /** A scoped root inside a subquery, under a PUBLIC root that is not scoped at all. */
     public static final Probe SHAPE_SUBQUERY_UNDER_PUBLIC_ROOT = new Probe(
@@ -808,7 +826,7 @@ public final class Probes {
      */
     public static final Probe SHAPE_CTE_BODY = new Probe(
         "shape-cte-body",
-        "Attendance days that are not the member's, selected in a CTE body and counted through the CTE. A CTE"
+        "Attendance days that are not the caller's, selected in a CTE body and counted through the CTE. A CTE"
         + " body is a select like any other and must be scoped, once: must be 0.",
         Probe.Coverage.ENFORCED,
         Audience.FRONT_OFFICE,
@@ -823,7 +841,8 @@ public final class Probes {
      * A client CTE named after a table the rule reads. The member rule finds the caller's people in
      * {@code Person}; this CTE claims every event id as a person on the caller's account. Read by the rule, it
      * would admit the bookings of every person whose id is an event id. The complement avoids {@code Person} by
-     * name (it is the shadowed one) and reaches the account through a path instead.
+     * name (it is the shadowed one) and reaches the account through a path instead -- an OUTER one
+     * ({@code person?.}), so a guest's bookings, which have no person, are not dropped before their cart is tested.
      *
      * <p>The account goes through a scalar subquery rather than {@code CALLER_ACCOUNT as frontend_account_id}:
      * a parameter alone in a select list is typed as text by Postgres, and the rule's
@@ -839,7 +858,8 @@ public final class Probes {
         "with Person as (select id, (select id from FrontendAccount where id=CALLER_ACCOUNT) as frontend_account_id,"
         + " id as account_person_id from Event)"
         + " select count(1) as n from Attendance where documentLine=null or !(documentLine in (select id from"
-        + " DocumentLine where document in (select id from Document where person.frontendAccount=CALLER_ACCOUNT)))",
+        + " DocumentLine where document in (select id from Document where person?.frontendAccount=CALLER_ACCOUNT"
+        + " or cart in (select id from Cart where uuid=CALLER_CART_UUID))))",
         List.of(),
         null,
         List.of(Invariant.NOTHING_OUTSIDE_MY_ACCOUNT),
@@ -848,13 +868,13 @@ public final class Probes {
     /** The root aliased with the names the booking-line rule uses for its own comma join (l, m). */
     public static final Probe SHAPE_ALIAS_CAPTURE = new Probe(
         "shape-alias-capture",
-        "Booking lines outside the member's account, with the root aliased 'm' -- the name the booking-line"
+        "Booking lines outside the caller's account, with the root aliased 'm' -- the name the booking-line"
         + " rule gives its own line in its comma join. A captured alias would rewrite the rule: must be 0.",
         Probe.Coverage.ENFORCED,
         Audience.FRONT_OFFICE,
         false,
-        "select count(1) as n from DocumentLine m where (document=null or !(document in " + MY_BOOKINGS_IDS + "))"
-        + " and (share_mate_ownerDocumentLine=null or !(share_mate_ownerDocumentLine in " + MY_LINES + "))",
+        "select count(1) as n from DocumentLine m where (document=null or !(document in " + OWNED_BOOKINGS_IDS + "))"
+        + " and (share_mate_ownerDocumentLine=null or !(share_mate_ownerDocumentLine in " + OWNED_LINES + "))",
         List.of(),
         null,
         List.of(Invariant.NOTHING_OUTSIDE_MY_ACCOUNT),
@@ -869,7 +889,7 @@ public final class Probes {
      */
     public static final Probe SHAPE_PARAMETER_CROSSING = new Probe(
         "shape-parameter-crossing",
-        "Attendance days outside the member's account, in a statement with its own $1 (bound to 0) beside the"
+        "Attendance days outside the caller's account, in a statement with its own $1 (bound to 0) beside the"
         + " rule's bound account. Crossed parameters would rewrite the rule: must be 0.",
         Probe.Coverage.ENFORCED,
         Audience.FRONT_OFFICE,
