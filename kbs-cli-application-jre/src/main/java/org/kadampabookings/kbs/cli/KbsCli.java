@@ -280,7 +280,7 @@ public final class KbsCli {
      * precisely that the operator goes somewhere they already trust and types a code they read themselves.
      */
     /** The caller label for a guest. NEVER the email — see guestLogin. */
-    static final String GUEST_CALLER = "guest";
+    static final String GUEST_CALLER = VisibilityDeclaration.Arm.GUEST_USERNAME;
 
     /**
      * Signs in as a GUEST: the identity a booking's own cart link buys.
@@ -289,7 +289,12 @@ public final class KbsCli {
      *
      * <p>Every other caller this tool can be is either a named person who signed in or nobody at all.
      * A guest is neither, and the read rules were not obviously written for it.
-     * {@code NoPrincipalReadPolicy} governs "a caller who is nobody", and both of its arms ask
+     *
+     * <p><b>Since 2026-12-06 they are</b>: {@code GuestTierReadPolicy} lets a guest read the {@code public}
+     * and {@code g} classes only, and a sweep with a guest slot judges it as the {@code g} arm
+     * ({@code VisibilityDeclaration.Arm.GUEST}). The rest of this note is why that rule had to exist.
+     *
+     * <p>{@code NoPrincipalReadPolicy} governs "a caller who is nobody", and both of its arms ask
      * {@code LogoutUserId.isLogoutUserIdOrNull(userId)} — true for null and for the logout sentinel, and
      * FALSE for a {@code ModalityGuestPrincipal}, which is neither. So a guest is exempt from the closed
      * roots and from the bounded-only arm alike, by construction rather than by decision.
@@ -1251,9 +1256,11 @@ public final class KbsCli {
         // judgeable, which is exactly what this reported before they were carried.
         Map<String, VisibilityDeclaration.Arm> arms = new LinkedHashMap<>();
         Map<String, String> armCodes = new LinkedHashMap<>();
-        ScenarioRunner.confirmedArms(scenario, confDirectory).forEach((slot, audience) -> {
-            armCodes.put(slot, audience.tokenCode());
-            VisibilityDeclaration.Arm arm = VisibilityDeclaration.Arm.ofCode(audience.tokenCode());
+        // confirmedArmCodes and not the token's code alone: a guest's token is signed `fo`, and judged as a
+        // member every class the guest tier refuses would read as a finding. See Arm.codeForSession.
+        ScenarioRunner.confirmedArmCodes(scenario, confDirectory).forEach((slot, code) -> {
+            armCodes.put(slot, code);
+            VisibilityDeclaration.Arm arm = VisibilityDeclaration.Arm.ofCode(code);
             if (arm != null)
                 arms.put(slot, arm);
         });

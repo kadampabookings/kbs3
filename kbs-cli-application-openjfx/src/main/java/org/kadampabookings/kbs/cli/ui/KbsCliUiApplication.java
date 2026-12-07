@@ -3274,9 +3274,10 @@ public final class KbsCliUiApplication extends Application {
         // itself cannot have changed but a second window could have.
         java.util.Map<String, VisibilityDeclaration.Arm> armsOfThisRun = new java.util.LinkedHashMap<>();
         java.util.Map<String, String> armCodesOfThisRun = new java.util.LinkedHashMap<>();
-        ScenarioRunner.confirmedArms(scenario, Path.of("conf")).forEach((slot, audience) -> {
-            armCodesOfThisRun.put(slot, audience.tokenCode());
-            VisibilityDeclaration.Arm arm = VisibilityDeclaration.Arm.ofCode(audience.tokenCode());
+        // The same rule as KbsCli.sweep: a cart-link session is the guest arm, not a member (Arm.codeForSession).
+        ScenarioRunner.confirmedArmCodes(scenario, Path.of("conf")).forEach((slot, code) -> {
+            armCodesOfThisRun.put(slot, code);
+            VisibilityDeclaration.Arm arm = VisibilityDeclaration.Arm.ofCode(code);
             if (arm != null)
                 armsOfThisRun.put(slot, arm);
         });

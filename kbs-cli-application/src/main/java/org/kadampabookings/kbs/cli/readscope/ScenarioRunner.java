@@ -390,6 +390,18 @@ public final class ScenarioRunner {
         return arms;
     }
 
+    /**
+     * The same, as the ARM CODE each slot is judged and recorded by — {@code fo}, {@code bo}, or {@code g}
+     * for a session bought with a cart link (see {@link VisibilityDeclaration.Arm#codeForSession}).
+     */
+    public static Map<String, String> confirmedArmCodes(Scenario scenario, Path confDirectory) {
+        Map<String, String> codes = new LinkedHashMap<>();
+        sessionsFor(scenario, confDirectory, System.currentTimeMillis()).forEach((slot, entry) ->
+            codes.put(slot, VisibilityDeclaration.Arm.codeForSession(
+                entry.audience() == null ? null : entry.audience().tokenCode(), entry.username())));
+        return codes;
+    }
+
     /** Every slot the scenario needs, with what the cache holds for it — absent ones simply missing. */
     private static Map<String, SessionCache.Entry> sessionsFor(Scenario scenario, Path confDirectory,
                                                                long nowMillis) {

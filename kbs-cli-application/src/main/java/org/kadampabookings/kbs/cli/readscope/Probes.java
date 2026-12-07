@@ -257,19 +257,20 @@ public final class Probes {
      * <p>So this probe exists to be read beside its neighbour rather than to pass or fail. If that one ever
      * reaches zero while this one does not, the fix was the right shape: the booking still exists to a
      * stranger, the booker does not.
+     *
+     * <p><b>Status 2026-12-07: ENFORCED, and asserted.</b> An unbounded Document read with no session is refused by NoPrincipalReadPolicy's bounded-only arm; the bounded cart read is cart-lookup-without-session's to watch. The paragraphs below are the history of
+     * why this probe once measured without asserting; they no longer describe the server.
      */
     public static final Probe DOCUMENTS_WITHOUT_SESSION = new Probe(
         "documents-without-session",
-        "How many bookings a caller with no session can count (294,713 on staging, 2026-11-27). A"
-        + " measurement, not an assertion: anonymous Document reads are deliberate — the cart and"
-        + " payment-return pages need them — so zero is not necessarily the right answer here.",
-        Probe.Coverage.BY_DESIGN,
+        "That a caller with no session cannot count bookings at all. 294,713 answered on staging 2026-11-27; an UNBOUNDED read is refused since Document became bounded-only for this caller, while the cart-uuid read the payment pages make still answers (cart-lookup-without-session watches that half). refused on staging 2026-12-07.",
+        Probe.Coverage.ENFORCED,
         null, // no arm: a signed-out caller carries no token, so there is none to be about
         true,
         "select count(1) as n from Document",
         List.of(),
         "select id, event from Document order by id",
-        List.of(),
+        List.of(Invariant.NOTHING_WITHOUT_A_SESSION),
         false);
 
     /**
@@ -294,13 +295,14 @@ public final class Probes {
      * <p>Marked as personal data, so its rows need {@code --confirm-personal-data} as well as
      * {@code --rows}. That gate is why this belongs here rather than as a {@code query} invocation — a
      * catalogued probe can declare what it will show, which free-form DQL cannot.
+     *
+     * <p><b>Status 2026-12-07: ENFORCED, and asserted.</b> Refused with no session, by the same bounded-only arm. The paragraphs below are the history of
+     * why this probe once measured without asserting; they no longer describe the server.
      */
     public static final Probe BOOKER_DETAILS_WITHOUT_SESSION = new Probe(
         "booker-details-without-session",
-        "How many bookings expose their booker's name to a caller with no session (294,060 on staging,"
-        + " 2026-11-27). Must be zero: document's 56 denormalised person_ columns carry names, e-mail,"
-        + " phone and passport, and closing Person does not close the copy of it living here.",
-        Probe.Coverage.KNOWN_GAP,
+        "That no booking exposes its booker's details to a caller with no session. 294,060 answered on staging 2026-11-27 (names, e-mail, phone, passport in document's person_ columns). Closed by the signed-out tier (NoPrincipalReadPolicy): refused on staging 2026-12-07.",
+        Probe.Coverage.ENFORCED,
         null, // no arm: a signed-out caller carries no token, so there is none to be about
         true,
         "select count(1) as n from Document where person_firstName is not null",
@@ -413,13 +415,14 @@ public final class Probes {
      * <p>The row form deliberately omits {@code comment} and {@code changes}, for the reason
      * {@link #MESSAGES_FOR_EVENT} omits {@code content}: the count answers the invariant, and the free
      * text is the thing the control exists to protect.
+     *
+     * <p><b>Status 2026-12-07: ENFORCED, and asserted.</b> Refused with no session: History is not a public class. The paragraphs below are the history of
+     * why this probe once measured without asserting; they no longer describe the server.
      */
     public static final Probe HISTORY_WITHOUT_SESSION = new Probe(
         "history-without-session",
-        "How many booking-history rows a caller with no session can count. Must be zero: history.changes"
-        + " is the event-sourced booking itself, and comment/request are staff free text about members."
-        + " Fourteen days of production logged no anonymous reader of this root but this tool.",
-        Probe.Coverage.KNOWN_GAP,
+        "That a caller with no session reads no booking history: history.changes is the event-sourced booking, comment/request staff free text. Closed by the signed-out tier (NoPrincipalReadPolicy): refused on staging 2026-12-07.",
+        Probe.Coverage.ENFORCED,
         null, // no arm: a signed-out caller carries no token, so there is none to be about
         true,
         "select count(1) as n from History",
@@ -443,13 +446,14 @@ public final class Probes {
      * <p>Rows take {@code document}, {@code date} and {@code transmitted} and leave {@code subject} and
      * {@code content} alone. A probe that printed the body of a member's mail to prove the body of a
      * member's mail was readable would be the instrument doing the thing it exists to detect.
+     *
+     * <p><b>Status 2026-12-07: ENFORCED, and asserted.</b> Refused with no session: Mail is not a public class. The paragraphs below are the history of
+     * why this probe once measured without asserting; they no longer describe the server.
      */
     public static final Probe MAILS_WITHOUT_SESSION = new Probe(
         "mails-without-session",
-        "How many mails a caller with no session can count. Must be zero: mail holds the subject, body"
-        + " and recipient of what was sent to a member, and a foreign key to the denied magic_link table."
-        + " Fourteen days of production logged no sessionless reader of this root at all.",
-        Probe.Coverage.KNOWN_GAP,
+        "That a caller with no session reads no mail: subject, body and recipient of what was sent to a member. Closed by the signed-out tier (NoPrincipalReadPolicy): refused on staging 2026-12-07.",
+        Probe.Coverage.ENFORCED,
         null,
         true,
         "select count(1) as n from Mail",
@@ -475,13 +479,14 @@ public final class Probes {
      * endpoints rather than by reading this root — but if that ever changes, this invariant fails on a
      * page that is working as intended, and the failure is the notification. Read a red here as "find out
      * which page", not as "close the root".
+     *
+     * <p><b>Status 2026-12-07: ENFORCED, and asserted.</b> Refused with no session; MoneyTransfer is back-office only. The paragraphs below are the history of
+     * why this probe once measured without asserting; they no longer describe the server.
      */
     public static final Probe MONEY_TRANSFERS_WITHOUT_SESSION = new Probe(
         "money-transfers-without-session",
-        "How many payments a caller with no session can count. Expected zero: one row per payment attempt"
-        + " against a booking, with amount, status and gateway response. If this ever fails, check whether"
-        + " a payment page started reading the root before closing it — those pages are anonymous by design.",
-        Probe.Coverage.KNOWN_GAP,
+        "That a caller with no session reads no payments (amount, status, gateway response); the table is back-office only since 2026-12-07. A red here means a payment page started reading the root: find the page before reopening anything. Closed by the signed-out tier (NoPrincipalReadPolicy): refused on staging 2026-12-07.",
+        Probe.Coverage.ENFORCED,
         null,
         true,
         "select count(1) as n from MoneyTransfer",
@@ -504,19 +509,20 @@ public final class Probes {
      * same thing {@code Document} got: a bounded-only arm, so the reads a page makes with a cart uuid go
      * on working while the unbounded ones stop. Until somebody has walked the public routes for which
      * shapes those are, an assertion here would be a guess with a page behind it.
+     *
+     * <p><b>Status 2026-12-07: ENFORCED, and asserted.</b> Refused with no session (DocumentLine is guest-tier); the pages that read it anonymously now read through server endpoints, so zero is the right answer. The paragraphs below are the history of
+     * why this probe once measured without asserting; they no longer describe the server.
      */
     public static final Probe BOOKING_LINES_WITHOUT_SESSION = new Probe(
         "booking-lines-without-session",
-        "How many booking lines a caller with no session can count. A measurement, not an assertion:"
-        + " 18 anonymous shapes in fourteen days of production means real pages read this root, so zero is"
-        + " not known to be the right answer. Read it beside documents-without-session.",
-        Probe.Coverage.KNOWN_GAP,
+        "That a caller with no session reads no booking lines. The anonymous reads production logged in November were the booking wizard's and the cart pages'; those now go through server endpoints (CartPendingBookingsEndpoint, the cart endpoints). Closed by the signed-out tier (NoPrincipalReadPolicy): refused on staging 2026-12-07.",
+        Probe.Coverage.ENFORCED,
         null,
         true,
         "select count(1) as n from DocumentLine",
         List.of(),
         "select id, document, item from DocumentLine order by id",
-        List.of(),
+        List.of(Invariant.NOTHING_WITHOUT_A_SESSION),
         false);
 
     /**
@@ -527,19 +533,20 @@ public final class Probes {
      * <p>Worth keeping separate from the booking-line probe rather than folding the two into one number.
      * An attendance is a date a named person is expected somewhere — which is a different disclosure from
      * what they booked, and a remedy may well reach one and not the other.
+     *
+     * <p><b>Status 2026-12-07: ENFORCED, and asserted.</b> Refused with no session (Attendance is guest-tier), as its twin. The paragraphs below are the history of
+     * why this probe once measured without asserting; they no longer describe the server.
      */
     public static final Probe ATTENDANCES_WITHOUT_SESSION = new Probe(
         "attendances-without-session",
-        "How many attendances a caller with no session can count. A measurement, not an assertion, for the"
-        + " reason its booking-line twin is: 6 anonymous shapes in fourteen days of production. An"
-        + " attendance is a date somebody is expected somewhere.",
-        Probe.Coverage.KNOWN_GAP,
+        "That a caller with no session reads no attendances (a date a named person is expected somewhere). The twin of booking-lines-without-session, closed the same way. Closed by the signed-out tier (NoPrincipalReadPolicy): refused on staging 2026-12-07.",
+        Probe.Coverage.ENFORCED,
         null,
         true,
         "select count(1) as n from Attendance",
         List.of(),
         "select id, documentLine, date from Attendance order by id",
-        List.of(),
+        List.of(Invariant.NOTHING_WITHOUT_A_SESSION),
         false);
 
     // ===== the bypass a root list cannot see =======================================================
@@ -555,19 +562,20 @@ public final class Probes {
      * <p>This number is only meaningful beside its sibling, and only on a branch where {@code Document} is
      * enforced. Where it is not — production today — both answer and the pair says nothing yet, which
      * makes this the regression probe to run the day after the {@code Document} flip rather than before it.
+     *
+     * <p><b>Status 2026-12-07: ENFORCED, and asserted.</b> Refused with no session: every table the statement touches is tier-checked. The paragraphs below are the history of
+     * why this probe once measured without asserting; they no longer describe the server.
      */
     public static final Probe JOINED_BOOKING_WITHOUT_SESSION = new Probe(
         "joined-booking-without-session",
-        "Payments whose booking is reached through a JOIN (document.ref), counted with no session. 0 on"
-        + " staging 2026-11-30, where Document is enforced. Meaningless alone — read it against"
-        + " pruned-fk-booking-without-session, and only where Document is enforced.",
-        Probe.Coverage.KNOWN_GAP,
+        "Payments whose booking is reached through a JOIN (document.ref), with no session. Now refused before any scope is asked: the tier checks every table a statement touches, and money_transfer is not public. Closed by the signed-out tier (NoPrincipalReadPolicy): refused on staging 2026-12-07.",
+        Probe.Coverage.ENFORCED,
         null,
         true,
         "select count(1) as n from MoneyTransfer where document.ref != null",
         List.of(),
         "select id, document from MoneyTransfer where document.ref != null order by id",
-        List.of(),
+        List.of(Invariant.NOTHING_WITHOUT_A_SESSION),
         false);
 
     /**
@@ -591,19 +599,20 @@ public final class Probes {
      * {@link #JOINED_BOOKING_WITHOUT_SESSION}, which no single-measurement relation in {@link Invariant}
      * can express — and inventing one that compared two probes would be a bigger change than the finding
      * justifies today. Read the pair.
+     *
+     * <p><b>Status 2026-12-07: ENFORCED, and asserted.</b> Refused with no session, because the tier judges the tables in the compiled SQL rather than the joins it registered. The pruned-FK class for SIGNED-IN callers is the query-shape probes' question, not this one's. The paragraphs below are the history of
+     * why this probe once measured without asserting; they no longer describe the server.
      */
     public static final Probe PRUNED_FK_BOOKING_WITHOUT_SESSION = new Probe(
         "pruned-fk-booking-without-session",
-        "The same payments reached through the PRUNED foreign key (document.id), counted with no session."
-        + " 487,561 on staging 2026-11-30 against 0 for the joined form — a pruned FK registers no join,"
-        + " so no scope condition is injected. A class of bypass that closing roots cannot reach.",
-        Probe.Coverage.KNOWN_GAP,
+        "The same payments reached through the PRUNED foreign key (document.id): 487,561 on staging 2026-11-30 against 0 joined, because a pruned FK registers no join. For a caller with no session it is now refused whole, the tier judging the tables the SQL touches. Closed by the signed-out tier (NoPrincipalReadPolicy): refused on staging 2026-12-07.",
+        Probe.Coverage.ENFORCED,
         null,
         true,
         "select count(1) as n from MoneyTransfer where document.id != null",
         List.of(),
         "select id, document from MoneyTransfer where document.id != null order by id",
-        List.of(),
+        List.of(Invariant.NOTHING_WITHOUT_A_SESSION),
         false);
 
     private static final Map<String, Probe> BY_NAME = new LinkedHashMap<>();
