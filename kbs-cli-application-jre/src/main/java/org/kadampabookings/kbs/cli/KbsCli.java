@@ -1,6 +1,7 @@
 package org.kadampabookings.kbs.cli;
 
 import dev.webfx.stack.db.query.cli.Audience;
+import dev.webfx.stack.db.query.cli.BusCallRunner;
 import dev.webfx.stack.db.query.cli.CallerSession;
 import dev.webfx.stack.db.query.cli.CliArgs;
 import dev.webfx.stack.db.query.cli.ClientRuntime;
@@ -35,6 +36,7 @@ import org.jline.reader.impl.history.DefaultHistory;
 import org.jline.reader.UserInterruptException;
 import org.jline.terminal.Terminal;
 import org.jline.terminal.TerminalBuilder;
+import org.kadampabookings.kbs.cli.readscope.Endpoints;
 import org.kadampabookings.kbs.cli.readscope.EntitySweep;
 import org.kadampabookings.kbs.cli.readscope.Invariant;
 import org.kadampabookings.kbs.cli.readscope.Probe;
@@ -176,6 +178,8 @@ public final class KbsCli {
             case "forget-history" -> forgetHistory(rest);
             case "probe" -> probe(rest);
             case "query" -> query(rest);
+            case "call" -> call(rest);
+            case "endpoints" -> endpoints(rest);
             case "analyze" -> analyzeStatement(rest);
             case "repl" -> repl(rest);
             default -> throw new IllegalArgumentException(
@@ -2368,7 +2372,7 @@ public final class KbsCli {
     static final List<String> REPL_COMMANDS =
         List.of("help", "probes", "scenarios", "rehearsal", "signin", "device-login", "guest", "signout",
                 "status", "as", "describe", "probe", "scenario", "sweep", "query", "analyze",
-                "forget-history",
+                "call", "endpoints", "forget-history",
                 "table", "quit", "exit");
 
     /** The options a bare statement would swallow, in the order a reader would try them. */
@@ -3219,6 +3223,156 @@ public final class KbsCli {
     }
 
     /**
+     * One call to one ALLOW-LISTED server endpoint, as the current caller (or nobody), printing what came back.
+     *
+     * <p>Only the names in {@link Endpoints#ENDPOINTS} are accepted, never a raw address: an address is an
+     * operation, and this is a tool for asking what READS answer. The argument is sent as typed — the server's
+     * own validation is part of what is being looked at, so nothing is checked here beyond turning a number
+     * into a number.
+     *
+     * <p>The cart read-back's credential, the cart uuid, is read at a prompt like a password and never taken
+     * from the command line, for the reason {@code guest} gives.
+     */
+    private static int call(String[] args) throws Exception {
+        CliArgs parsed = specFor("call").parse(args);
+        String slot = slotOf(parsed);
+        List<String> words = parsed.positionals();
+        if (words.isEmpty())
+            throw new IllegalArgumentException("Name an endpoint: " + endpointNames() + ". 'endpoints' lists them.");
+        Endpoints.Endpoint endpoint = Endpoints.byName(words.get(0));
+        if (endpoint == null)
+            throw new IllegalArgumentException("'" + words.get(0) + "' is not an endpoint this tool calls. Only "
+                                               + endpointNames() + " are: a bus address is an operation, and"
+                                               + " this tool calls only the ones that read.");
+        boolean cart = endpoint == Endpoints.CART_PENDING_BOOKINGS;
+        int expected = cart ? 3 : 2;
+        if (words.size() != expected)
+            throw new IllegalArgumentException(cart
+                ? "Usage: call cart-pending-bookings <eventId> <documentId,documentId,...> (the cart uuid is asked"
+                  + " for at a prompt)"
+                : "Usage: call " + endpoint.name() + " <value> — " + endpoint.summary());
+
+        return withCaller(parsed, slot, (kind, timeoutMillis) -> {
+            Object argument;
+            if (cart) {
+                char[] secret = ConsolePrompt.readPassword("Cart uuid (from the booking's link): ");
+                if (secret == null || secret.length == 0)
+                    throw new IllegalArgumentException("No cart uuid given.");
+                String cartUuid = new String(secret);
+                Arrays.fill(secret, '\0');
+                List<Object> ids = new ArrayList<>();
+                for (String id : words.get(2).split(","))
+                    ids.add(typedWord(id.trim()));
+                argument = new Object[] { cartUuid, typedWord(words.get(1)), false, ids.toArray() };
+            } else
+                argument = new Object[] { typedWord(words.get(1)) };
+            System.out.println("endpoint " + endpoint.name() + " (" + endpoint.address() + ")");
+            BusCallRunner.Outcome outcome = new BusCallRunner(timeoutMillis).call(endpoint.address(), argument);
+            if (outcome.refused())
+                System.out.println("refused  \"" + outcome.refusal() + "\"");
+            else
+                System.out.println("reply    " + Endpoints.render(outcome.reply()));
+            return EXIT_NOTHING_EVALUATED;
+        });
+    }
+
+    /**
+     * Lists the endpoints and their checks, or with {@code --run} runs every check that has an expectation for
+     * this caller, and exits 0 only when every one of them held.
+     */
+    private static int endpoints(String[] args) throws Exception {
+        CliArgs parsed = specFor("endpoints").parse(args);
+        refuseStrayWords(parsed, "endpoints", 0);
+        String slot = slotOf(parsed);
+        if (!parsed.flag("run")) {
+            System.out.println("Endpoints 'call' accepts:\n");
+            for (Endpoints.Endpoint endpoint : Endpoints.ENDPOINTS)
+                System.out.println("  " + endpoint.name() + "  (" + endpoint.address() + ")\n      "
+                                   + endpoint.summary() + "\n");
+            System.out.println("Checks ('endpoints --run'):\n");
+            for (Endpoints.EndpointCheck check : Endpoints.checks()) {
+                System.out.println("  " + check.name() + "  [" + check.endpoint().name() + "]\n      " + check.summary());
+                check.expected().forEach((kind, expect) ->
+                    System.out.println("      " + kind.label() + ": " + expect.description()));
+                System.out.println();
+            }
+            return EXIT_OK;
+        }
+        return withCaller(parsed, slot, (kind, timeoutMillis) -> {
+            BusCallRunner runner = new BusCallRunner(timeoutMillis);
+            int held = 0, violated = 0;
+            for (Endpoints.EndpointCheck check : Endpoints.checks()) {
+                Endpoints.Expect expect = check.expectationFor(kind);
+                if (expect == null)
+                    continue;
+                BusCallRunner.Outcome outcome = runner.call(check.endpoint().address(), check.argument().get());
+                String problem = expect.judge(outcome);
+                if (problem == null) {
+                    held++;
+                    System.out.println("  ✓ " + check.name() + " — " + expect.description());
+                } else {
+                    violated++;
+                    System.out.println("  ✗ " + check.name() + " — expected " + expect.description() + "; " + problem);
+                }
+            }
+            System.out.println();
+            System.out.println(violated == 0 ? held + " held (caller: " + kind.label() + ")"
+                                             : violated + " VIOLATED, " + held + " held (caller: " + kind.label() + ")");
+            return violated > 0 ? EXIT_VIOLATED : held == 0 ? EXIT_NOTHING_EVALUATED : EXIT_OK;
+        });
+    }
+
+    @FunctionalInterface
+    private interface CallerWork {
+        int run(Endpoints.CallerKind kind, long timeoutMillis) throws Exception;
+    }
+
+    /**
+     * Connects as the slot's session — confirmed against the server, as {@code query} does — or as nobody with
+     * {@code --anonymous}, and runs the work knowing which kind of caller the endpoints' guards will see.
+     */
+    private static int withCaller(CliArgs parsed, String slot, CallerWork work) throws Exception {
+        boolean anonymous = parsed.flag("anonymous");
+        String anonymousProblem = anonymousRefusal(anonymous, parsed.value("server", null), parsed.value("audience", null));
+        if (anonymousProblem != null)
+            throw new IllegalArgumentException(anonymousProblem);
+        Path confDirectory = confDirectory(parsed);
+        SessionCache.Entry entry = anonymous ? null : requireSession(new SessionCache(confDirectory), slot);
+        Audience audience = anonymous ? null : requireAudience(entry, parsed);
+        ServerEndpoint server = anonymous ? endpointOf(parsed.value("server", null)) : ServerEndpoint.parse(entry.server());
+        Endpoints.CallerKind kind = anonymous ? Endpoints.CallerKind.ANONYMOUS
+                                    : GUEST_CALLER.equals(entry.username()) ? Endpoints.CallerKind.GUEST
+                                    : Endpoints.CallerKind.MEMBER;
+        try (ClientRuntime runtime = connected(server, parsed)) {
+            if (anonymous) {
+                CallerSession.forgetInheritedSession();
+                System.out.println("caller   " + ANONYMOUS_CALLER + " (no session)");
+            } else {
+                CallerSession session = CallerSession.restore(entry, timeout(parsed));
+                String confirmation = session.confirmAudience();
+                if (confirmation != null)
+                    throw new IllegalStateException(confirmation);
+                System.out.println("caller   " + entry.username() + " (" + audience.optionValue() + ", confirmed; "
+                                   + kind.label() + ")");
+            }
+            return work.run(kind, timeout(parsed));
+        }
+    }
+
+    private static String endpointNames() {
+        return String.join(", ", Endpoints.ENDPOINTS.stream().map(Endpoints.Endpoint::name).toList());
+    }
+
+    /** A whole number as a Long, a true/false as a Boolean, anything else as the text typed. */
+    private static Object typedWord(String word) {
+        if (word.matches("-?\\d{1,18}"))
+            return Long.parseLong(word);
+        if (word.equals("true") || word.equals("false"))
+            return Boolean.parseBoolean(word);
+        return word;
+    }
+
+    /**
      * Why an {@code --anonymous} run cannot be made as asked, or null when it can (or is not anonymous).
      *
      * <p>It needs {@code --server}, because there is no cached session to say which server - and no default, for
@@ -3347,6 +3501,9 @@ public final class KbsCli {
             Map.entry("count", Arity.FLAG), Map.entry("anonymous", Arity.FLAG),
             Map.entry("confirm-personal-data", Arity.FLAG), Map.entry("no-ids", Arity.FLAG),
             Map.entry("format", Arity.OPTION), Map.entry("confirm-export", Arity.FLAG)))),
+        // Positional words carry the endpoint and its argument; nothing else is particular to it.
+        Map.entry("call", common(Map.of("anonymous", Arity.FLAG))),
+        Map.entry("endpoints", common(Map.of("anonymous", Arity.FLAG, "run", Arity.FLAG))),
         // 'table' here is the one that was missing: the help said `repl --table entities` and the parser
         // refused it, which is the shape of fault this map exists to make impossible.
         Map.entry("repl", common(Map.ofEntries(
@@ -4055,6 +4212,19 @@ public final class KbsCli {
                            --anonymous runs with NO session (the cache is not read): it answers what a
                            signed-out visitor may read - public data, and the proof that personal data
                            is refused. It needs --server and takes no --audience.
+
+              call <endpoint> <value>... [--as <slot> | --anonymous --server <url>]
+                           calls ONE server endpoint as the caller and prints what came back - the
+                           reply, or the server's refusal sentence. Only the endpoints 'endpoints'
+                           lists are accepted, never a raw bus address: an address is an operation,
+                           and this tool calls only the ones that read. The cart read-back asks for
+                           its cart uuid at a prompt; it is never taken from the command line.
+                           Query-result rows are counted, not printed.
+              endpoints [--run] [--as <slot> | --anonymous --server <url>]
+                           lists the endpoints and what each must answer a member, a guest and a
+                           caller with no session. --run calls them all as this caller and checks
+                           each answer: the exact refusal, or a reply of the declared shape and no
+                           other key. Exit 0 when every check held, 1 when one did not.
 
             OPTIONS
               --server <url>      wss://host[:port] or http://localhost:8080. No default: a probe must say
