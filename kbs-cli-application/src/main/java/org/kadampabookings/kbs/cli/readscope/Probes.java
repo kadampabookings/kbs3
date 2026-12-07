@@ -615,6 +615,144 @@ public final class Probes {
         List.of(Invariant.NOTHING_WITHOUT_A_SESSION),
         false);
 
+    // ===== the member arm's row rules, each judged with no baseline ================================
+    //
+    // ADDED 2026-12-07. BookingLineReadScope (DocumentLine, Attendance, MediaConsumption) and
+    // MemberRecordsReadScope (Invitation, SupportReport, PushSubscriptionRecipient) enforce a member row rule
+    // on staging, and nothing in this catalogue asked about them: the sweep counts each root per caller but
+    // has no expectation, and a front-office count cannot be held to OWN_ROWS_ONLY because no front-office run
+    // can record the unscoped baseline (see Invariant.NOTHING_OUTSIDE_MY_ACCOUNT). So each probe below asks
+    // for the COMPLEMENT -- the rows that belong to nobody on the caller's account -- and asserts zero.
+    //
+    // The complement is written from CALLER_ACCOUNT with subqueries, not from the scope's expression, so a
+    // rule that drifted would not drift the probe with it; and never with a navigated path, whose join could
+    // carry a scope of its own and hide the very rows counted. The one place it restates policy is the push
+    // recipient with no person, admitted by an address the account has proved: there IS no first-principles
+    // owner for such a row, so the probe takes the policy's own definition, and says so.
+    //
+    // Prod holds both scopes OBSERVING: these are staging assertions, like the rest of the enforced slice.
+
+    /** The people on the caller's account. Person may be scoped, but never below the account's own. */
+    static final String MY_PEOPLE = "(select id from Person where frontendAccount=CALLER_ACCOUNT)";
+
+    /** The bookings of the people on the caller's account. */
+    static final String MY_BOOKINGS_IDS = "(select id from Document where person in " + MY_PEOPLE + ")";
+
+    /** The lines of those bookings. */
+    static final String MY_LINES = "(select id from DocumentLine where document in " + MY_BOOKINGS_IDS + ")";
+
+    /**
+     * Booking lines that are neither on the caller's bookings nor a room-mate's line pointing at one of the
+     * caller's rooms. The room-mate half is the rule's one deliberate reach outside the account (7,301 such
+     * links on staging): a room owner reads who shares the room.
+     */
+    public static final Probe BOOKING_LINES_OUTSIDE_MY_ACCOUNT = new Probe(
+        "booking-lines-outside-my-account",
+        "Booking lines a member reads that are neither on their account's bookings nor a room-mate's line in"
+        + " a room they own. 1,389,489 lines readable by any member before BookingLineReadScope; must be 0.",
+        Probe.Coverage.ENFORCED,
+        Audience.FRONT_OFFICE,
+        false,
+        "select count(1) as n from DocumentLine where " + bookingLinesOutside(),
+        List.of(),
+        "select id from DocumentLine where " + bookingLinesOutside() + " order by id",
+        List.of(Invariant.NOTHING_OUTSIDE_MY_ACCOUNT),
+        false);
+
+    private static String bookingLinesOutside() {
+        return "(document=null or !(document in " + MY_BOOKINGS_IDS + "))"
+               + " and (share_mate_ownerDocumentLine=null or !(share_mate_ownerDocumentLine in " + MY_LINES + "))";
+    }
+
+    /** Attendance days not on the caller's own lines: room-mates' days are NOT the room owner's to read. */
+    public static final Probe ATTENDANCES_OUTSIDE_MY_ACCOUNT = new Probe(
+        "attendances-outside-my-account",
+        "Attendance days a member reads that are not on their account's own booking lines (a room-mate's"
+        + " days included). 6,717,081 readable by any member before BookingLineReadScope; must be 0.",
+        Probe.Coverage.ENFORCED,
+        Audience.FRONT_OFFICE,
+        false,
+        "select count(1) as n from Attendance where documentLine=null or !(documentLine in " + MY_LINES + ")",
+        List.of(),
+        "select id from Attendance where documentLine=null or !(documentLine in " + MY_LINES + ") order by id",
+        List.of(Invariant.NOTHING_OUTSIDE_MY_ACCOUNT),
+        false);
+
+    /** Play and download records not on the caller's own attendance days. */
+    public static final Probe MEDIA_CONSUMPTIONS_OUTSIDE_MY_ACCOUNT = new Probe(
+        "media-consumptions-outside-my-account",
+        "Recording plays and downloads a member reads that are not on their account's own attendance days."
+        + " 416,388 readable by any member before BookingLineReadScope; must be 0.",
+        Probe.Coverage.ENFORCED,
+        Audience.FRONT_OFFICE,
+        false,
+        "select count(1) as n from MediaConsumption where " + mediaOutside(),
+        List.of(),
+        "select id from MediaConsumption where " + mediaOutside() + " order by id",
+        List.of(Invariant.NOTHING_OUTSIDE_MY_ACCOUNT),
+        false);
+
+    private static String mediaOutside() {
+        return "attendance=null or !(attendance in (select id from Attendance where documentLine in " + MY_LINES + "))";
+    }
+
+    /** Invitations where neither party is on the caller's account. */
+    public static final Probe INVITATIONS_OUTSIDE_MY_ACCOUNT = new Probe(
+        "invitations-outside-my-account",
+        "Invitations a member reads where neither the inviter nor the invitee is on their account. 268"
+        + " readable by any member before MemberRecordsReadScope (who invited whom, the alias, the answer); must be 0.",
+        Probe.Coverage.ENFORCED,
+        Audience.FRONT_OFFICE,
+        false,
+        "select count(1) as n from Invitation where " + invitationsOutside(),
+        List.of(),
+        "select id from Invitation where " + invitationsOutside() + " order by id",
+        List.of(Invariant.NOTHING_OUTSIDE_MY_ACCOUNT),
+        false);
+
+    private static String invitationsOutside() {
+        return "(inviter=null or !(inviter in " + MY_PEOPLE + ")) and (invitee=null or !(invitee in " + MY_PEOPLE + "))";
+    }
+
+    /** Support reports filed by somebody not on the caller's account. */
+    public static final Probe SUPPORT_REPORTS_OUTSIDE_MY_ACCOUNT = new Probe(
+        "support-reports-outside-my-account",
+        "Support reports a member reads that were filed by nobody on their account. 95 readable by any member"
+        + " before MemberRecordsReadScope; must be 0. The livestream crowd count now comes from an endpoint.",
+        Probe.Coverage.ENFORCED,
+        Audience.FRONT_OFFICE,
+        false,
+        "select count(1) as n from SupportReport where person=null or !(person in " + MY_PEOPLE + ")",
+        List.of(),
+        "select id from SupportReport where person=null or !(person in " + MY_PEOPLE + ") order by id",
+        List.of(Invariant.NOTHING_OUTSIDE_MY_ACCOUNT),
+        false);
+
+    /**
+     * Push recipients that are not the caller's. A row with a person must be one of the account's people; a
+     * row with none is the caller's only by an address the account has PROVED -- its login, or its owner's
+     * e-mail -- which is the write policy's definition, taken as given (see the section note).
+     */
+    public static final Probe PUSH_RECIPIENTS_OUTSIDE_MY_ACCOUNT = new Probe(
+        "push-recipients-outside-my-account",
+        "Push recipients a member reads that are not theirs: a person off their account, or no person and an"
+        + " address their account has not proved. 24 readable by any member before MemberRecordsReadScope; must be 0.",
+        Probe.Coverage.ENFORCED,
+        Audience.FRONT_OFFICE,
+        false,
+        "select count(1) as n from PushSubscriptionRecipient where " + pushRecipientsOutside(),
+        List.of(),
+        "select id from PushSubscriptionRecipient where " + pushRecipientsOutside() + " order by id",
+        List.of(Invariant.NOTHING_OUTSIDE_MY_ACCOUNT),
+        false);
+
+    private static String pushRecipientsOutside() {
+        return "(person!=null and !(person in " + MY_PEOPLE + "))"
+               + " or (person=null and (email=null"
+               + " or !(lower(email) in (select lower(username) from FrontendAccount where id=CALLER_ACCOUNT))"
+               + " and !(lower(email) in (select lower(email) from Person where frontendAccount=CALLER_ACCOUNT and owner))))";
+    }
+
     private static final Map<String, Probe> BY_NAME = new LinkedHashMap<>();
 
     static {
@@ -626,7 +764,10 @@ public final class Probes {
                                    HISTORY_WITHOUT_SESSION, MAILS_WITHOUT_SESSION,
                                    MONEY_TRANSFERS_WITHOUT_SESSION, BOOKING_LINES_WITHOUT_SESSION,
                                    ATTENDANCES_WITHOUT_SESSION, JOINED_BOOKING_WITHOUT_SESSION,
-                                   PRUNED_FK_BOOKING_WITHOUT_SESSION))
+                                   PRUNED_FK_BOOKING_WITHOUT_SESSION,
+                                   BOOKING_LINES_OUTSIDE_MY_ACCOUNT, ATTENDANCES_OUTSIDE_MY_ACCOUNT,
+                                   MEDIA_CONSUMPTIONS_OUTSIDE_MY_ACCOUNT, INVITATIONS_OUTSIDE_MY_ACCOUNT,
+                                   SUPPORT_REPORTS_OUTSIDE_MY_ACCOUNT, PUSH_RECIPIENTS_OUTSIDE_MY_ACCOUNT))
             register(probe);
         // The client read deny group, in a file of its own because it is seventeen short entries behind
         // one long reason -- but registered HERE, so that `probes`, byName() and the coverage slices read

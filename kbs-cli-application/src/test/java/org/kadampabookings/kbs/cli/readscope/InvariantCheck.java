@@ -290,7 +290,27 @@ public class InvariantCheck {
               && !Invariant.NOTHING_WITHOUT_A_SESSION.needsUnscopedBaseline()
               && !Invariant.REFUSED_WITHOUT_A_SESSION.needsUnscopedBaseline()
               && !Invariant.BOUNDED_READ_STILL_ANSWERS.needsUnscopedBaseline()
-              && !Invariant.EMPTY_WHERE_NOT_GRANTED.needsUnscopedBaseline());
+              && !Invariant.EMPTY_WHERE_NOT_GRANTED.needsUnscopedBaseline()
+              && !Invariant.NOTHING_OUTSIDE_MY_ACCOUNT.needsUnscopedBaseline());
+
+        System.out.println();
+        System.out.println("A member reads nothing outside their account: zero holds, a refusal is not a pass");
+        // ADDED 2026-12-07 with the member row-rule probes. The mirror of NOTHING_WITHOUT_A_SESSION in the
+        // one place it must differ: a member MAY read these classes, so a refusal is a broken page, not the
+        // property, and must not go green.
+        Invariant outside = Invariant.NOTHING_OUTSIDE_MY_ACCOUNT;
+        check("0 holds, with no baseline",
+              outside.evaluate(new Measurement("p", "fo", 0, null, null)).outcome() == Verdict.Outcome.HOLDS);
+        check("1 is violated",
+              outside.evaluate(new Measurement("p", "fo", 1, null, null)).violated());
+        check("1,389,489 is violated — what any member read before the rule",
+              outside.evaluate(new Measurement("p", "fo", 1_389_489, null, null)).violated());
+        check("a baseline, if one were attached, changes nothing",
+              outside.evaluate(new Measurement("p", "fo", 0, 1_389_489L, null)).outcome() == Verdict.Outcome.HOLDS);
+        check("a refusal is reported unevaluated, never green",
+              outside.evaluate(Measurement.refused("p", "fo", ReadPolicy.Refusal.CLIENT_READ_DENIED))
+                  .outcome() == Verdict.Outcome.NOT_EVALUATED
+              && outside.evaluate(Measurement.refused("p", "fo")).outcome() == Verdict.Outcome.NOT_EVALUATED);
 
         System.out.println();
         System.out.println("InvariantCheck: " + pass + " passed, " + fail + " failed");

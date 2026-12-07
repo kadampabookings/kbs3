@@ -194,6 +194,39 @@ public class ProbeCatalogueCheck {
               "either arm".equals(Probes.UNENFORCED_ROOT.callerLabel()));
 
         System.out.println();
+        System.out.println("The member row rules are each asked as their complement, and asserted zero");
+        // ADDED 2026-12-07. One probe per root BookingLineReadScope and MemberRecordsReadScope enforce, each
+        // counting the rows that belong to nobody on the caller's account. What makes the assertion mean
+        // something is pinned here: the complement is derived from CALLER_ACCOUNT (not bound, not the
+        // scope's own expression), with subqueries and no navigated path, asked by a member.
+        java.util.Map<String, Probe> rowRules = new java.util.LinkedHashMap<>();
+        rowRules.put("DocumentLine", Probes.BOOKING_LINES_OUTSIDE_MY_ACCOUNT);
+        rowRules.put("Attendance", Probes.ATTENDANCES_OUTSIDE_MY_ACCOUNT);
+        rowRules.put("MediaConsumption", Probes.MEDIA_CONSUMPTIONS_OUTSIDE_MY_ACCOUNT);
+        rowRules.put("Invitation", Probes.INVITATIONS_OUTSIDE_MY_ACCOUNT);
+        rowRules.put("SupportReport", Probes.SUPPORT_REPORTS_OUTSIDE_MY_ACCOUNT);
+        rowRules.put("PushSubscriptionRecipient", Probes.PUSH_RECIPIENTS_OUTSIDE_MY_ACCOUNT);
+        rowRules.forEach((root, probe) -> {
+            check(probe.name() + " counts " + root, probe.dql().startsWith("select count(1) as n from " + root + " where "));
+            check(probe.name() + " is a member's question, signed in", probe.audience() == Audience.FRONT_OFFICE && !probe.anonymous());
+            check(probe.name() + " asserts nothing outside the account, and nothing that needs a baseline",
+                  probe.invariants().equals(List.of(Invariant.NOTHING_OUTSIDE_MY_ACCOUNT)));
+            check(probe.name() + " derives the account from CALLER_ACCOUNT and binds nothing",
+                  probe.dql().contains("CALLER_ACCOUNT") && probe.parameterCount() == 0);
+            check(probe.name() + " uses no navigated path, whose join could carry a scope and hide rows",
+                  !probe.dql().matches("(?s).*\\b[a-z][A-Za-z_]*\\.[a-z][A-Za-z_]*\\b.*"));
+            check(probe.name() + " row form selects ids only", probe.rowsDql().startsWith("select id from " + root + " ")
+                  && !probe.showsPersonalData());
+            check(probe.name() + " is enforced", probe.coverage() == Probe.Coverage.ENFORCED);
+        });
+        for (Probe probe : Probes.all())
+            if (probe.invariants().contains(Invariant.NOTHING_OUTSIDE_MY_ACCOUNT))
+                check(probe.name() + " carries the relation only as a member's probe",
+                      probe.audience() == Audience.FRONT_OFFICE && !probe.anonymous());
+        check("the room-mate link is the one reach outside the account DocumentLine's probe allows",
+              Probes.BOOKING_LINES_OUTSIDE_MY_ACCOUNT.dql().contains("!(share_mate_ownerDocumentLine in"));
+
+        System.out.println();
         System.out.println("ProbeCatalogueCheck: " + pass + " passed, " + fail + " failed");
         System.exit(fail == 0 ? 0 : 1);
     }

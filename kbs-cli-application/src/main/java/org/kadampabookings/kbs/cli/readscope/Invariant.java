@@ -376,6 +376,43 @@ public enum Invariant {
                                           + ". Nothing authenticated this run: whatever these rows hold is"
                                           + " readable by anyone who can reach the bus.");
         }
+    },
+
+    /**
+     * {@code scoped = 0} for a statement that selects only rows belonging to NOBODY on the caller's account.
+     *
+     * <p>The member arm's row rules, judged without a baseline. {@link #OWN_ROWS_ONLY} needs the unscoped
+     * figure, and no front-office run can record one: every front-office session resolves to MEMBER, and the
+     * one unscoped caller, a platform super administrator, is a back-office session the planner rightly will
+     * not ask a front-office probe. So the probe carries the complement in its own WHERE — "rows whose booking
+     * is not one of my account's", written from {@code CALLER_ACCOUNT} with subqueries, never from the scope's
+     * own expression — and the server's scope must leave none of them. Zero is then the whole expectation,
+     * as it is for {@link #NOTHING_WITHOUT_A_SESSION}, and any number above it is the finding.
+     *
+     * <p>Written with {@code in (select …)} rather than a navigated path on purpose: a path in a WHERE joins
+     * the navigated table, and a joined table may carry its own scope, which would drop exactly the rows this
+     * counts and read as a pass while the root leaked.
+     *
+     * <p><b>A refusal is NOT a pass here</b>, the opposite of the no-session relation. A member refused one of
+     * these roots is the page not working (the tier lets a member read all six), and a refusal carries no
+     * count to judge, so it is reported unevaluated — loudly — rather than green.
+     *
+     * <p>Attach it only to a signed-in front-office probe whose statement selects that complement.
+     */
+    NOTHING_OUTSIDE_MY_ACCOUNT("a member reads no row that belongs to nobody on their account") {
+        @Override
+        public Verdict evaluate(Measurement measurement) {
+            if (measurement.refused())
+                return Verdict.notEvaluated(this, "refused"
+                    + (measurement.refusal() == null ? "" : " " + measurement.refusal().because())
+                    + " — a member may read this class, so a refusal is the page not working, and it carries"
+                    + " no count to judge");
+            if (measurement.scopedCount() == 0)
+                return Verdict.holds(this, "0 — every row this member can read is their account's own");
+            return Verdict.violated(this, "this member read " + measurement.scopedCount() + " row(s) belonging"
+                                          + " to nobody on their account. The member row rule is not"
+                                          + " restricting this root.");
+        }
     };
 
     private final String statement;
@@ -404,7 +441,8 @@ public enum Invariant {
         return switch (this) {
             case NEVER_WIDER, EQUAL_WHERE_GRANTED, OWN_ROWS_ONLY, UNCHANGED_FOR_EVERY_CALLER -> true;
             case EMPTY_WHERE_NOT_GRANTED, BOUNDED_READ_STILL_ANSWERS, REFUSED_WITHOUT_A_SESSION,
-                 NOTHING_WITHOUT_A_SESSION, REFUSED_FOR_EVERY_CALLER, SERVED_WHERE_NO_RULE_FORBIDS -> false;
+                 NOTHING_WITHOUT_A_SESSION, REFUSED_FOR_EVERY_CALLER, SERVED_WHERE_NO_RULE_FORBIDS,
+                 NOTHING_OUTSIDE_MY_ACCOUNT -> false;
         };
     }
 
