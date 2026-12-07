@@ -119,7 +119,7 @@ public final class ReadPolicyRefusalCheck {
               ReadPolicy.reasonFor(new RuntimeException("Server error: " + KbsCli.UNCHECKABLE_REFUSAL))
               == ReadPolicy.Refusal.UNCHECKABLE);
         check("the sentences are distinct — none contains another",
-              ReadPolicy.Refusal.values().length == 8
+              ReadPolicy.Refusal.values().length == 9
               && java.util.Arrays.stream(ReadPolicy.Refusal.values())
                      .noneMatch(a -> java.util.Arrays.stream(ReadPolicy.Refusal.values())
                          .anyMatch(b -> a != b && a.sentence().contains(b.sentence()))));
@@ -129,6 +129,25 @@ public final class ReadPolicyRefusalCheck {
         check("every reason can say which it was, mid-sentence",
               java.util.Arrays.stream(ReadPolicy.Refusal.values())
                   .allMatch(r -> r.because() != null && r.because().length() > 10));
+
+        section("The compiler's CTE-path refusal is the one SqlBuild raises, and is told apart");
+        // ADDED 2026-12-07 with webfx-stack 93b43d55 (H-16). The message continues with the column and the
+        // target table, so only its fixed head is matched -- and pinned against the literal in the compiler.
+        Path sqlBuild = Path.of(args.length > 0 ? args[0] : ".").resolve(
+            "webfx-stack-fork/webfx-stack-orm-dql/src/main/java/dev/webfx/stack/orm/dql/sqlcompiler/sql/SqlBuild.java");
+        String sqlBuildSource = Files.exists(sqlBuild) ? Files.readString(sqlBuild) : "";
+        check("the compiler's source was found", !sqlBuildSource.isEmpty());
+        check("and it still raises the refusal with the head this client matches",
+              sqlBuildSource.contains("new IllegalArgumentException(\"" + ReadPolicy.CTE_PATH_REFUSAL + "\""));
+        ReadPolicy.Refusal ctePath = ReadPolicy.reasonFor(new RuntimeException("The query was refused",
+            new RuntimeException("Server error: java.lang.IllegalArgumentException: " + ReadPolicy.CTE_PATH_REFUSAL
+                                 + "cart_id' of a CTE's row (to cart): the CTE's body does not select it")));
+        check("it is recognised as CTE_PATH, as the server sends it", ctePath == ReadPolicy.Refusal.CTE_PATH);
+        check("and it is not a tier refusal -- no declaration keeps the caller from a class here",
+              ctePath != null && !ctePath.isTier());
+        check("while a compile error that is not this rule is still no refusal",
+              ReadPolicy.reasonFor(new RuntimeException("Server error: java.lang.IllegalArgumentException:"
+                                                        + " Unknown field cartt in class Document")) == null);
 
         section("The visibility tiers' sentences are the ones their policies send, and each is told apart");
         String authz = "modality-fork/modality-crm/modality-crm-server-authz-required-plugin/src/main/java/"

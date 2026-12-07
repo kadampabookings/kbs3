@@ -252,6 +252,15 @@ public class ProbeCatalogueCheck {
         check("shape-parameter-crossing binds its own $1, to a fixed value",
               Probes.SHAPE_PARAMETER_CROSSING.parameterCount() == 1
               && Probes.SHAPE_PARAMETER_CROSSING.dql().contains("$1"));
+        check("shape-path-from-made-up-cte-column follows a path from a literal the CTE made up, asked of a"
+              + " member only (super is unscoped, and the rule rightly spares it)",
+              Probes.SHAPE_PATH_FROM_MADE_UP_CTE_COLUMN.dql().contains("5 as cart_id")
+              && Probes.SHAPE_PATH_FROM_MADE_UP_CTE_COLUMN.dql().contains("cart.uuid")
+              && Probes.SHAPE_PATH_FROM_MADE_UP_CTE_COLUMN.audience() == Audience.FRONT_OFFICE
+              && Probes.SHAPE_PATH_FROM_MADE_UP_CTE_COLUMN.invariants().equals(List.of(Invariant.CTE_PATH_REFUSED)));
+        check("and its counterweight follows a path from a column the body took from the table, which must answer",
+              Probes.SHAPE_PATH_FROM_REAL_CTE_COLUMN.dql().contains("select id, person from Document")
+              && Probes.SHAPE_PATH_FROM_REAL_CTE_COLUMN.invariants().equals(List.of(Invariant.SERVED_WHERE_NO_RULE_FORBIDS)));
         check("shape-cte-body is enforced since webfx-stack 93b43d55 scoped a select of a CTE in its body only",
               Probes.SHAPE_CTE_BODY.coverage() == Probe.Coverage.ENFORCED);
 

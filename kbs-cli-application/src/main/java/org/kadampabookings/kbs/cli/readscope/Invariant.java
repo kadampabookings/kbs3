@@ -413,6 +413,30 @@ public enum Invariant {
                                           + " to nobody on their account. The member row rule is not"
                                           + " restricting this root.");
         }
+    },
+
+    /**
+     * Refused by the compiler's CTE-path rule, and by nothing else.
+     *
+     * <p>For a statement that follows a dot path from a column a client CTE's body made up (an alias, a literal,
+     * a union's positional column). Answered, it is the H-16 escape: the join lands on a row the CALLER chose,
+     * and a class reached by a join carries no scope of its own. Any other refusal proves nothing about this
+     * rule, so it is unevaluated -- the tier may refuse the CTE body's class first, which says nothing about
+     * the path.
+     */
+    CTE_PATH_REFUSED("a path from a column a CTE made up is refused by the compiler") {
+        @Override
+        public Verdict evaluate(Measurement measurement) {
+            if (!measurement.refused())
+                return Verdict.violated(this, "ANSWERED " + measurement.scopedCount() + ". A path followed from"
+                    + " a column the CTE's body made up compiled, so the join landed on a row the caller chose."
+                    + " The server predates webfx-stack 93b43d55, or the rule no longer fires for this shape.");
+            ReadPolicy.Refusal why = measurement.refusal();
+            if (why == ReadPolicy.Refusal.CTE_PATH)
+                return Verdict.holds(this, "refused by the compiler's CTE-path rule");
+            return Verdict.notEvaluated(this, "refused" + (why == null ? "" : " " + why.because())
+                + ", not by the CTE-path rule, so nothing about it was proven");
+        }
     };
 
     private final String statement;
@@ -442,7 +466,7 @@ public enum Invariant {
             case NEVER_WIDER, EQUAL_WHERE_GRANTED, OWN_ROWS_ONLY, UNCHANGED_FOR_EVERY_CALLER -> true;
             case EMPTY_WHERE_NOT_GRANTED, BOUNDED_READ_STILL_ANSWERS, REFUSED_WITHOUT_A_SESSION,
                  NOTHING_WITHOUT_A_SESSION, REFUSED_FOR_EVERY_CALLER, SERVED_WHERE_NO_RULE_FORBIDS,
-                 NOTHING_OUTSIDE_MY_ACCOUNT -> false;
+                 NOTHING_OUTSIDE_MY_ACCOUNT, CTE_PATH_REFUSED -> false;
         };
     }
 

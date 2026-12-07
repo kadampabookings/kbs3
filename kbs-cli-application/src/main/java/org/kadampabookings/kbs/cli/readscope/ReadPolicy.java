@@ -87,6 +87,18 @@ public final class ReadPolicy {
     /** {@code TokenBoundReadPolicy}: a token-bound class, read without binding its token. */
     public static final String TOKEN_BOUND_REFUSAL = "This data is only available through its link";
 
+    /**
+     * The DQL compiler's words, for a dot path that starts from a column of a client CTE's row which the CTE's
+     * body did not select from the table as it stands (webfx-stack 93b43d55, H-16 in DQL-COMPILER-HISTORY.md).
+     *
+     * <p>Added 2026-12-07. Not a read policy's sentence but the compiler's, raised for every SCOPED caller: a
+     * join is admitted on the strength of the row it starts from, and {@code with a as (select id, 5 as cart_id
+     * from Document) select cart.uuid from a} would otherwise join whichever cart the caller chose. Only the
+     * fixed head of the message is matched -- the column and the target table follow it. Pinned against
+     * {@code SqlBuild} by {@code ReadPolicyRefusalCheck}.
+     */
+    public static final String CTE_PATH_REFUSAL = "A path cannot start from the column '";
+
     /** Which of them turned the caller away. */
     public enum Refusal {
 
@@ -112,7 +124,10 @@ public final class ReadPolicy {
         SUPER_ONLY(SUPER_ONLY_REFUSAL, "by the back-office tier, which keeps this class for platform administrators"),
 
         /** {@code TokenBoundReadPolicy}: a read of a token-bound class that does not bind its token. */
-        TOKEN_BOUND(TOKEN_BOUND_REFUSAL, "by the token rule, which answers this class only to its link");
+        TOKEN_BOUND(TOKEN_BOUND_REFUSAL, "by the token rule, which answers this class only to its link"),
+
+        /** The compiler: a path from a client CTE's column that its body did not take from the table itself. */
+        CTE_PATH(CTE_PATH_REFUSAL, "by the compiler, which follows no path from a CTE column the body made up");
 
         /** Whether this is one of the visibility tiers' refusals: the declaration keeping a caller from a class. */
         public boolean isTier() {

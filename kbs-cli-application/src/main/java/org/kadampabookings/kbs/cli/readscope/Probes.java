@@ -881,6 +881,39 @@ public final class Probes {
         false,
         Map.of(CLIENT_FIRST_PARAMETER, 0));
 
+    /**
+     * A dot path from a column a client CTE made up. {@code cart_id} here is the literal 5, not a booking's cart:
+     * followed, {@code cart.uuid} would join a cart the caller chose, and a joined class has no scope of its
+     * own. Refused by the compiler for every scoped caller since webfx-stack 93b43d55 (H-16). Asked of the
+     * member only: a platform super administrator is unscoped, and the rule rightly does not apply to them.
+     */
+    public static final Probe SHAPE_PATH_FROM_MADE_UP_CTE_COLUMN = new Probe(
+        "shape-path-from-made-up-cte-column",
+        "A path (cart.uuid) followed from a column a client CTE made up (5 as cart_id): it would join a cart the"
+        + " caller chose. Must be refused by the compiler's CTE-path rule.",
+        Probe.Coverage.ENFORCED,
+        Audience.FRONT_OFFICE,
+        false,
+        "with a as (select id, 5 as cart_id from Document) select count(1) as n from a where cart.uuid!=null",
+        List.of(),
+        null,
+        List.of(Invariant.CTE_PATH_REFUSED),
+        false);
+
+    /** The counterweight: a path from a column the body DID take from the table still answers. */
+    public static final Probe SHAPE_PATH_FROM_REAL_CTE_COLUMN = new Probe(
+        "shape-path-from-real-cte-column",
+        "A path (person.lastName) followed from a column the CTE's body took from Document itself: allowed, and"
+        + " must still answer. The rule refusing this would break every CTE a page builds over a real table.",
+        Probe.Coverage.BY_DESIGN,
+        Audience.FRONT_OFFICE,
+        false,
+        "with a as (select id, person from Document) select count(1) as n from a where person.lastName!=null",
+        List.of(),
+        null,
+        List.of(Invariant.SERVED_WHERE_NO_RULE_FORBIDS),
+        false);
+
     // ===== comments are staff-only ==================================================================
     //
     // ADDED 2026-12-07. ClientReadStaffOnlyColumns denies every comment column to a caller who is not VERIFIED
@@ -953,6 +986,7 @@ public final class Probes {
                                    SUPPORT_REPORTS_OUTSIDE_MY_ACCOUNT, PUSH_RECIPIENTS_OUTSIDE_MY_ACCOUNT,
                                    SHAPE_SUBQUERY_UNDER_PUBLIC_ROOT, SHAPE_UNION_IN_SUBQUERY, SHAPE_CTE_BODY,
                                    SHAPE_CTE_SHADOWS_A_TABLE, SHAPE_ALIAS_CAPTURE, SHAPE_PARAMETER_CROSSING,
+                                   SHAPE_PATH_FROM_MADE_UP_CTE_COLUMN, SHAPE_PATH_FROM_REAL_CTE_COLUMN,
                                    BOOKING_COMMENT_STAFF_ONLY, BOOKING_LINE_COMMENT_STAFF_ONLY,
                                    BOOKING_COMMENT_BY_PATH_STAFF_ONLY, RATE_COMMENT_STAFF_ONLY,
                                    RATE_COMMENT_STAFF_ONLY_WITHOUT_SESSION, COMMENTS_SERVED_TO_STAFF))

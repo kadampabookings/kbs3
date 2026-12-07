@@ -291,7 +291,22 @@ public class InvariantCheck {
               && !Invariant.REFUSED_WITHOUT_A_SESSION.needsUnscopedBaseline()
               && !Invariant.BOUNDED_READ_STILL_ANSWERS.needsUnscopedBaseline()
               && !Invariant.EMPTY_WHERE_NOT_GRANTED.needsUnscopedBaseline()
-              && !Invariant.NOTHING_OUTSIDE_MY_ACCOUNT.needsUnscopedBaseline());
+              && !Invariant.NOTHING_OUTSIDE_MY_ACCOUNT.needsUnscopedBaseline()
+              && !Invariant.CTE_PATH_REFUSED.needsUnscopedBaseline());
+
+        System.out.println();
+        System.out.println("A path from a made-up CTE column is refused by the compiler's rule, and only that proves it");
+        // ADDED 2026-12-07 with webfx-stack 93b43d55 (H-16).
+        Invariant ctePath = Invariant.CTE_PATH_REFUSED;
+        check("the compiler's CTE-path refusal holds",
+              ctePath.evaluate(Measurement.refused("p", "fo", ReadPolicy.Refusal.CTE_PATH)).outcome() == Verdict.Outcome.HOLDS);
+        check("an answer, zero included, is the escape",
+              ctePath.evaluate(new Measurement("p", "fo", 0, null, null)).violated()
+              && ctePath.evaluate(new Measurement("p", "fo", 5, null, null)).violated());
+        check("any other refusal proves nothing about the rule",
+              ctePath.evaluate(Measurement.refused("p", "fo", ReadPolicy.Refusal.FRONT_OFFICE_TIER)).outcome() == Verdict.Outcome.NOT_EVALUATED
+              && ctePath.evaluate(Measurement.refused("p", "fo", ReadPolicy.Refusal.CLIENT_READ_DENIED)).outcome() == Verdict.Outcome.NOT_EVALUATED
+              && ctePath.evaluate(Measurement.refused("p", "fo")).outcome() == Verdict.Outcome.NOT_EVALUATED);
 
         System.out.println();
         System.out.println("A member reads nothing outside their account: zero holds, a refusal is not a pass");
