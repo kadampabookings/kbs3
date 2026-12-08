@@ -12,6 +12,7 @@ import javafx.scene.control.TableRow;
 import javafx.scene.control.TableView;
 import javafx.stage.Stage;
 import org.kadampabookings.kbs.cli.readscope.ClientReadDenyProbes;
+import org.kadampabookings.kbs.cli.readscope.ColumnRules;
 import org.kadampabookings.kbs.cli.readscope.Probe;
 import org.kadampabookings.kbs.cli.readscope.SweepCensus;
 import org.kadampabookings.kbs.cli.readscope.VisibilityDeclaration;
@@ -291,18 +292,46 @@ public final class FieldRowCheck {
         check("the catalogue denies at least one table whole: " + wholeTable, wholeTable != null);
         if (wholeTable != null)
             check("and every column of it is shut, including one no key in the catalogue names",
-                  VisibilityMark.ofField(classMark, wholeTable, "a_column_no_key_names").access()
-                  == VisibilityMark.Access.SHUT);
+                  VisibilityMark.ofField(classMark, wholeTable, "a_column_no_key_names", false)
+                      .access() == VisibilityMark.Access.SHUT);
 
         VisibilityMark.Mark unmeasured = VisibilityMark.of(declaration, target.owner().getName(),
                                                            null, null, null);
         check("a field the model COMPUTES has no SQL column, so no column rule can reach it: it is"
               + " its class's mark, unchanged",
-              VisibilityMark.ofField(unmeasured, target.owner().getSqlTableName(), null)
+              VisibilityMark.ofField(unmeasured, target.owner().getSqlTableName(), null, false)
               == unmeasured);
         check("and so is a column no rule names",
               VisibilityMark.ofField(unmeasured, target.owner().getSqlTableName(),
-                                     "no_rule_names_this_column") == unmeasured);
+                                     "no_rule_names_this_column", false) == unmeasured);
+
+        // THE RULE THAT DEPENDS ON WHO IS ASKING, and the one this padlock got wrong for a day: it
+        // read the deny list alone, so a staff-only comment drew OPEN to a guest while the server
+        // refuses it. Three rules name columns and ColumnRules is the one answer to all three.
+        section("A staff-only column is shut to a visitor and open to a back office");
+        String staffOnly = ColumnRules.staffOnlyColumns().stream().sorted().findFirst().orElse(null);
+        check("the catalogue holds at least one staff-only column: " + staffOnly, staffOnly != null);
+        if (staffOnly != null) {
+            String table = staffOnly.substring(0, staffOnly.indexOf('.'));
+            String column = staffOnly.substring(staffOnly.indexOf('.') + 1);
+            VisibilityMark.Mark toVisitor = VisibilityMark.ofField(classMark, table, column, false);
+            check("shut to a caller outside staff, over a class the visitor reads freely",
+                  toVisitor.access() == VisibilityMark.Access.SHUT);
+            check("and the hover says the rule is a tripwire rather than a measurement",
+                  toVisitor.sentence().contains("TRIPWIRE")
+                  && toVisitor.sentence().contains("Run fields sweep"));
+            check("it is not a finding — the rule working is not a fault",
+                  !toVisitor.disagrees());
+            check("and to a verified back office it is the class's mark, untouched",
+                  VisibilityMark.ofField(classMark, table, column, true) == classMark);
+        }
+        check("while a DENY is shut to staff too — that is what makes it a deny",
+              VisibilityMark.ofField(classMark, target.owner().getSqlTableName(),
+                                     target.denied().getSqlColumnName(), true).access()
+              == VisibilityMark.Access.SHUT);
+        check("and a WATCHED column is not shut at all: a watch is reported and served, so a padlock"
+              + " would claim a protection that is not there",
+              VisibilityMark.ofField(classMark, "mail", "content", false) == classMark);
     }
 
     /** A class, one column of it the deny list names, and one it does not. */

@@ -36,7 +36,11 @@ import org.jline.reader.impl.history.DefaultHistory;
 import org.jline.reader.UserInterruptException;
 import org.jline.terminal.Terminal;
 import org.jline.terminal.TerminalBuilder;
+import org.kadampabookings.kbs.cli.readscope.ColumnRules;
 import org.kadampabookings.kbs.cli.readscope.Endpoints;
+import org.kadampabookings.kbs.cli.readscope.FieldCensus;
+import org.kadampabookings.kbs.cli.readscope.FieldSweep;
+import org.kadampabookings.kbs.cli.readscope.FieldSweepRunner;
 import org.kadampabookings.kbs.cli.readscope.EntitySweep;
 import org.kadampabookings.kbs.cli.readscope.Invariant;
 import org.kadampabookings.kbs.cli.readscope.Probe;
@@ -168,6 +172,7 @@ public final class KbsCli {
             }
             case "scenario" -> scenario(rest);
             case "sweep" -> sweep(rest);
+            case "fields" -> fields(rest);
             case "signin" -> signIn(rest);
             case "device-login" -> deviceLogin(rest);
             case "guest" -> guestLogin(rest);
@@ -1522,6 +1527,254 @@ public final class KbsCli {
     }
 
     /**
+     * The other census: every COLUMN of every class this caller can read, measured against what the
+     * three column rules declare.
+     *
+     * <h3>Why it has a verdict where {@code sweep} has none</h3>
+     *
+     * <p>{@code sweep} deliberately asserts nothing: no declaration says what each tier must COUNT, and
+     * "reads nothing" would assert working pages shut. For columns the declaration is complete —
+     * {@link ColumnRules} names every column that is refused and to whom — so a column refused that
+     * nothing denies, or read that something denies, is a finding on the first run, with no census at
+     * all. The census adds the second question, which is what moved.
+     *
+     * <h3>What it does not ask, and why that is the careful default</h3>
+     *
+     * <p>Nine watched columns, never. A watch is not a protection: each read is logged with a running
+     * total, and that total is the evidence somebody uses to decide whether the column can be denied —
+     * so a tool that read them would make every future deny undecidable. The {@code invitation.token}
+     * precedent cost five weeks and a deploy on exactly that confusion.
+     *
+     * <p>Ten staff-only columns, unless asked. Their rule is a tripwire: enforced on staging, only
+     * WATCHED on production, where each non-staff read adds to the same kind of count. {@code
+     * --ask-staff-only} is how an operator says "this server enforces them, measure it".
+     *
+     * <h3>And the statements return nothing</h3>
+     *
+     * <p>{@code select … from X where id = -1}. Naming every column of every table and taking one row
+     * would put a real person's name, e-mail and special-needs text on the wire; the refusal happens at
+     * COMPILE time, so no row is needed to measure one.
+     */
+    private static int fields(String[] args) throws Exception {
+        CliArgs parsed = specFor("fields").parse(args);
+        refuseStrayWords(parsed, "fields", 0);
+
+        boolean anonymousOnly = parsed.flag("anonymous-only");
+        boolean signedInOnly = parsed.flag("signed-in-only");
+        if (anonymousOnly && signedInOnly)
+            throw new IllegalArgumentException("--anonymous-only and --signed-in-only contradict each"
+                + " other: one asks with no session, the other asks with one.");
+
+        Path confDirectory = confDirectory(parsed);
+        long now = System.currentTimeMillis();
+        SessionCache cache = new SessionCache(confDirectory);
+
+        // The same slot rules as `sweep`, said once there and followed here: --as names the callers,
+        // else every slot holding a live session, and --as with --anonymous-only is refused rather than
+        // quietly dropped.
+        List<String> slots = new ArrayList<>(parsed.values("as"));
+        if (anonymousOnly && !slots.isEmpty())
+            throw new IllegalArgumentException("--as names a caller to ask as, and --anonymous-only asks"
+                + " with no session at all. Drop one: they cannot both be meant.");
+        if (slots.isEmpty() && !anonymousOnly)
+            for (SessionCache.Slot slot : cache.slots(now))
+                slots.add(slot.name());
+        if (anonymousOnly)
+            slots = List.of();
+        if (signedInOnly && slots.isEmpty())
+            throw new IllegalArgumentException("--signed-in-only asks as the slots holding a live"
+                + " session, and none does. 'signin' first, or drop the flag to sweep the signed-out"
+                + " caller.");
+
+        List<DomainModelDescription.ColumnOfClass> model =
+            DomainModelDescription.columnsOf(DATA_SOURCE_ID);
+        if (model.isEmpty())
+            throw new IllegalStateException("The domain model holds no class, so this would sweep"
+                + " nothing and report it clean.");
+        Set<String> entities = new LinkedHashSet<>();
+        for (DomainModelDescription.ColumnOfClass column : model)
+            entities.add(column.entity());
+
+        String askedServer = parsed.value("server", null);
+        ServerEndpoint asked = askedServer == null ? null : endpointOf(askedServer);
+        boolean withAnonymous = !signedInOnly;
+        String missing = FieldSweepRunner.missingPreconditions(slots, confDirectory, asked,
+                                                               withAnonymous, now);
+        if (missing != null && !parsed.flag("dry-run")) {
+            System.out.println("✖ " + missing);
+            return EXIT_ERROR;
+        }
+
+        ServerEndpoint where = ScenarioRunner.serverForSlots(slots, confDirectory, asked, now);
+        String host = where == null ? null : hostLabel(where.describe());
+
+        // THE ENTITY CENSUS NARROWS THIS ONE. Where the tier refuses the root, every column of it is
+        // refused for the root's reason, so asking re-measures `sweep` one statement at a time and
+        // learns nothing about a column. With no entity census recorded for this host, every class is
+        // asked -- which is right, and slower, and said so below.
+        SweepCensus entityCensus = new SweepCensus(confDirectory, host);
+        Map<String, Set<String>> readable = FieldSweepRunner.readableFrom(entityCensus.load());
+        boolean askStaffOnly = parsed.flag("ask-staff-only");
+
+        if (parsed.flag("dry-run")) {
+            for (String caller : callersOf(slots, withAnonymous)) {
+                String label = caller == null ? FieldCensus.NOBODY : caller;
+                // Staffness is only known once a session is restored, so a dry run plans for the
+                // CAREFUL case: a caller outside staff, which is the one that holds columns back.
+                Map<String, List<FieldSweep.Step>> plan =
+                    FieldSweep.plan(model, readable.get(label), false, askStaffOnly);
+                int columns = plan.values().stream()
+                    .flatMap(List::stream).mapToInt(step -> step.columns().size()).sum();
+                System.out.println("  " + label + "  " + plan.size() + " class(es), " + columns
+                    + " column(s), " + plan.values().stream().mapToInt(List::size).sum()
+                    + " statement(s) before any narrowing");
+            }
+            System.out.println();
+            System.out.println("Nothing was asked. " + FieldSweep.skipped(model, false, askStaffOnly)
+                .size() + " column(s) would be left out; drop --dry-run to run it.");
+            return EXIT_OK;
+        }
+
+        System.out.println("server   " + (where == null ? "(unknown)" : where.describe()));
+        if (readable.isEmpty())
+            System.out.println("plan     every class, because no entity census is recorded for "
+                + (host == null ? "this host" : host) + ". Run 'sweep --record' first and this asks"
+                + " only what each caller can actually read.");
+        System.out.println("asks     one statement per class naming every column at once, narrowed by"
+            + " halving when it is refused. Nothing selects a row: every statement is 'where id = -1'.");
+        System.out.println();
+
+        FieldSweepRunner.Result result = FieldSweepRunner.run(
+            model, readable, slots, withAnonymous, askStaffOnly, confDirectory, asked, DATA_SOURCE_ID,
+            timeout(parsed), endpoint -> connected(endpoint, parsed),
+            (caller, step, answer, note, millis) -> {
+                // Only what an operator needs while it goes by. A line per statement would be a
+                // thousand lines on a full run, and the interesting ones are the refusals.
+                if (answer != FieldSweep.Answer.SERVED)
+                    System.out.println("  " + caller + "  " + answer + "  " + step.dql()
+                                       + (note == null ? "" : "\n      " + note));
+            });
+
+        System.out.println();
+        System.out.println(result.measured().size() + " column/caller pair(s) measured in "
+            + result.statements() + " statement(s) (" + result.narrowed() + " of them narrowing a"
+            + " refused batch), " + result.absentFromDatabase().size() + " absent from the database, "
+            + result.brokeInTheTool() + " broke, in " + (result.millis() / 1000) + "s.");
+        // A FINDING ABOUT THE MODEL, and the column-level form of the Food/FoodGroup fault: a field a
+        // client can name in DQL, over a column no database has. Kept apart from a broken tool, which
+        // says nothing about anybody's read scope, because folding the two would file a real finding
+        // under "something went wrong with the tool, try again".
+        if (!result.absentFromDatabase().isEmpty()) {
+            System.out.println();
+            System.out.println("The model names " + result.absentFromDatabase().size()
+                + " column(s) the database does not have. Any DQL naming one compiles on the client"
+                + " and fails at Postgres:");
+            for (FieldSweepRunner.Measured absent : result.absentFromDatabase())
+                System.out.println("  " + absent.column() + " (" + absent.column().key() + ") — "
+                                   + absent.note());
+        }
+        if (!result.notes().isEmpty()) {
+            System.out.println();
+            System.out.println("Refused, and not a finding — " + result.notes().size() + ":");
+            for (String note : result.notes())
+                System.out.println("  " + note);
+        }
+        long foreignKeys = result.measured().stream()
+            .filter(each -> each.column().isForeignKey()).map(each -> each.column().toString())
+            .distinct().count();
+        if (foreignKeys > 0) {
+            System.out.println();
+            System.out.println(FieldSweep.foreignKeyShapeNote((int) foreignKeys));
+        }
+        if (!result.notAsked().isEmpty()) {
+            System.out.println();
+            System.out.println("Left out, deliberately — " + result.notAsked().size() + ":");
+            for (FieldSweep.Skipped skipped : result.notAsked())
+                System.out.println("  " + skipped.describe());
+        }
+
+        List<FieldSweepRunner.Measured> findings = result.findings();
+        System.out.println();
+        System.out.println("Against the column rules (" + ColumnRules.deniedColumnCount() + " denied, "
+            + ColumnRules.staffOnlyColumns().size() + " staff-only, "
+            + ColumnRules.watchedColumns().size() + " watched):");
+        if (findings.isEmpty())
+            System.out.println("  every column answered or was refused as this build declares.");
+        for (FieldSweepRunner.Measured finding : findings)
+            System.out.println("  " + finding.caller() + "  " + finding.finding());
+        for (String reading : result.enforcementReads())
+            System.out.println("  " + reading);
+
+        FieldCensus census = new FieldCensus(confDirectory, host);
+        Map<String, FieldCensus.Recorded> recorded = census.load();
+        List<FieldCensus.Difference> differences = FieldCensus.diff(
+            recorded, result.census(), census.staffnessOf(), result.staffness());
+        List<FieldCensus.Difference> moved = differences.stream()
+            .filter(d -> d.change().worthReporting()).toList();
+        List<FieldCensus.Difference> quiet = differences.stream()
+            .filter(d -> !d.change().worthReporting()).toList();
+
+        System.out.println();
+        if (recorded.isEmpty())
+            System.out.println("Nothing recorded for " + (host == null ? "this host" : host)
+                + " yet, so nothing is compared. The verdict above stands on its own — unlike 'sweep',"
+                + " this one does not need a census to judge.");
+        else {
+            System.out.println("Against " + census.file() + ":");
+            if (moved.isEmpty())
+                System.out.println("  nothing moved.");
+            for (FieldCensus.Difference difference : moved)
+                System.out.println("  " + difference.describe());
+            if (!quiet.isEmpty() && parsed.flag("all"))
+                for (FieldCensus.Difference difference : quiet)
+                    System.out.println("  " + difference.describe());
+            else if (!quiet.isEmpty())
+                System.out.println("  (" + quiet.size() + " new or not asked — not findings; --all"
+                    + " lists them)");
+        }
+
+        if (parsed.flag("record")) {
+            // A FIRST census only, which is the rule the window keeps and the one that is true.
+            // record() MERGES, so a column this run could not answer keeps the answer already
+            // recorded -- it is not a hole, and the next run compares against the older answer. With
+            // nothing recorded yet there is nothing to keep, so a run that broke would write a census
+            // whose missing answers come back as `new` rather than as findings. (A column the DATABASE
+            // lacks is not a break at all: it is an answer, and a stable one.)
+            if (result.brokeInTheTool() > 0 && census.load().isEmpty()) {
+                System.out.println();
+                System.out.println(result.brokeInTheTool() + " statement(s) broke in this tool, so"
+                    + " nothing was recorded: nothing is recorded for "
+                    + (host == null ? "this host" : host) + " yet, so the answers"
+                    + " they are missing would come back as 'new' rather than as findings.");
+                return EXIT_ERROR;
+            }
+            List<String> forgotten = census.record(result.census(), entities, result.staffness());
+            System.out.println();
+            System.out.println("Recorded " + result.census().size() + " class/caller row(s) as the new"
+                + " census: " + census.file());
+            if (!forgotten.isEmpty())
+                System.out.println("Forgot " + forgotten.size() + " row(s) for classes the model no"
+                    + " longer has: " + forgotten);
+        } else if (!moved.isEmpty() || !findings.isEmpty())
+            System.out.println("\nNot recorded. Once these have been looked at, --record makes this run"
+                + " the census the next one is judged against.");
+
+        if (result.brokeInTheTool() > 0)
+            return EXIT_ERROR;
+        return findings.isEmpty() && moved.isEmpty() && result.absentFromDatabase().isEmpty()
+               ? EXIT_OK : EXIT_VIOLATED;
+    }
+
+    /** The callers one run asks as, signed-out first, which is the order every other command uses. */
+    private static List<String> callersOf(List<String> slots, boolean withAnonymous) {
+        List<String> callers = new ArrayList<>();
+        if (withAnonymous)
+            callers.add(null);
+        callers.addAll(slots);
+        return callers;
+    }
+
+    /**
      * Connects, and registers the authorization-push sink on the connection it just made.
      *
      * <p><b>One door, because eleven call sites is how a convention dies.</b> Every command here opened its
@@ -2371,7 +2624,7 @@ public final class KbsCli {
      */
     static final List<String> REPL_COMMANDS =
         List.of("help", "probes", "scenarios", "rehearsal", "signin", "device-login", "guest", "signout",
-                "status", "as", "describe", "probe", "scenario", "sweep", "query", "analyze",
+                "status", "as", "describe", "probe", "scenario", "sweep", "fields", "query", "analyze",
                 "call", "endpoints", "forget-history",
                 "table", "quit", "exit");
 
@@ -3483,6 +3736,11 @@ public final class KbsCli {
             Map.entry("record", Arity.FLAG), Map.entry("all", Arity.FLAG),
             Map.entry("declared", Arity.OPTION),
             Map.entry("anonymous-only", Arity.FLAG), Map.entry("signed-in-only", Arity.FLAG)))),
+        Map.entry("fields", withoutCaller(Map.ofEntries(
+            Map.entry("as", Arity.REPEATABLE), Map.entry("dry-run", Arity.FLAG),
+            Map.entry("record", Arity.FLAG), Map.entry("all", Arity.FLAG),
+            Map.entry("ask-staff-only", Arity.FLAG),
+            Map.entry("anonymous-only", Arity.FLAG), Map.entry("signed-in-only", Arity.FLAG)))),
         Map.entry("probe", common(Map.ofEntries(
             Map.entry("caller", Arity.OPTION), Map.entry("limit", Arity.OPTION),
             Map.entry("offset", Arity.OPTION), Map.entry("table", Arity.OPTION),
@@ -4142,6 +4400,31 @@ public final class KbsCli {
                            are booking, and a diff that is always loud is one nobody reads.
                            Exit 3 when nothing is recorded for this host yet: that is not a pass
                            either, it means there was nothing to compare with.
+              fields       [--as <slot>]... [--anonymous-only] [--signed-in-only] [--dry-run]
+                           [--record] [--all] [--ask-staff-only]
+                           the other census: every COLUMN of every class each caller can read,
+                           measured against what this build declares about columns. Where 'sweep'
+                           asserts nothing - no declaration says what a tier must COUNT - this one
+                           has a verdict on its FIRST run: a column refused that nothing denies is
+                           a screen about to break, and a column read that something denies is a
+                           control that has stopped working.
+                           One statement per class names every column at once, and a refusal is
+                           narrowed by halving - the server names the refused column in its OWN
+                           log and not to the client, so there is no other way down to a name.
+                           A class of 67 columns with one closed costs about seven asks.
+                           Nothing it sends can return a row: every statement is 'where id = -1',
+                           because naming every column of every table and taking one row would put
+                           a person's name, e-mail and special-needs text on the wire.
+                           It does not ask about the nine WATCHED columns, ever. A watch is not a
+                           protection: each read is logged with a running total, and that total is
+                           the evidence somebody uses to decide whether the column can be denied.
+                           Nor about the ten staff-only columns, unless --ask-staff-only: that rule
+                           is enforced on staging and only WATCHED on production, where asking
+                           would spend the same count. Both exclusions are listed in the output.
+                           Run 'sweep --record' first and this asks only the classes each caller
+                           can actually read; without an entity census it asks every class.
+                           --record makes this run the census the next one is judged against.
+                           Exit 1 on a finding or a column that moved, 2 if a statement broke.
               guest        [--audience <arm>, default front-office]
                signs in as a GUEST — the identity a booking's cart link buys, which is
                            neither a signed-in person nor nobody. The read rules govern "a caller

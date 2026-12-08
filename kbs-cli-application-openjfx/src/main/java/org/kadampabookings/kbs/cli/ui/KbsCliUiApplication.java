@@ -29,6 +29,9 @@ import org.kadampabookings.kbs.cli.readscope.Scenario;
 import org.kadampabookings.kbs.cli.readscope.ScenarioRunner;
 import org.kadampabookings.kbs.cli.readscope.Scenarios;
 import org.kadampabookings.kbs.cli.readscope.EntitySweep;
+import org.kadampabookings.kbs.cli.readscope.FieldCensus;
+import org.kadampabookings.kbs.cli.readscope.FieldSweep;
+import org.kadampabookings.kbs.cli.readscope.FieldSweepRunner;
 import org.kadampabookings.kbs.cli.readscope.SweepCensus;
 import org.kadampabookings.kbs.cli.readscope.VisibilityDeclaration;
 import org.kadampabookings.kbs.cli.config.KbsDataSource;
@@ -1534,9 +1537,14 @@ public final class KbsCliUiApplication extends Application {
         DomainClass owner = field.getDomainClass();
         String caller = chosenCaller();
         SweepCensus.Answer answer = census.get(keyFor(owner.getName(), caller));
+        VisibilityDeclaration.Arm arm = censusArmFor(caller, answer);
         VisibilityMark.Mark classMark = VisibilityMark.of(
-            declaration, owner.getName(), caller, censusArmFor(caller, answer), answer);
-        return VisibilityMark.ofField(classMark, owner.getSqlTableName(), field.getSqlColumnName());
+            declaration, owner.getName(), caller, arm, answer);
+        // STAFF IS THE BACK-OFFICE ARM AND NOTHING ELSE, which is the server's own rule: the staff-only
+        // columns are tested with isVerifiedBackoffice, never isEffectivelyBackoffice. With no caller
+        // chosen there is no arm, so the padlock answers for a visitor -- the careful reading.
+        return VisibilityMark.ofField(classMark, owner.getSqlTableName(), field.getSqlColumnName(),
+                                      arm == VisibilityDeclaration.Arm.BACK_OFFICE);
     }
 
     /**
@@ -2852,7 +2860,7 @@ public final class KbsCliUiApplication extends Application {
     /** Whether to ask as every slot holding a live session. */
     private final CheckBox sweepSignedIn = new CheckBox("each signed-in caller");
 
-    private final Button sweepRun = new Button("Run sweep");
+    private final Button sweepRun = new Button("Run classes sweep");
     private final Button sweepRecord = new Button("Record this run");
     private Label sweepNote, sweepProgress, sweepAgainst;
 
@@ -2871,6 +2879,8 @@ public final class KbsCliUiApplication extends Application {
      */
     private javafx.scene.control.ProgressBar sweepBar;
     private final ListView<SweepCensus.Difference> sweepDiff = new ListView<>();
+    /** What that list says when it is empty and a classes sweep is what fills it. */
+    static final String SWEEP_DIFF_PLACEHOLDER = "Run a sweep to compare it with the last recording.";
 
     /**
      * One line of the declaration block: a heading, a finding under it, or a closing count.
@@ -3022,14 +3032,17 @@ public final class KbsCliUiApplication extends Application {
      * four more things in the view that had run out of room first.
      */
     private javafx.scene.Node buildSweepPanel() {
-        Label title = new Label("Every root in the model, counted and compared");
+        Label title = new Label("Every root, and every column, measured and compared");
         title.setWrapText(true);
         title.setStyle("-fx-font-weight: bold;");
 
-        sweepNote = new Label("Asks `select count(1) as n from <root>` for every entity the model knows,"
-            + " then reports what MOVED since the last recording. There are no invariants here: some"
-            + " roots are supposed to answer a visitor, so the verdict is the comparison and not an"
-            + " assertion.");
+        sweepNote = new Label("The CLASSES sweep asks `select count(1) as n from <root>` for every"
+            + " entity the model knows, then reports what MOVED since the last recording. There are no"
+            + " invariants there: some roots are supposed to answer a visitor, so the verdict is the"
+            + " comparison and not an assertion.\n\nThe FIELDS sweep asks every COLUMN of every class"
+            + " this caller can read, and that one has a verdict on its first run — the column rules"
+            + " say exactly which columns are refused and to whom. Nothing it sends can return a row."
+            + " They write different censuses; Record writes whichever ran last.");
         sweepNote.setWrapText(true);
         sweepNote.setStyle("-fx-text-fill: " + Theme.muted() + ";");
         sweepNote.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
@@ -3067,15 +3080,22 @@ public final class KbsCliUiApplication extends Application {
         // -fx-control-inner-background, which is what a ProgressBar draws its fill and its track from.
         showSweepBar(false);
         sweepRun.setOnAction(event -> runSweep());
+        fieldsRun.setOnAction(event -> runFieldSweep());
         sweepRecord.setOnAction(event -> recordSweep());
         sweepRecord.setDisable(true);
+        fieldsStaffOnly.setTooltip(new Tooltip(
+            "Ten `comment` columns are refused to everyone outside a verified back office — on"
+            + " staging. On production that rule is only WATCHED, and every non-staff read of one adds"
+            + " to the running total somebody is waiting to see stay at zero before enforcing it there."
+            + "\n\nSo this is off by default. Tick it on a server you know enforces them, where the"
+            + " refusal is free to measure."));
 
         sweepAgainst = new Label();
         sweepAgainst.setWrapText(true);
         sweepAgainst.setStyle("-fx-text-fill: " + Theme.muted() + ";");
         sweepAgainst.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
 
-        sweepDiff.setPlaceholder(new Label("Run a sweep to compare it with the last recording."));
+        sweepDiff.setPlaceholder(new Label(SWEEP_DIFF_PLACEHOLDER));
         sweepDiff.setMinHeight(80);
         sweepDiff.setCellFactory(list -> new ListCell<>() {
             @Override
@@ -3126,12 +3146,13 @@ public final class KbsCliUiApplication extends Application {
         });
         VBox.setVgrow(sweepDeclared, Priority.ALWAYS);
 
-        HBox actions = new HBox(6, sweepRun, sweepRecord);
+        HBox actions = new HBox(6, sweepRun, fieldsRun, sweepRecord);
         // The bar ABOVE the line it counts, and directly under the button that starts it: the eye goes to
         // where it pressed, and the sentence underneath then qualifies the picture rather than the
         // picture arriving as an afterthought below the prose.
-        VBox box = new VBox(6, title, sweepNote, sweepAnonymous, sweepSignedIn, actions, sweepBar,
-                            sweepProgress, sweepAgainst, sweepDiff, sweepDeclaredNote, sweepDeclared);
+        VBox box = new VBox(6, title, sweepNote, sweepAnonymous, sweepSignedIn, fieldsStaffOnly,
+                            actions, sweepBar, sweepProgress, sweepAgainst, sweepDiff,
+                            sweepDeclaredNote, sweepDeclared);
         box.setPadding(new Insets(10));
         box.setMinWidth(0);
         sweepDiff.setMinWidth(0);
@@ -3206,6 +3227,11 @@ public final class KbsCliUiApplication extends Application {
         if (blocked == null && scenarioRunning && !sweepRunning)
             blocked = "A scenario is running. One run at a time: both sign in on the same connection.";
         sweepRun.setDisable(sweepRunning || blocked != null);
+        // THE SAME CONDITION, because the same things stop it: one run at a time on one connection, a
+        // caller to ask as, a model to ask about, and a host whose census it belongs to. A second
+        // button left live under a reason the first one was disabled for is the gap the mutex exists
+        // to close, reopened in the UI.
+        fieldsRun.setDisable(sweepRunning || blocked != null);
         // NEITHER BRANCH WRITES OVER A RUN. The prediction already stood aside; the refusal did not, so
         // clearing the server box while 548 counts were in flight replaced the countdown with "Name a
         // server above" — over a run that was still going, against the host it froze when it started.
@@ -3457,10 +3483,12 @@ public final class KbsCliUiApplication extends Application {
             return;
         }
         sweepRunning = true;
+        lastRun = LastRun.CLASSES;
         setBusy(true);
         syncRerun();
         takeRunMutex(true);
         sweepRun.setDisable(true);
+        fieldsRun.setDisable(true);
         // Cleared before the run and not after it: what is on screen must never be a mixture of this
         // run's rows and the last one's, and a run that breaks part way leaves the half it reached.
         sweptAnswers.clear();
@@ -3492,6 +3520,11 @@ public final class KbsCliUiApplication extends Application {
         sweptArms = java.util.Map.copyOf(armsOfThisRun);
         sweptArmCodes = java.util.Map.copyOf(armCodesOfThisRun);
         sweepDiff.getItems().clear();
+        // Put back, because a fields run swaps in one saying this list is not where it reports. Every
+        // finishing path of a classes sweep sets its own, but a run that never finishes -- a server
+        // that refuses the connection -- sets none, and then an empty list would still be telling the
+        // operator to look below for a sweep that reports right here.
+        sweepDiff.setPlaceholder(new Label(SWEEP_DIFF_PLACEHOLDER));
         sweepRecord.setDisable(true);
 
         ResultView view = targetView(false);
@@ -4143,6 +4176,14 @@ public final class KbsCliUiApplication extends Application {
      * then read as a clean run for as long as nobody re-recorded.
      */
     private void recordSweep() {
+        // WHICH CENSUS. The two sweeps share this button and write different files; a button that
+        // recorded "the last run" by looking at whichever set of answers was non-empty would, after a
+        // fields run that found nothing, write the PREVIOUS classes run into the entity census under
+        // today's date. The flag is set when a run starts, so there is no state where both are current.
+        if (lastRun == LastRun.FIELDS) {
+            recordFieldSweep();
+            return;
+        }
         if (sweptHost == null || sweptAnswers.isEmpty())
             return;
         try {
@@ -4173,6 +4214,385 @@ public final class KbsCliUiApplication extends Application {
             // keeps the pre-run numbers until the host is switched and switched back.
             censusHost = null;
             refreshCensus();
+        } catch (Exception e) {
+            sweepAgainst.setText("✖ Nothing was written: " + e.getMessage());
+        }
+    }
+
+
+    // ---- The fields sweep, beside the classes one -------------------------------------------------
+
+    /**
+     * Which of the two sweeps last produced what is on screen, so one Record button cannot write a run
+     * into the other's census.
+     *
+     * <p>Two buttons would have been the other answer and it is worse: the panel already carries two Run
+     * buttons, and a third and fourth button whose difference is which file they write to is a row of
+     * controls where the dangerous one is distinguished by its label alone. One button that knows what
+     * ran is checkable, and {@code WindowLayoutCheck} checks it.
+     */
+    private enum LastRun { NONE, CLASSES, FIELDS }
+
+    private LastRun lastRun = LastRun.NONE;
+
+    private final Button fieldsRun = new Button("Run fields sweep");
+
+    /**
+     * Whether to ask a caller outside staff about the staff-only columns — OFF, and deliberately.
+     *
+     * <p>That rule is a tripwire: enforced on staging, only WATCHED on production, where every non-staff
+     * read of one adds to the running total somebody is waiting to see stay at zero before enforcing it.
+     * A tick box that was on by default would make the window spend that evidence the first time anybody
+     * pressed Run against production, and the person pressing it would have no way to know.
+     */
+    private final CheckBox fieldsStaffOnly =
+        new CheckBox("Fields sweep: ask the staff-only columns too (not on production)");
+
+    private FieldSweepRunner.Result fieldResult;
+    private String fieldHost;
+    private java.util.Set<String> fieldEntities = java.util.Set.of();
+
+    /**
+     * The other census: every COLUMN of every class this caller can read, against what the build
+     * declares about columns.
+     *
+     * <h3>Why this one can assert where the classes sweep cannot</h3>
+     *
+     * <p>No declaration says what each tier must COUNT, so the classes sweep compares and never asserts.
+     * For columns the declaration is complete — {@code ColumnRules} names every column that is refused
+     * and to whom — so a column refused that nothing denies, or read that something denies, is a finding
+     * on the FIRST run, with no census at all.
+     *
+     * <h3>What it does not ask</h3>
+     *
+     * <p>The nine watched columns, ever: a watch is not a protection, each read is logged with a running
+     * total, and that total is the evidence a deny is decided on. And the ten staff-only ones unless the
+     * box above is ticked. Both are listed in the panel after the run, so "not asked" is never silent.
+     */
+    private void runFieldSweep() {
+        if (scenarioRunning || sweepRunning) {
+            sweepProgress.setText("✖ Another run is in flight. One at a time: both sign in on the"
+                                  + " same connection.");
+            return;
+        }
+        List<DomainModelDescription.ColumnOfClass> model =
+            DomainModelDescription.columnsOf(KbsDataSource.ID);
+        if (model.isEmpty()) {
+            sweepProgress.setText("✖ The domain model is not loaded, so this would ask about no column"
+                                  + " at all and report it clean.");
+            return;
+        }
+        List<String> slots = sweepSignedIn.isSelected() ? sweepSlots() : List.of();
+        boolean withAnonymous = sweepAnonymous.isSelected();
+        ServerEndpoint asked = windowServer();
+        String missing = FieldSweepRunner.missingPreconditions(slots, Path.of("conf"), asked,
+            withAnonymous, System.currentTimeMillis());
+        if (missing != null) {
+            sweepProgress.setText("✖ " + missing);
+            return;
+        }
+        java.util.Set<String> entities = new java.util.LinkedHashSet<>();
+        for (DomainModelDescription.ColumnOfClass column : model)
+            entities.add(column.entity());
+        fieldHost = censusHostLabel(slots, asked);
+        fieldEntities = java.util.Set.copyOf(entities);
+        fieldResult = null;
+        lastRun = LastRun.FIELDS;
+
+        // THE ENTITY CENSUS NARROWS THIS ONE: where the tier refuses the root, every column of it is
+        // refused for the root's reason, so asking there re-measures the classes sweep one statement at
+        // a time. With nothing recorded, every class is asked — right, slower, and said below.
+        java.util.Map<String, java.util.Set<String>> readable;
+        try {
+            readable = FieldSweepRunner.readableFrom(
+                new SweepCensus(Path.of("conf"), fieldHost).load());
+        } catch (Exception unreadable) {
+            readable = java.util.Map.of();
+        }
+        boolean askStaffOnly = fieldsStaffOnly.isSelected();
+        int planned = 0;
+        for (List<FieldSweep.Step> steps
+             : FieldSweep.plan(model, readable.get(FieldCensus.NOBODY), false, askStaffOnly).values())
+            planned += steps.size();
+        planned *= Math.max(1, (withAnonymous ? 1 : 0) + slots.size());
+
+        sweepRunning = true;
+        setBusy(true);
+        syncRerun();
+        takeRunMutex(true);
+        sweepRun.setDisable(true);
+        fieldsRun.setDisable(true);
+        sweepRecord.setDisable(true);
+        // Cleared before the run, like the classes sweep: what is on screen must never be a mixture of
+        // this run's rows and the last one's.
+        sweepDiff.getItems().clear();
+        sweepDeclared.getItems().clear();
+        sweepDeclaredNote.setText("");
+        sweptAnswers.clear();
+        sweepBar.setProgress(0);
+        showSweepBar(true);
+
+        ResultView view = targetView(false);
+        view.statement = "fields — every column of every class, asked as "
+            + (withAnonymous ? "the signed-out caller" + (slots.isEmpty() ? "" : " and ") : "")
+            + String.join(", ", slots) + "\n\nasked on "
+            + (fieldHost == null ? "(no server selected)" : fieldHost)
+            + "\n\nEvery statement is `where id = -1`: nothing it sends can return a row.";
+        view.statementIsExecutable = false;
+        view.origin = ResultOrigin.NONE;
+        view.originLive = false;
+        view.showStatement(showStatement.isSelected());
+        running(view, "fields", "running…", "Asking every column in the model…");
+
+        List<String[]> rows = new java.util.ArrayList<>();
+        int[] sent = {0};
+        int total = planned;
+        java.util.Map<String, java.util.Set<String>> canRead = readable;
+        long timeout = timeoutMillis;
+        Thread worker = new Thread(() -> {
+            String failure = null;
+            FieldSweepRunner.Result result = null;
+            try {
+                result = FieldSweepRunner.run(model, canRead, slots, withAnonymous, askStaffOnly,
+                    Path.of("conf"), asked, KbsDataSource.ID, timeout,
+                    endpoint -> KbsCliUiVariablesResolver.connect(endpoint, timeout),
+                    (caller, step, answer, note, millis) -> {
+                        int done = ++sent[0];
+                        Platform.runLater(() -> fieldCounted(done, total));
+                    });
+            } catch (Exception e) {
+                failure = String.valueOf(e.getMessage());
+            }
+            String refusal = failure;
+            FieldSweepRunner.Result finished = result;
+            Platform.runLater(() -> finishFieldSweep(view, rows, finished, refusal));
+        });
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    /**
+     * The count-down for a fields run, which can pass its own total and says so rather than clamping.
+     *
+     * <p>A refused batch is asked again in halves, so the planned number is a FLOOR and not a target. A
+     * bar that stopped at full and kept going would be the one state a progress bar cannot describe; one
+     * that reported "142 of 120" says plainly that the extra asks are the narrowing, which is the
+     * interesting part of the run.
+     */
+    private void fieldCounted(int done, int total) {
+        sweepBar.setProgress(total <= 0 ? 0 : Math.min(1, done / (double) total));
+        sweepProgress.setText(done + " of " + total + " statements"
+            + (done > total ? " — the extra ones are narrowing a refused batch" : ""));
+    }
+
+    /** Shows the run, the verdict against the column rules, and the diff against this host's census. */
+    private void finishFieldSweep(ResultView view, List<String[]> rows,
+                                  FieldSweepRunner.Result result, String refusal) {
+        fieldResult = result;
+        results.getSelectionModel().select(view.tab);
+        if (result != null)
+            for (FieldSweepRunner.Measured measured : result.measured())
+                rows.add(new String[]{
+                    String.valueOf(measured.column()), measured.caller(),
+                    measured.actual().name().toLowerCase()
+                        + (measured.note() == null ? "" : ": " + measured.note()),
+                    fieldVerdictOf(measured)});
+        view.showRows();
+        if (result == null) {
+            view.clearRows();
+            settled(view, "fields", "refused");
+            describe(view, PROBLEM_MARK + " " + (refusal == null ? "nothing ran" : refusal));
+        } else {
+            String tally = result.measured().size() + " column/caller pairs in "
+                + result.statements() + " statements (" + result.narrowed() + " narrowing), "
+                + result.absentFromDatabase().size() + " absent from the database, "
+                + result.brokeInTheTool() + " broke";
+            show(view, new Result(FIELD_COLUMNS, rows, tally, FIELD_VERDICT_COLUMN));
+            settled(view, "fields", tally);
+            describe(view, fieldVerdict(result, refusal));
+        }
+        showFieldLines(result, refusal);
+        showSweepBar(false);
+        sweepRunning = false;
+        setBusy(false);
+        syncRerun();
+        takeRunMutex(false);
+    }
+
+    static final String[] FIELD_COLUMNS = {"column", "caller", "answer", "against the rules"};
+
+    static final int FIELD_VERDICT_COLUMN = List.of(FIELD_COLUMNS).indexOf("against the rules");
+
+    /**
+     * One measured column's verdict, in the words the cell colours itself from.
+     *
+     * <p>A staff-only column asked by a caller outside staff is never a verdict: its rule is enforced on
+     * staging and only watched on production, so BOTH answers are correct somewhere. What it gets is a
+     * reading of which of the two this server is.
+     */
+    static String fieldVerdictOf(FieldSweepRunner.Measured measured) {
+        if (measured.actual() == FieldSweep.Answer.BROKE)
+            return UNJUDGED_MARK + " the statement did not run, so nothing was measured";
+        if (measured.expected() == FieldSweep.Expectation.EITHER)
+            return UNJUDGED_MARK + " staff-only here: "
+                   + (measured.actual() == FieldSweep.Answer.REFUSED
+                      ? "this server enforces that rule" : "this server only WATCHES that rule");
+        if (measured.isFinding())
+            return PROBLEM_MARK + " " + measured.finding();
+        return SUCCESS_MARK + (measured.expected() == FieldSweep.Expectation.SHUT
+                               ? " refused, as this build declares"
+                               : " read, and nothing declares otherwise");
+    }
+
+    /** What a finished fields run amounts to, and therefore what colour the line is. */
+    String fieldVerdict(FieldSweepRunner.Result result, String refusal) {
+        if (refusal != null)
+            return PROBLEM_MARK + " The run stopped: " + refusal
+                   + " — what is below is part of a run, not a result.";
+        // ADDED, NOT CHOSEN BETWEEN. A run can break AND find something, and the worst outcome is the
+        // one where the break is the reason the finding looks the way it does. The headline keeps the
+        // order that matters to a reader -- findings, then the model, then the tool -- and the
+        // incompleteness is said on the end of whichever one it is, rather than losing to it.
+        String incomplete = result.brokeInTheTool() == 0 ? ""
+            : "  " + result.brokeInTheTool() + " statement(s) broke in this tool, so this run is"
+              + " incomplete whatever the rest of it says.";
+        int findings = result.findings().size();
+        if (findings > 0)
+            return PROBLEM_MARK + " " + findings + (findings == 1 ? " column is" : " columns are")
+                   + " not what this build declares: " + result.findings().stream()
+                       .map(m -> String.valueOf(m.column())).distinct().limit(4)
+                       .collect(java.util.stream.Collectors.joining(", "))
+                   + (findings > 4 ? ", …" : "") + "." + incomplete;
+        if (!result.absentFromDatabase().isEmpty())
+            return PROBLEM_MARK + " The model names " + result.absentFromDatabase().size()
+                   + " column(s) the database does not have, so any DQL naming one fails at Postgres: "
+                   + result.absentFromDatabase().stream().map(m -> String.valueOf(m.column()))
+                       .distinct().limit(4).collect(java.util.stream.Collectors.joining(", ")) + "."
+                   + incomplete;
+        if (result.brokeInTheTool() > 0)
+            return PROBLEM_MARK + " " + result.brokeInTheTool() + " statement(s) broke in this tool,"
+                   + " so this run is incomplete whatever the rest of it says.";
+        return SUCCESS_MARK + " Every column answered or was refused as this build declares — "
+               + result.measured().size() + " column/caller pairs, " + result.notAsked().size()
+               + " left out on purpose.";
+    }
+
+    /**
+     * The lower half of the panel after a fields run: what moved, what was read about the tripwire, and
+     * what was deliberately not asked.
+     *
+     * <p>In {@code sweepDeclared} rather than in {@code sweepDiff}, which is typed to the classes
+     * sweep's own difference. The list takes a line and a severity, which is all three of these are.
+     */
+    private void showFieldLines(FieldSweepRunner.Result result, String refusal) {
+        sweepDiff.setPlaceholder(new Label("A fields sweep reports below rather than here: its"
+                                           + " comparison is per column."));
+        if (result == null) {
+            sweepDeclaredNote.setText("Nothing ran, so there is nothing to compare.");
+            sweepAgainst.setText(refusal == null ? "" : "✖ " + refusal);
+            return;
+        }
+        List<DeclaredLine> lines = new java.util.ArrayList<>();
+        FieldCensus census = new FieldCensus(Path.of("conf"), fieldHost);
+        java.util.Map<String, FieldCensus.Recorded> recorded;
+        java.util.Map<String, Boolean> staffWas;
+        try {
+            recorded = census.load();
+            staffWas = census.staffnessOf();
+        } catch (Exception unreadable) {
+            recorded = java.util.Map.of();
+            staffWas = java.util.Map.of();
+        }
+        List<FieldCensus.Difference> differences =
+            FieldCensus.diff(recorded, result.census(), staffWas, result.staffness());
+        List<FieldCensus.Difference> moved = differences.stream()
+            .filter(d -> d.change().worthReporting()).toList();
+        if (recorded.isEmpty())
+            sweepAgainst.setText("Nothing recorded for "
+                + (fieldHost == null ? "this host" : fieldHost) + " yet, so nothing is compared. The"
+                + " verdict above stands on its own: unlike the classes sweep, this one does not need a"
+                + " census to judge.");
+        else {
+            sweepAgainst.setText(moved.isEmpty()
+                ? "Nothing moved since " + census.file().getFileName() + "."
+                : moved.size() + (moved.size() == 1 ? " column changed" : " columns changed")
+                  + " what a caller can read since " + census.file().getFileName() + ".");
+            lines.add(new DeclaredLine("Against " + census.file().getFileName() + ":", true, false));
+            if (moved.isEmpty())
+                lines.add(new DeclaredLine("  nothing moved.", false, false));
+            for (FieldCensus.Difference difference : moved)
+                lines.add(new DeclaredLine("  " + difference.describe(), false, true));
+        }
+        List<String> readings = result.enforcementReads();
+        if (!readings.isEmpty()) {
+            lines.add(new DeclaredLine("What the staff-only columns say about this server:", true,
+                                       false));
+            for (String reading : readings)
+                lines.add(new DeclaredLine("  " + reading, false, false));
+        }
+        if (!result.absentFromDatabase().isEmpty()) {
+            lines.add(new DeclaredLine("The model names these and the database does not have them —"
+                + " any DQL naming one fails at Postgres:", true, false));
+            for (FieldSweepRunner.Measured absent : result.absentFromDatabase())
+                lines.add(new DeclaredLine("  " + absent.column() + " (" + absent.column().key()
+                                           + ") — " + absent.note(), false, true));
+        }
+        if (!result.notes().isEmpty()) {
+            lines.add(new DeclaredLine("Refused, and not a finding:", true, false));
+            for (String note : result.notes())
+                lines.add(new DeclaredLine("  " + note, false, false));
+        }
+        if (!result.notAsked().isEmpty()) {
+            lines.add(new DeclaredLine("Not asked, deliberately — " + result.notAsked().size()
+                                       + " column(s):", true, false));
+            for (FieldSweep.Skipped skipped : result.notAsked())
+                lines.add(new DeclaredLine("  " + skipped.describe(), false, false));
+        }
+        // SAID OUT LOUD, like the exclusions above it: the key shape is a promise about columns this
+        // run never named, and a promise nobody is shown cannot be checked against what it claims.
+        long foreignKeys = result.measured().stream()
+            .filter(each -> each.column().isForeignKey()).map(each -> each.column().toString())
+            .distinct().count();
+        if (foreignKeys > 0) {
+            lines.add(new DeclaredLine("How the foreign keys were asked:", true, false));
+            lines.add(new DeclaredLine("  " + FieldSweep.foreignKeyShapeNote((int) foreignKeys),
+                                       false, false));
+        }
+        sweepDeclared.getItems().setAll(lines);
+        sweepDeclaredNote.setText("A fields sweep judges itself against the column rules this build"
+            + " carries, so it has a verdict on its first run. The census below adds what CHANGED.");
+        // Offered even after a partial run, for the reason the classes sweep gives: record() merges, so
+        // a broken statement keeps the answer already recorded rather than punching a hole in it. A run
+        // that broke cannot establish a FIRST census, and recordFieldSweep is what knows that.
+        sweepRecord.setDisable(result.census().isEmpty());
+    }
+
+    /** Writes this fields run into the host's column census. */
+    private void recordFieldSweep() {
+        if (fieldResult == null || fieldHost == null || fieldResult.census().isEmpty())
+            return;
+        try {
+            FieldCensus census = new FieldCensus(Path.of("conf"), fieldHost);
+            boolean first = census.load().isEmpty();
+            if (first && fieldResult.brokeInTheTool() > 0) {
+                sweepAgainst.setText("✖ " + fieldResult.brokeInTheTool() + " statement(s) broke in"
+                    + " this tool, so this run"
+                    + " cannot be the first census for " + fieldHost + ": the answers it is missing"
+                    + " would come back as 'new' rather than as findings. Nothing was written.");
+                return;
+            }
+            List<String> forgotten =
+                census.record(fieldResult.census(), fieldEntities, fieldResult.staffness());
+            StringBuilder said = new StringBuilder("Recorded " + fieldResult.census().size()
+                + " class/caller row(s) as the column census for " + fieldHost + ".");
+            if (first)
+                said.append(" Nothing was recorded here before, so this is what the NEXT run is"
+                            + " compared with.");
+            if (!forgotten.isEmpty())
+                said.append(" Forgot ").append(forgotten.size())
+                    .append(" row(s) for classes the model no longer has.");
+            sweepAgainst.setText(said.toString());
+            sweepRecord.setDisable(true);
         } catch (Exception e) {
             sweepAgainst.setText("✖ Nothing was written: " + e.getMessage());
         }

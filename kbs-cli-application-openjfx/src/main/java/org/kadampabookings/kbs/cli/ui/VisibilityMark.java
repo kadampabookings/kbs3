@@ -3,6 +3,7 @@ package org.kadampabookings.kbs.cli.ui;
 import javafx.scene.Node;
 import javafx.scene.paint.Color;
 import org.kadampabookings.kbs.cli.readscope.ClientReadDenyProbes;
+import org.kadampabookings.kbs.cli.readscope.ColumnRules;
 import org.kadampabookings.kbs.cli.readscope.Probe;
 import org.kadampabookings.kbs.cli.readscope.SweepCensus;
 import org.kadampabookings.kbs.cli.readscope.VisibilityDeclaration;
@@ -274,21 +275,47 @@ final class VisibilityMark {
      * @param column    the field's SQL column, or null for a field the model computes — an expression
      *                  has no column, so no column rule can reach it
      */
-    static Mark ofField(Mark classMark, String table, String column) {
-        Probe denial = ClientReadDenyProbes.denialOf(table, column);
-        if (denial == null)
+    /**
+     * One field's mark: the class's, except where a COLUMN rule says otherwise for this caller.
+     *
+     * <p>Three rules name columns, in three files on the server, and consulting one of them and calling
+     * the answer "the column rules" is a mistake this method made for a day: it read the deny list
+     * alone, so {@code Document.comment} drew OPEN to a guest while the server refuses it.
+     * {@link ColumnRules} is the one answer, and it is the one the field sweep plans from.
+     *
+     * @param staffCaller whether the chosen caller is a verified back office — the staff-only rule is
+     *                    the only column rule that depends on who is asking
+     */
+    static Mark ofField(Mark classMark, String table, String column, boolean staffCaller) {
+        ColumnRules.Verdict verdict = ColumnRules.of(table, column);
+        if (!verdict.refuses(staffCaller))
             return classMark;
         // SHUT WHATEVER THE CLASS SAID, including over a class the caller reads: that is the case the
         // column is for. The standing stays the class's -- a denied column on an open class is the
         // rule working, not a finding, and the row must not go red for it.
-        return new Mark(Access.SHUT, Theme.shutMark(),
-            denial.summary() + "\n\nDeclared by this build's client read deny list, not measured here:"
-            + " a sweep counts roots and has never asked about a column. The Probes panel's"
-            + " `" + denial.name() + "` is what asks the server itself.",
+        return new Mark(Access.SHUT, Theme.shutMark(), verdict.sentence() + "\n\n" + whereFrom(verdict),
             // NOT the class's standing. Nothing has measured this column either way, so a field row
             // cannot be a finding and must not inherit one -- the class's own row is where a root
             // read by somebody who should not read it is already red.
             Standing.NOT_JUDGED);
+    }
+
+    /** Where a column's mark comes from, and what would measure it instead. */
+    private static String whereFrom(ColumnRules.Verdict verdict) {
+        String declared = "Declared by this build, not measured here: the classes sweep counts roots"
+            + " and has never asked about a column.";
+        if (verdict.rule() == ColumnRules.Rule.STAFF_ONLY)
+            return declared + " That rule is a TRIPWIRE — enforced on staging and only watched on"
+                + " production — so the padlock says what this build declares and not what the server"
+                + " you are pointed at does. The Sweep panel's `Run fields sweep` is what asks it.";
+        Probe probe = ClientReadDenyProbes.denialOf(verdict.declaration(), null);
+        if (probe == null && verdict.declaration() != null && verdict.declaration().contains(".")) {
+            String[] parts = verdict.declaration().split("\\.", 2);
+            probe = ClientReadDenyProbes.denialOf(parts[0], parts[1]);
+        }
+        return declared + " The Probes panel's `"
+            + (probe == null ? "client-read" : probe.name())
+            + "` is what asks the server itself, and so is `Run fields sweep`.";
     }
 
     /**
