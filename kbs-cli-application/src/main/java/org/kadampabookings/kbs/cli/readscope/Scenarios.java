@@ -162,6 +162,27 @@ public final class Scenarios {
         null,   // nothing here is judged by comparison: a refusal carries no count to compare
         null);
 
+    /**
+     * The query-shape probes, asked as a member AND as a guest.
+     *
+     * <p>Added 2026-12-07. A guest's token is front-office, so the planner accepts these probes for the guest
+     * slot; their complement counts the guest's cart as what it owns (see the section note in {@link Probes}),
+     * so a guest is held to its cart exactly as a member is held to its account. Not part of the enforced
+     * slice's callers, whose slots are bo, fo and super: those are the coverage scenarios, this is one arm
+     * question asked of the two kinds of front-office caller. No baseline -- nothing here compares counts.
+     */
+    public static final Scenario QUERY_SHAPES = new Scenario(
+        "query-shapes",
+        "Every query-shape probe, asked as a member and as a guest: the row rule holds however the statement"
+        + " is phrased -- subquery, union, CTE body, a CTE shadowing a table, a captured alias, a crossed"
+        + " parameter, a path from a CTE column -- and the carts each may read. Sign in 'fo' and a 'guest' first.",
+        Scenario.Kind.RUN,
+        // The cart probe rides along: it is the one row rule whose two arms (account, cart) both need asking.
+        Probes.all().stream().filter(p -> p.name().startsWith("shape-") || p == Probes.CARTS_OUTSIDE_WHAT_I_OWN).toList(),
+        List.of(FRONT_OFFICE_SLOT, VisibilityDeclaration.Arm.GUEST.code()),
+        null,
+        null);
+
     /** Whether this probe measures the deny list, which is a thing only its relations can say. */
     private static boolean aboutTheDenyList(Probe probe) {
         return probe.invariants().contains(Invariant.REFUSED_FOR_EVERY_CALLER)
@@ -172,7 +193,7 @@ public final class Scenarios {
 
     static {
         for (Scenario scenario : List.of(ENFORCED, IN_PROGRESS, KNOWN_GAPS, BY_DESIGN, NO_SESSION,
-                                         CLIENT_READ_DENY, SCOPE_SQL))
+                                         CLIENT_READ_DENY, SCOPE_SQL, QUERY_SHAPES))
             BY_NAME.put(scenario.name(), scenario);
     }
 

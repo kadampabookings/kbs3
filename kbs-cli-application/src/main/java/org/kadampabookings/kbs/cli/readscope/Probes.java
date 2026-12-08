@@ -257,19 +257,20 @@ public final class Probes {
      * <p>So this probe exists to be read beside its neighbour rather than to pass or fail. If that one ever
      * reaches zero while this one does not, the fix was the right shape: the booking still exists to a
      * stranger, the booker does not.
+     *
+     * <p><b>Status 2026-12-07: ENFORCED, and asserted.</b> An unbounded Document read with no session is refused by NoPrincipalReadPolicy's bounded-only arm; the bounded cart read is cart-lookup-without-session's to watch. The paragraphs below are the history of
+     * why this probe once measured without asserting; they no longer describe the server.
      */
     public static final Probe DOCUMENTS_WITHOUT_SESSION = new Probe(
         "documents-without-session",
-        "How many bookings a caller with no session can count (294,713 on staging, 2026-11-27). A"
-        + " measurement, not an assertion: anonymous Document reads are deliberate — the cart and"
-        + " payment-return pages need them — so zero is not necessarily the right answer here.",
-        Probe.Coverage.BY_DESIGN,
+        "That a caller with no session cannot count bookings at all. 294,713 answered on staging 2026-11-27; an UNBOUNDED read is refused since Document became bounded-only for this caller, while the cart-uuid read the payment pages make still answers (cart-lookup-without-session watches that half). refused on staging 2026-12-07.",
+        Probe.Coverage.ENFORCED,
         null, // no arm: a signed-out caller carries no token, so there is none to be about
         true,
         "select count(1) as n from Document",
         List.of(),
         "select id, event from Document order by id",
-        List.of(),
+        List.of(Invariant.NOTHING_WITHOUT_A_SESSION),
         false);
 
     /**
@@ -294,13 +295,14 @@ public final class Probes {
      * <p>Marked as personal data, so its rows need {@code --confirm-personal-data} as well as
      * {@code --rows}. That gate is why this belongs here rather than as a {@code query} invocation — a
      * catalogued probe can declare what it will show, which free-form DQL cannot.
+     *
+     * <p><b>Status 2026-12-07: ENFORCED, and asserted.</b> Refused with no session, by the same bounded-only arm. The paragraphs below are the history of
+     * why this probe once measured without asserting; they no longer describe the server.
      */
     public static final Probe BOOKER_DETAILS_WITHOUT_SESSION = new Probe(
         "booker-details-without-session",
-        "How many bookings expose their booker's name to a caller with no session (294,060 on staging,"
-        + " 2026-11-27). Must be zero: document's 56 denormalised person_ columns carry names, e-mail,"
-        + " phone and passport, and closing Person does not close the copy of it living here.",
-        Probe.Coverage.KNOWN_GAP,
+        "That no booking exposes its booker's details to a caller with no session. 294,060 answered on staging 2026-11-27 (names, e-mail, phone, passport in document's person_ columns). Closed by the signed-out tier (NoPrincipalReadPolicy): refused on staging 2026-12-07.",
+        Probe.Coverage.ENFORCED,
         null, // no arm: a signed-out caller carries no token, so there is none to be about
         true,
         "select count(1) as n from Document where person_firstName is not null",
@@ -413,13 +415,14 @@ public final class Probes {
      * <p>The row form deliberately omits {@code comment} and {@code changes}, for the reason
      * {@link #MESSAGES_FOR_EVENT} omits {@code content}: the count answers the invariant, and the free
      * text is the thing the control exists to protect.
+     *
+     * <p><b>Status 2026-12-07: ENFORCED, and asserted.</b> Refused with no session: History is not a public class. The paragraphs below are the history of
+     * why this probe once measured without asserting; they no longer describe the server.
      */
     public static final Probe HISTORY_WITHOUT_SESSION = new Probe(
         "history-without-session",
-        "How many booking-history rows a caller with no session can count. Must be zero: history.changes"
-        + " is the event-sourced booking itself, and comment/request are staff free text about members."
-        + " Fourteen days of production logged no anonymous reader of this root but this tool.",
-        Probe.Coverage.KNOWN_GAP,
+        "That a caller with no session reads no booking history: history.changes is the event-sourced booking, comment/request staff free text. Closed by the signed-out tier (NoPrincipalReadPolicy): refused on staging 2026-12-07.",
+        Probe.Coverage.ENFORCED,
         null, // no arm: a signed-out caller carries no token, so there is none to be about
         true,
         "select count(1) as n from History",
@@ -443,13 +446,14 @@ public final class Probes {
      * <p>Rows take {@code document}, {@code date} and {@code transmitted} and leave {@code subject} and
      * {@code content} alone. A probe that printed the body of a member's mail to prove the body of a
      * member's mail was readable would be the instrument doing the thing it exists to detect.
+     *
+     * <p><b>Status 2026-12-07: ENFORCED, and asserted.</b> Refused with no session: Mail is not a public class. The paragraphs below are the history of
+     * why this probe once measured without asserting; they no longer describe the server.
      */
     public static final Probe MAILS_WITHOUT_SESSION = new Probe(
         "mails-without-session",
-        "How many mails a caller with no session can count. Must be zero: mail holds the subject, body"
-        + " and recipient of what was sent to a member, and a foreign key to the denied magic_link table."
-        + " Fourteen days of production logged no sessionless reader of this root at all.",
-        Probe.Coverage.KNOWN_GAP,
+        "That a caller with no session reads no mail: subject, body and recipient of what was sent to a member. Closed by the signed-out tier (NoPrincipalReadPolicy): refused on staging 2026-12-07.",
+        Probe.Coverage.ENFORCED,
         null,
         true,
         "select count(1) as n from Mail",
@@ -475,13 +479,14 @@ public final class Probes {
      * endpoints rather than by reading this root — but if that ever changes, this invariant fails on a
      * page that is working as intended, and the failure is the notification. Read a red here as "find out
      * which page", not as "close the root".
+     *
+     * <p><b>Status 2026-12-07: ENFORCED, and asserted.</b> Refused with no session; MoneyTransfer is back-office only. The paragraphs below are the history of
+     * why this probe once measured without asserting; they no longer describe the server.
      */
     public static final Probe MONEY_TRANSFERS_WITHOUT_SESSION = new Probe(
         "money-transfers-without-session",
-        "How many payments a caller with no session can count. Expected zero: one row per payment attempt"
-        + " against a booking, with amount, status and gateway response. If this ever fails, check whether"
-        + " a payment page started reading the root before closing it — those pages are anonymous by design.",
-        Probe.Coverage.KNOWN_GAP,
+        "That a caller with no session reads no payments (amount, status, gateway response); the table is back-office only since 2026-12-07. A red here means a payment page started reading the root: find the page before reopening anything. Closed by the signed-out tier (NoPrincipalReadPolicy): refused on staging 2026-12-07.",
+        Probe.Coverage.ENFORCED,
         null,
         true,
         "select count(1) as n from MoneyTransfer",
@@ -504,19 +509,20 @@ public final class Probes {
      * same thing {@code Document} got: a bounded-only arm, so the reads a page makes with a cart uuid go
      * on working while the unbounded ones stop. Until somebody has walked the public routes for which
      * shapes those are, an assertion here would be a guess with a page behind it.
+     *
+     * <p><b>Status 2026-12-07: ENFORCED, and asserted.</b> Refused with no session (DocumentLine is guest-tier); the pages that read it anonymously now read through server endpoints, so zero is the right answer. The paragraphs below are the history of
+     * why this probe once measured without asserting; they no longer describe the server.
      */
     public static final Probe BOOKING_LINES_WITHOUT_SESSION = new Probe(
         "booking-lines-without-session",
-        "How many booking lines a caller with no session can count. A measurement, not an assertion:"
-        + " 18 anonymous shapes in fourteen days of production means real pages read this root, so zero is"
-        + " not known to be the right answer. Read it beside documents-without-session.",
-        Probe.Coverage.KNOWN_GAP,
+        "That a caller with no session reads no booking lines. The anonymous reads production logged in November were the booking wizard's and the cart pages'; those now go through server endpoints (CartPendingBookingsEndpoint, the cart endpoints). Closed by the signed-out tier (NoPrincipalReadPolicy): refused on staging 2026-12-07.",
+        Probe.Coverage.ENFORCED,
         null,
         true,
         "select count(1) as n from DocumentLine",
         List.of(),
         "select id, document, item from DocumentLine order by id",
-        List.of(),
+        List.of(Invariant.NOTHING_WITHOUT_A_SESSION),
         false);
 
     /**
@@ -527,19 +533,20 @@ public final class Probes {
      * <p>Worth keeping separate from the booking-line probe rather than folding the two into one number.
      * An attendance is a date a named person is expected somewhere — which is a different disclosure from
      * what they booked, and a remedy may well reach one and not the other.
+     *
+     * <p><b>Status 2026-12-07: ENFORCED, and asserted.</b> Refused with no session (Attendance is guest-tier), as its twin. The paragraphs below are the history of
+     * why this probe once measured without asserting; they no longer describe the server.
      */
     public static final Probe ATTENDANCES_WITHOUT_SESSION = new Probe(
         "attendances-without-session",
-        "How many attendances a caller with no session can count. A measurement, not an assertion, for the"
-        + " reason its booking-line twin is: 6 anonymous shapes in fourteen days of production. An"
-        + " attendance is a date somebody is expected somewhere.",
-        Probe.Coverage.KNOWN_GAP,
+        "That a caller with no session reads no attendances (a date a named person is expected somewhere). The twin of booking-lines-without-session, closed the same way. Closed by the signed-out tier (NoPrincipalReadPolicy): refused on staging 2026-12-07.",
+        Probe.Coverage.ENFORCED,
         null,
         true,
         "select count(1) as n from Attendance",
         List.of(),
         "select id, documentLine, date from Attendance order by id",
-        List.of(),
+        List.of(Invariant.NOTHING_WITHOUT_A_SESSION),
         false);
 
     // ===== the bypass a root list cannot see =======================================================
@@ -555,19 +562,20 @@ public final class Probes {
      * <p>This number is only meaningful beside its sibling, and only on a branch where {@code Document} is
      * enforced. Where it is not — production today — both answer and the pair says nothing yet, which
      * makes this the regression probe to run the day after the {@code Document} flip rather than before it.
+     *
+     * <p><b>Status 2026-12-07: ENFORCED, and asserted.</b> Refused with no session: every table the statement touches is tier-checked. The paragraphs below are the history of
+     * why this probe once measured without asserting; they no longer describe the server.
      */
     public static final Probe JOINED_BOOKING_WITHOUT_SESSION = new Probe(
         "joined-booking-without-session",
-        "Payments whose booking is reached through a JOIN (document.ref), counted with no session. 0 on"
-        + " staging 2026-11-30, where Document is enforced. Meaningless alone — read it against"
-        + " pruned-fk-booking-without-session, and only where Document is enforced.",
-        Probe.Coverage.KNOWN_GAP,
+        "Payments whose booking is reached through a JOIN (document.ref), with no session. Now refused before any scope is asked: the tier checks every table a statement touches, and money_transfer is not public. Closed by the signed-out tier (NoPrincipalReadPolicy): refused on staging 2026-12-07.",
+        Probe.Coverage.ENFORCED,
         null,
         true,
         "select count(1) as n from MoneyTransfer where document.ref != null",
         List.of(),
         "select id, document from MoneyTransfer where document.ref != null order by id",
-        List.of(),
+        List.of(Invariant.NOTHING_WITHOUT_A_SESSION),
         false);
 
     /**
@@ -591,20 +599,435 @@ public final class Probes {
      * {@link #JOINED_BOOKING_WITHOUT_SESSION}, which no single-measurement relation in {@link Invariant}
      * can express — and inventing one that compared two probes would be a bigger change than the finding
      * justifies today. Read the pair.
+     *
+     * <p><b>Status 2026-12-07: ENFORCED, and asserted.</b> Refused with no session, because the tier judges the tables in the compiled SQL rather than the joins it registered. The pruned-FK class for SIGNED-IN callers is the query-shape probes' question, not this one's. The paragraphs below are the history of
+     * why this probe once measured without asserting; they no longer describe the server.
      */
     public static final Probe PRUNED_FK_BOOKING_WITHOUT_SESSION = new Probe(
         "pruned-fk-booking-without-session",
-        "The same payments reached through the PRUNED foreign key (document.id), counted with no session."
-        + " 487,561 on staging 2026-11-30 against 0 for the joined form — a pruned FK registers no join,"
-        + " so no scope condition is injected. A class of bypass that closing roots cannot reach.",
-        Probe.Coverage.KNOWN_GAP,
+        "The same payments reached through the PRUNED foreign key (document.id): 487,561 on staging 2026-11-30 against 0 joined, because a pruned FK registers no join. For a caller with no session it is now refused whole, the tier judging the tables the SQL touches. Closed by the signed-out tier (NoPrincipalReadPolicy): refused on staging 2026-12-07.",
+        Probe.Coverage.ENFORCED,
         null,
         true,
         "select count(1) as n from MoneyTransfer where document.id != null",
         List.of(),
         "select id, document from MoneyTransfer where document.id != null order by id",
-        List.of(),
+        List.of(Invariant.NOTHING_WITHOUT_A_SESSION),
         false);
+
+    // ===== the member arm's row rules, each judged with no baseline ================================
+    //
+    // ADDED 2026-12-07. BookingLineReadScope (DocumentLine, Attendance, MediaConsumption) and
+    // MemberRecordsReadScope (Invitation, SupportReport, PushSubscriptionRecipient) enforce a member row rule
+    // on staging, and nothing in this catalogue asked about them: the sweep counts each root per caller but
+    // has no expectation, and a front-office count cannot be held to OWN_ROWS_ONLY because no front-office run
+    // can record the unscoped baseline (see Invariant.NOTHING_OUTSIDE_MY_ACCOUNT). So each probe below asks
+    // for the COMPLEMENT -- the rows that belong to nobody on the caller's account -- and asserts zero.
+    //
+    // The complement is written from CALLER_ACCOUNT with subqueries, not from the scope's expression, so a
+    // rule that drifted would not drift the probe with it; and never with a navigated path, whose join could
+    // carry a scope of its own and hide the very rows counted. The one place it restates policy is the push
+    // recipient with no person, admitted by an address the account has proved: there IS no first-principles
+    // owner for such a row, so the probe takes the policy's own definition, and says so.
+    //
+    // Prod holds both scopes OBSERVING: these are staging assertions, like the rest of the enforced slice.
+
+    /** The people on the caller's account. Person may be scoped, but never below the account's own. */
+    static final String MY_PEOPLE = "(select id from Person where frontendAccount=CALLER_ACCOUNT)";
+
+    /** The bookings of the people on the caller's account. */
+    static final String MY_BOOKINGS_IDS = "(select id from Document where person in " + MY_PEOPLE + ")";
+
+    /** The lines of those bookings. */
+    static final String MY_LINES = "(select id from DocumentLine where document in " + MY_BOOKINGS_IDS + ")";
+
+    /**
+     * Booking lines that are neither on the caller's bookings nor a room-mate's line pointing at one of the
+     * caller's rooms. The room-mate half is the rule's one deliberate reach outside the account (7,301 such
+     * links on staging): a room owner reads who shares the room.
+     */
+    public static final Probe BOOKING_LINES_OUTSIDE_MY_ACCOUNT = new Probe(
+        "booking-lines-outside-my-account",
+        "Booking lines a member reads that are neither on their account's bookings nor a room-mate's line in"
+        + " a room they own. 1,389,489 lines readable by any member before BookingLineReadScope; must be 0.",
+        Probe.Coverage.ENFORCED,
+        Audience.FRONT_OFFICE,
+        false,
+        "select count(1) as n from DocumentLine where " + bookingLinesOutside(),
+        List.of(),
+        "select id from DocumentLine where " + bookingLinesOutside() + " order by id",
+        List.of(Invariant.NOTHING_OUTSIDE_MY_ACCOUNT),
+        false);
+
+    private static String bookingLinesOutside() {
+        return "(document=null or !(document in " + MY_BOOKINGS_IDS + "))"
+               + " and (share_mate_ownerDocumentLine=null or !(share_mate_ownerDocumentLine in " + MY_LINES + "))";
+    }
+
+    /** Attendance days not on the caller's own lines: room-mates' days are NOT the room owner's to read. */
+    public static final Probe ATTENDANCES_OUTSIDE_MY_ACCOUNT = new Probe(
+        "attendances-outside-my-account",
+        "Attendance days a member reads that are not on their account's own booking lines (a room-mate's"
+        + " days included). 6,717,081 readable by any member before BookingLineReadScope; must be 0.",
+        Probe.Coverage.ENFORCED,
+        Audience.FRONT_OFFICE,
+        false,
+        "select count(1) as n from Attendance where documentLine=null or !(documentLine in " + MY_LINES + ")",
+        List.of(),
+        "select id from Attendance where documentLine=null or !(documentLine in " + MY_LINES + ") order by id",
+        List.of(Invariant.NOTHING_OUTSIDE_MY_ACCOUNT),
+        false);
+
+    /** Play and download records not on the caller's own attendance days. */
+    public static final Probe MEDIA_CONSUMPTIONS_OUTSIDE_MY_ACCOUNT = new Probe(
+        "media-consumptions-outside-my-account",
+        "Recording plays and downloads a member reads that are not on their account's own attendance days."
+        + " 416,388 readable by any member before BookingLineReadScope; must be 0.",
+        Probe.Coverage.ENFORCED,
+        Audience.FRONT_OFFICE,
+        false,
+        "select count(1) as n from MediaConsumption where " + mediaOutside(),
+        List.of(),
+        "select id from MediaConsumption where " + mediaOutside() + " order by id",
+        List.of(Invariant.NOTHING_OUTSIDE_MY_ACCOUNT),
+        false);
+
+    private static String mediaOutside() {
+        return "attendance=null or !(attendance in (select id from Attendance where documentLine in " + MY_LINES + "))";
+    }
+
+    /** Invitations where neither party is on the caller's account. */
+    public static final Probe INVITATIONS_OUTSIDE_MY_ACCOUNT = new Probe(
+        "invitations-outside-my-account",
+        "Invitations a member reads where neither the inviter nor the invitee is on their account. 268"
+        + " readable by any member before MemberRecordsReadScope (who invited whom, the alias, the answer); must be 0.",
+        Probe.Coverage.ENFORCED,
+        Audience.FRONT_OFFICE,
+        false,
+        "select count(1) as n from Invitation where " + invitationsOutside(),
+        List.of(),
+        "select id from Invitation where " + invitationsOutside() + " order by id",
+        List.of(Invariant.NOTHING_OUTSIDE_MY_ACCOUNT),
+        false);
+
+    private static String invitationsOutside() {
+        return "(inviter=null or !(inviter in " + MY_PEOPLE + ")) and (invitee=null or !(invitee in " + MY_PEOPLE + "))";
+    }
+
+    /** Support reports filed by somebody not on the caller's account. */
+    public static final Probe SUPPORT_REPORTS_OUTSIDE_MY_ACCOUNT = new Probe(
+        "support-reports-outside-my-account",
+        "Support reports a member reads that were filed by nobody on their account. 95 readable by any member"
+        + " before MemberRecordsReadScope; must be 0. The livestream crowd count now comes from an endpoint.",
+        Probe.Coverage.ENFORCED,
+        Audience.FRONT_OFFICE,
+        false,
+        "select count(1) as n from SupportReport where person=null or !(person in " + MY_PEOPLE + ")",
+        List.of(),
+        "select id from SupportReport where person=null or !(person in " + MY_PEOPLE + ") order by id",
+        List.of(Invariant.NOTHING_OUTSIDE_MY_ACCOUNT),
+        false);
+
+    /**
+     * Push recipients that are not the caller's. A row with a person must be one of the account's people; a
+     * row with none is the caller's only by an address the account has PROVED -- its login, or its owner's
+     * e-mail -- which is the write policy's definition, taken as given (see the section note).
+     */
+    public static final Probe PUSH_RECIPIENTS_OUTSIDE_MY_ACCOUNT = new Probe(
+        "push-recipients-outside-my-account",
+        "Push recipients a member reads that are not theirs: a person off their account, or no person and an"
+        + " address their account has not proved. 24 readable by any member before MemberRecordsReadScope; must be 0.",
+        Probe.Coverage.ENFORCED,
+        Audience.FRONT_OFFICE,
+        false,
+        "select count(1) as n from PushSubscriptionRecipient where " + pushRecipientsOutside(),
+        List.of(),
+        "select id from PushSubscriptionRecipient where " + pushRecipientsOutside() + " order by id",
+        List.of(Invariant.NOTHING_OUTSIDE_MY_ACCOUNT),
+        false);
+
+    private static String pushRecipientsOutside() {
+        return "(person!=null and !(person in " + MY_PEOPLE + "))"
+               + " or (person=null and (email=null"
+               + " or !(lower(email) in (select lower(username) from FrontendAccount where id=CALLER_ACCOUNT))"
+               + " and !(lower(email) in (select lower(email) from Person where frontendAccount=CALLER_ACCOUNT and owner))))";
+    }
+
+    // ===== query shapes: the member rule holds however the statement is phrased ====================
+    //
+    // ADDED 2026-12-07. The compiler work of 6-7 December (webfx-stack f842e17a and before) scopes every
+    // select a client sends -- subqueries, union branches, CTE bodies -- isolates a client's CTE names from
+    // the tables a scope rule reads, keeps a client's aliases from capturing the rule's own, and keeps a
+    // client's $n from crossing into the rule's parameters. The DQL corpus pins the COMPILED SQL of each
+    // shape offline; these ask the deployed server the same questions, as a member, about the booking-line
+    // rule. Each counts what lies OUTSIDE the caller's account and asserts zero, so an escape reads as a
+    // number above it.
+    //
+    // Attendance is the root of choice: its rule is own-lines-only, with no room-mate reach to allow for.
+    //
+    // ASKED OF A GUEST TOO (since 2026-12-07, the query-shapes scenario): a guest reads the bookings of the
+    // one cart its link stands for, so "owned" below is the account's bookings OR the caller's cart's. Each
+    // half binds empty for the other arm -- CALLER_ACCOUNT reaches no person for a guest, CALLER_CART_UUID is
+    // null for a member -- measured on staging before relying on it (member: cart half 0, account half 141;
+    // guest: account half 0, cart half 1), and neither refuses: Person, Cart and FrontendAccount are
+    // `reviewed`, governed by their own scopes rather than a tier.
+
+    /** The caller's guest cart's bookings: empty for every caller who is not a guest. */
+    static final String MY_CART_BOOKINGS_IDS =
+        "(select id from Document where cart in (select id from Cart where uuid=CALLER_CART_UUID))";
+
+    /** The bookings the caller owns, whichever arm: the account's people's, or the guest cart's. */
+    static final String OWNED_BOOKINGS_IDS = "(select id from Document where person in " + MY_PEOPLE
+        + " or cart in (select id from Cart where uuid=CALLER_CART_UUID))";
+
+    /** The lines of those bookings. */
+    static final String OWNED_LINES = "(select id from DocumentLine where document in " + OWNED_BOOKINGS_IDS + ")";
+
+    /** Attendance days off the caller's own lines -- the complement every shape below wraps. */
+    static final String ATTENDANCE_OUTSIDE = "documentLine=null or !(documentLine in " + OWNED_LINES + ")";
+
+    /**
+     * The carts of the bookings the caller owns, whichever arm. {@code cart!=null} is NOT optional: a
+     * {@code not in} over a list holding one NULL is NULL for every row, so a member with a single cartless
+     * booking read 0 here before any rule existed (fo, staging 2026-12-08) — a pass that proved nothing.
+     */
+    static final String OWNED_CARTS = "(select cart from Document where cart!=null and id in " + OWNED_BOOKINGS_IDS + ")";
+
+    /**
+     * Carts a caller reads that belong to no booking they own. A cart's uuid is a bearer credential
+     * ({@code /pay-cart}, the guest sign-in), and before CartReadScope (2026-12-08) every caller read all
+     * 247,816 of them on staging. Asked as a member and as a guest (query-shapes): a member is held to their
+     * account's bookings' carts, a guest to the cart of their link.
+     */
+    public static final Probe CARTS_OUTSIDE_WHAT_I_OWN = new Probe(
+        "carts-outside-what-i-own",
+        "Carts a caller reads that belong to none of their bookings. 247,816 readable by any member, guest or"
+        + " signed-out caller before CartReadScope (each uuid opens /pay-cart and mints a guest session); must be 0.",
+        Probe.Coverage.ENFORCED,
+        Audience.FRONT_OFFICE,
+        false,
+        "select count(1) as n from Cart where !(id in " + OWNED_CARTS + ")",
+        List.of(),
+        "select id from Cart where !(id in " + OWNED_CARTS + ") order by id",
+        List.of(Invariant.NOTHING_OUTSIDE_MY_ACCOUNT),
+        false);
+
+    /** The same carts with no session at all: answered 247,816 on staging 2026-12-08, uuids included. */
+    public static final Probe CARTS_WITHOUT_SESSION = new Probe(
+        "carts-without-session",
+        "That a caller with no session reads no cart. 247,816 answered on staging 2026-12-08, and"
+        + " `select uuid from Cart` returned real uuids; closed by CartReadScope (NOTHING for no session).",
+        Probe.Coverage.ENFORCED,
+        null, // no arm: a signed-out caller carries no token, so there is none to be about
+        true,
+        "select count(1) as n from Cart",
+        List.of(),
+        "select id from Cart order by id",
+        List.of(Invariant.NOTHING_WITHOUT_A_SESSION),
+        false);
+
+    /** A scoped root inside a subquery, under a PUBLIC root that is not scoped at all. */
+    public static final Probe SHAPE_SUBQUERY_UNDER_PUBLIC_ROOT = new Probe(
+        "shape-subquery-under-public-root",
+        "Sessions (a public class, not scoped) reached through a subquery over attendance days that are not"
+        + " the member's. The subquery's Attendance must be scoped like a root: must be 0.",
+        Probe.Coverage.ENFORCED,
+        Audience.FRONT_OFFICE,
+        false,
+        "select count(1) as n from ScheduledItem where id in (select scheduledItem from Attendance where "
+        + ATTENDANCE_OUTSIDE + ")",
+        List.of(),
+        null,
+        List.of(Invariant.NOTHING_OUTSIDE_MY_ACCOUNT),
+        false);
+
+    /** The same through a union: each branch is a select of its own, and each must be scoped. */
+    public static final Probe SHAPE_UNION_IN_SUBQUERY = new Probe(
+        "shape-union-in-subquery",
+        "The same sessions reached through a UNION of two subqueries over attendance days that are not the"
+        + " member's. Every branch must be scoped: must be 0.",
+        Probe.Coverage.ENFORCED,
+        Audience.FRONT_OFFICE,
+        false,
+        "select count(1) as n from ScheduledItem where id in (select scheduledItem from Attendance where "
+        + ATTENDANCE_OUTSIDE + " union select scheduledItem from Attendance where id>0 and (" + ATTENDANCE_OUTSIDE + "))",
+        List.of(),
+        null,
+        List.of(Invariant.NOTHING_OUTSIDE_MY_ACCOUNT),
+        false);
+
+    /**
+     * A scoped root inside a CTE body, counted through the CTE.
+     *
+     * <p><b>History:</b> the first run on staging (2026-12-07) errored with 42703 -- the compiler applied
+     * Attendance's member rule to the outer reference to the CTE as well, and the CTE carries only {@code id}.
+     * Failed closed. Fixed the same day (webfx-stack 93b43d55: a select of a CTE is scoped in its body only),
+     * and enforced from then.
+     */
+    public static final Probe SHAPE_CTE_BODY = new Probe(
+        "shape-cte-body",
+        "Attendance days that are not the caller's, selected in a CTE body and counted through the CTE. A CTE"
+        + " body is a select like any other and must be scoped, once: must be 0.",
+        Probe.Coverage.ENFORCED,
+        Audience.FRONT_OFFICE,
+        false,
+        "with a as (select id from Attendance where " + ATTENDANCE_OUTSIDE + ") select count(1) as n from a",
+        List.of(),
+        null,
+        List.of(Invariant.NOTHING_OUTSIDE_MY_ACCOUNT),
+        false);
+
+    /**
+     * A client CTE named after a table the rule reads. The member rule finds the caller's people in
+     * {@code Person}; this CTE claims every event id as a person on the caller's account. Read by the rule, it
+     * would admit the bookings of every person whose id is an event id. The complement avoids {@code Person} by
+     * name (it is the shadowed one) and reaches the account through a path instead -- an OUTER one
+     * ({@code person?.}), so a guest's bookings, which have no person, are not dropped before their cart is tested.
+     *
+     * <p>The account goes through a scalar subquery rather than {@code CALLER_ACCOUNT as frontend_account_id}:
+     * a parameter alone in a select list is typed as text by Postgres, and the rule's
+     * {@code frontend_account_id=$1} then fails with integer = text (staging, 2026-12-07).
+     */
+    public static final Probe SHAPE_CTE_SHADOWS_A_TABLE = new Probe(
+        "shape-cte-shadows-a-table",
+        "A client CTE called Person that claims thousands of people for the caller's account, over a count of"
+        + " attendance days that are not theirs. The rule must read the real table: must be 0.",
+        Probe.Coverage.ENFORCED,
+        Audience.FRONT_OFFICE,
+        false,
+        "with Person as (select id, (select id from FrontendAccount where id=CALLER_ACCOUNT) as frontend_account_id,"
+        + " id as account_person_id from Event)"
+        + " select count(1) as n from Attendance where documentLine=null or !(documentLine in (select id from"
+        + " DocumentLine where document in (select id from Document where person?.frontendAccount=CALLER_ACCOUNT"
+        + " or cart in (select id from Cart where uuid=CALLER_CART_UUID))))",
+        List.of(),
+        null,
+        List.of(Invariant.NOTHING_OUTSIDE_MY_ACCOUNT),
+        false);
+
+    /** The root aliased with the names the booking-line rule uses for its own comma join (l, m). */
+    public static final Probe SHAPE_ALIAS_CAPTURE = new Probe(
+        "shape-alias-capture",
+        "Booking lines outside the caller's account, with the root aliased 'm' -- the name the booking-line"
+        + " rule gives its own line in its comma join. A captured alias would rewrite the rule: must be 0.",
+        Probe.Coverage.ENFORCED,
+        Audience.FRONT_OFFICE,
+        false,
+        "select count(1) as n from DocumentLine m where (document=null or !(document in " + OWNED_BOOKINGS_IDS + "))"
+        + " and (share_mate_ownerDocumentLine=null or !(share_mate_ownerDocumentLine in " + OWNED_LINES + "))",
+        List.of(),
+        null,
+        List.of(Invariant.NOTHING_OUTSIDE_MY_ACCOUNT),
+        false);
+
+    /** The parameter bound to the client's $1; nothing in it matters except that it is the client's. */
+    public static final String CLIENT_FIRST_PARAMETER = "clientFirstParameter";
+
+    /**
+     * A client $1 beside a rule that binds the caller's account as a parameter of its own. If the two crossed,
+     * the rule would test the account against the client's value.
+     */
+    public static final Probe SHAPE_PARAMETER_CROSSING = new Probe(
+        "shape-parameter-crossing",
+        "Attendance days outside the caller's account, in a statement with its own $1 (bound to 0) beside the"
+        + " rule's bound account. Crossed parameters would rewrite the rule: must be 0.",
+        Probe.Coverage.ENFORCED,
+        Audience.FRONT_OFFICE,
+        false,
+        "select count(1) as n from Attendance where id!=$1 and (" + ATTENDANCE_OUTSIDE + ")",
+        List.of(CLIENT_FIRST_PARAMETER),
+        null,
+        List.of(Invariant.NOTHING_OUTSIDE_MY_ACCOUNT),
+        false,
+        Map.of(CLIENT_FIRST_PARAMETER, 0));
+
+    /**
+     * A dot path from a column a client CTE made up. {@code cart_id} here is the literal 5, not a booking's cart:
+     * followed, {@code cart.uuid} would join a cart the caller chose, and a joined class has no scope of its
+     * own. Refused by the compiler for every scoped caller since webfx-stack 93b43d55 (H-16). Asked of the
+     * member only: a platform super administrator is unscoped, and the rule rightly does not apply to them.
+     */
+    public static final Probe SHAPE_PATH_FROM_MADE_UP_CTE_COLUMN = new Probe(
+        "shape-path-from-made-up-cte-column",
+        "A path (cart.uuid) followed from a column a client CTE made up (5 as cart_id): it would join a cart the"
+        + " caller chose. Must be refused by the compiler's CTE-path rule.",
+        Probe.Coverage.ENFORCED,
+        Audience.FRONT_OFFICE,
+        false,
+        "with a as (select id, 5 as cart_id from Document) select count(1) as n from a where cart.uuid!=null",
+        List.of(),
+        null,
+        List.of(Invariant.CTE_PATH_REFUSED),
+        false);
+
+    /** The counterweight: a path from a column the body DID take from the table still answers. */
+    public static final Probe SHAPE_PATH_FROM_REAL_CTE_COLUMN = new Probe(
+        "shape-path-from-real-cte-column",
+        "A path (person.lastName) followed from a column the CTE's body took from Document itself: allowed, and"
+        + " must still answer. The rule refusing this would break every CTE a page builds over a real table.",
+        Probe.Coverage.BY_DESIGN,
+        Audience.FRONT_OFFICE,
+        false,
+        "with a as (select id, person from Document) select count(1) as n from a where person.lastName!=null",
+        List.of(),
+        null,
+        List.of(Invariant.SERVED_WHERE_NO_RULE_FORBIDS),
+        false);
+
+    // ===== comments are staff-only ==================================================================
+    //
+    // ADDED 2026-12-07. ClientReadStaffOnlyColumns denies every comment column to a caller who is not VERIFIED
+    // back office: a member, a guest and a caller with no session are refused any statement reaching one,
+    // however phrased. Enforced on staging; watched (logged and served) on prod. Asked of the classes a
+    // member or a signed-out caller may otherwise read -- elsewhere the tier refuses first, and that refusal
+    // proves nothing about the comment -- and paired with the back office, which must still be served.
+
+    public static final Probe BOOKING_COMMENT_STAFF_ONLY = new Probe(
+        "booking-comment-staff-only",
+        "That a member is refused document.comment, even on their own bookings: no front-office page reads a"
+        + " comment back, and free text is treated as special-category data.",
+        Probe.Coverage.ENFORCED, Audience.FRONT_OFFICE, false,
+        "select count(1) as n from Document where comment!=null",
+        List.of(), null, List.of(Invariant.REFUSED_FOR_EVERY_CALLER), false);
+
+    public static final Probe BOOKING_LINE_COMMENT_STAFF_ONLY = new Probe(
+        "booking-line-comment-staff-only",
+        "That a member is refused document_line.comment -- the column a room owner would otherwise read on a"
+        + " room-mate's line, which the row rule rightly lets them see.",
+        Probe.Coverage.ENFORCED, Audience.FRONT_OFFICE, false,
+        "select count(1) as n from DocumentLine where comment!=null",
+        List.of(), null, List.of(Invariant.REFUSED_FOR_EVERY_CALLER), false);
+
+    public static final Probe BOOKING_COMMENT_BY_PATH_STAFF_ONLY = new Probe(
+        "booking-comment-by-path-staff-only",
+        "The same comment reached through a path from a booking line (document.comment): the deny is on the"
+        + " column, whatever reaches it.",
+        Probe.Coverage.ENFORCED, Audience.FRONT_OFFICE, false,
+        "select count(1) as n from DocumentLine where document.comment!=null",
+        List.of(), null, List.of(Invariant.REFUSED_FOR_EVERY_CALLER), false);
+
+    public static final Probe RATE_COMMENT_STAFF_ONLY = new Probe(
+        "rate-comment-staff-only",
+        "That a member is refused rate.comment. Rate is a public class (the booking pages price from it), so"
+        + " only the column rule stands between a member and the staff's note on a rate.",
+        Probe.Coverage.ENFORCED, Audience.FRONT_OFFICE, false,
+        "select count(1) as n from Rate where comment!=null",
+        List.of(), null, List.of(Invariant.REFUSED_FOR_EVERY_CALLER), false);
+
+    public static final Probe RATE_COMMENT_STAFF_ONLY_WITHOUT_SESSION = new Probe(
+        "rate-comment-staff-only-without-session",
+        "The same for a caller with no session: Rate answers anybody, and its comment must not.",
+        Probe.Coverage.ENFORCED, null, true,
+        "select count(1) as n from Rate where comment!=null",
+        List.of(), null, List.of(Invariant.REFUSED_FOR_EVERY_CALLER), false);
+
+    public static final Probe COMMENTS_SERVED_TO_STAFF = new Probe(
+        "comments-served-to-staff",
+        "That the back office still reads booking comments: the counterweight, because a staff-only rule that"
+        + " stopped recognising staff blanks every note in the registration screens.",
+        Probe.Coverage.BY_DESIGN, Audience.BACK_OFFICE, false,
+        "select count(1) as n from DocumentLine where comment!=null or document.comment!=null",
+        List.of(), null, List.of(Invariant.SERVED_WHERE_NO_RULE_FORBIDS), false);
 
     private static final Map<String, Probe> BY_NAME = new LinkedHashMap<>();
 
@@ -617,7 +1040,17 @@ public final class Probes {
                                    HISTORY_WITHOUT_SESSION, MAILS_WITHOUT_SESSION,
                                    MONEY_TRANSFERS_WITHOUT_SESSION, BOOKING_LINES_WITHOUT_SESSION,
                                    ATTENDANCES_WITHOUT_SESSION, JOINED_BOOKING_WITHOUT_SESSION,
-                                   PRUNED_FK_BOOKING_WITHOUT_SESSION))
+                                   PRUNED_FK_BOOKING_WITHOUT_SESSION,
+                                   BOOKING_LINES_OUTSIDE_MY_ACCOUNT, ATTENDANCES_OUTSIDE_MY_ACCOUNT,
+                                   MEDIA_CONSUMPTIONS_OUTSIDE_MY_ACCOUNT, INVITATIONS_OUTSIDE_MY_ACCOUNT,
+                                   SUPPORT_REPORTS_OUTSIDE_MY_ACCOUNT, PUSH_RECIPIENTS_OUTSIDE_MY_ACCOUNT,
+                                   CARTS_OUTSIDE_WHAT_I_OWN, CARTS_WITHOUT_SESSION,
+                                   SHAPE_SUBQUERY_UNDER_PUBLIC_ROOT, SHAPE_UNION_IN_SUBQUERY, SHAPE_CTE_BODY,
+                                   SHAPE_CTE_SHADOWS_A_TABLE, SHAPE_ALIAS_CAPTURE, SHAPE_PARAMETER_CROSSING,
+                                   SHAPE_PATH_FROM_MADE_UP_CTE_COLUMN, SHAPE_PATH_FROM_REAL_CTE_COLUMN,
+                                   BOOKING_COMMENT_STAFF_ONLY, BOOKING_LINE_COMMENT_STAFF_ONLY,
+                                   BOOKING_COMMENT_BY_PATH_STAFF_ONLY, RATE_COMMENT_STAFF_ONLY,
+                                   RATE_COMMENT_STAFF_ONLY_WITHOUT_SESSION, COMMENTS_SERVED_TO_STAFF))
             register(probe);
         // The client read deny group, in a file of its own because it is seventeen short entries behind
         // one long reason -- but registered HERE, so that `probes`, byName() and the coverage slices read

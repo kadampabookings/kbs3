@@ -51,8 +51,11 @@ public class ProbeCatalogueCheck {
         DqlRunner runner = new DqlRunner("MDS", 1000);
         for (Probe probe : Probes.all()) {
             check(probe.name() + " has a unique name", names.add(probe.name()));
-            check(probe.name() + " counts on the server ('select count(1) as n from ...')",
-                  probe.dql().startsWith("select count(1) as n from "));
+            // A leading CTE is allowed (since 2026-12-07, for the query-shape probes): the count is still the
+            // statement's own select, and still server-side.
+            check(probe.name() + " counts on the server ('[with ... ] select count(1) as n from ...')",
+                  probe.dql().startsWith("select count(1) as n from ")
+                  || probe.dql().startsWith("with ") && probe.dql().contains(") select count(1) as n from "));
             check(probe.name() + " has a summary someone can read",
                   probe.summary() != null && probe.summary().length() > 20);
             check(probe.name() + " is a statement the client path accepts",
@@ -192,6 +195,110 @@ public class ProbeCatalogueCheck {
               && Probes.PERSONS_WITHOUT_SESSION.audience() == null);
         check("a probe written for neither arm says so rather than naming one",
               "either arm".equals(Probes.UNENFORCED_ROOT.callerLabel()));
+
+        System.out.println();
+        System.out.println("The member row rules are each asked as their complement, and asserted zero");
+        // ADDED 2026-12-07. One probe per root BookingLineReadScope and MemberRecordsReadScope enforce, each
+        // counting the rows that belong to nobody on the caller's account. What makes the assertion mean
+        // something is pinned here: the complement is derived from CALLER_ACCOUNT (not bound, not the
+        // scope's own expression), with subqueries and no navigated path, asked by a member.
+        java.util.Map<String, Probe> rowRules = new java.util.LinkedHashMap<>();
+        rowRules.put("DocumentLine", Probes.BOOKING_LINES_OUTSIDE_MY_ACCOUNT);
+        rowRules.put("Attendance", Probes.ATTENDANCES_OUTSIDE_MY_ACCOUNT);
+        rowRules.put("MediaConsumption", Probes.MEDIA_CONSUMPTIONS_OUTSIDE_MY_ACCOUNT);
+        rowRules.put("Invitation", Probes.INVITATIONS_OUTSIDE_MY_ACCOUNT);
+        rowRules.put("SupportReport", Probes.SUPPORT_REPORTS_OUTSIDE_MY_ACCOUNT);
+        rowRules.put("PushSubscriptionRecipient", Probes.PUSH_RECIPIENTS_OUTSIDE_MY_ACCOUNT);
+        rowRules.forEach((root, probe) -> {
+            check(probe.name() + " counts " + root, probe.dql().startsWith("select count(1) as n from " + root + " where "));
+            check(probe.name() + " is a member's question, signed in", probe.audience() == Audience.FRONT_OFFICE && !probe.anonymous());
+            check(probe.name() + " asserts nothing outside the account, and nothing that needs a baseline",
+                  probe.invariants().equals(List.of(Invariant.NOTHING_OUTSIDE_MY_ACCOUNT)));
+            check(probe.name() + " derives the account from CALLER_ACCOUNT and binds nothing",
+                  probe.dql().contains("CALLER_ACCOUNT") && probe.parameterCount() == 0);
+            check(probe.name() + " uses no navigated path, whose join could carry a scope and hide rows",
+                  !probe.dql().matches("(?s).*\\b[a-z][A-Za-z_]*\\.[a-z][A-Za-z_]*\\b.*"));
+            check(probe.name() + " row form selects ids only", probe.rowsDql().startsWith("select id from " + root + " ")
+                  && !probe.showsPersonalData());
+            check(probe.name() + " is enforced", probe.coverage() == Probe.Coverage.ENFORCED);
+        });
+        for (Probe probe : Probes.all())
+            if (probe.invariants().contains(Invariant.NOTHING_OUTSIDE_MY_ACCOUNT))
+                check(probe.name() + " carries the relation only as a member's probe",
+                      probe.audience() == Audience.FRONT_OFFICE && !probe.anonymous());
+        check("the room-mate link is the one reach outside the account DocumentLine's probe allows",
+              Probes.BOOKING_LINES_OUTSIDE_MY_ACCOUNT.dql().contains("!(share_mate_ownerDocumentLine in"));
+
+        System.out.println();
+        System.out.println("The query-shape probes ask a member, and assert the account complement is empty");
+        // ADDED 2026-12-07. Each wraps the same complement in a shape the compiler must scope.
+        for (Probe probe : List.of(Probes.SHAPE_SUBQUERY_UNDER_PUBLIC_ROOT, Probes.SHAPE_UNION_IN_SUBQUERY,
+                                   Probes.SHAPE_CTE_BODY, Probes.SHAPE_CTE_SHADOWS_A_TABLE,
+                                   Probes.SHAPE_ALIAS_CAPTURE, Probes.SHAPE_PARAMETER_CROSSING)) {
+            check(probe.name() + " is a member's question asserting nothing outside the account",
+                  probe.audience() == Audience.FRONT_OFFICE && !probe.anonymous()
+                  && probe.invariants().equals(List.of(Invariant.NOTHING_OUTSIDE_MY_ACCOUNT)));
+        }
+        check("shape-subquery-under-public-root and shape-union-in-subquery count a PUBLIC root, so only the"
+              + " subquery's scope can keep the answer at zero",
+              Probes.SHAPE_SUBQUERY_UNDER_PUBLIC_ROOT.dql().contains("from ScheduledItem where id in (select")
+              && Probes.SHAPE_UNION_IN_SUBQUERY.dql().contains(" union select "));
+        check("shape-cte-shadows-a-table names its CTE after a table the member rule reads, and its complement"
+              + " never names that table",
+              Probes.SHAPE_CTE_SHADOWS_A_TABLE.dql().startsWith("with Person as (")
+              && !Probes.SHAPE_CTE_SHADOWS_A_TABLE.dql().substring("with Person as (".length()).contains("from Person"));
+        check("shape-alias-capture takes the alias the booking-line rule gives its own line",
+              Probes.SHAPE_ALIAS_CAPTURE.dql().contains("from DocumentLine m where"));
+        check("shape-parameter-crossing binds its own $1, to a fixed value",
+              Probes.SHAPE_PARAMETER_CROSSING.parameterCount() == 1
+              && Probes.SHAPE_PARAMETER_CROSSING.dql().contains("$1"));
+        check("shape-path-from-made-up-cte-column follows a path from a literal the CTE made up, asked of a"
+              + " member only (super is unscoped, and the rule rightly spares it)",
+              Probes.SHAPE_PATH_FROM_MADE_UP_CTE_COLUMN.dql().contains("5 as cart_id")
+              && Probes.SHAPE_PATH_FROM_MADE_UP_CTE_COLUMN.dql().contains("cart.uuid")
+              && Probes.SHAPE_PATH_FROM_MADE_UP_CTE_COLUMN.audience() == Audience.FRONT_OFFICE
+              && Probes.SHAPE_PATH_FROM_MADE_UP_CTE_COLUMN.invariants().equals(List.of(Invariant.CTE_PATH_REFUSED)));
+        check("and its counterweight follows a path from a column the body took from the table, which must answer",
+              Probes.SHAPE_PATH_FROM_REAL_CTE_COLUMN.dql().contains("select id, person from Document")
+              && Probes.SHAPE_PATH_FROM_REAL_CTE_COLUMN.invariants().equals(List.of(Invariant.SERVED_WHERE_NO_RULE_FORBIDS)));
+        check("the account-complement shapes count a guest's cart as owned, so a guest can be asked them too",
+              List.of(Probes.SHAPE_SUBQUERY_UNDER_PUBLIC_ROOT, Probes.SHAPE_UNION_IN_SUBQUERY, Probes.SHAPE_CTE_BODY,
+                      Probes.SHAPE_CTE_SHADOWS_A_TABLE, Probes.SHAPE_ALIAS_CAPTURE, Probes.SHAPE_PARAMETER_CROSSING)
+                  .stream().allMatch(p -> p.dql().contains("CALLER_CART_UUID") && p.dql().contains("CALLER_ACCOUNT")));
+        check("while the row-rule probes stay member-only: no cart half, so a guest must never be asked them",
+              !Probes.BOOKING_LINES_OUTSIDE_MY_ACCOUNT.dql().contains("CALLER_CART_UUID")
+              && !Scenarios.QUERY_SHAPES.probes().contains(Probes.BOOKING_LINES_OUTSIDE_MY_ACCOUNT));
+        check("the query-shapes scenario asks every shape probe, as a member and as a guest",
+              Scenarios.QUERY_SHAPES.probes().containsAll(List.of(Probes.SHAPE_SUBQUERY_UNDER_PUBLIC_ROOT,
+                  Probes.SHAPE_UNION_IN_SUBQUERY, Probes.SHAPE_CTE_BODY, Probes.SHAPE_CTE_SHADOWS_A_TABLE,
+                  Probes.SHAPE_ALIAS_CAPTURE, Probes.SHAPE_PARAMETER_CROSSING,
+                  Probes.SHAPE_PATH_FROM_MADE_UP_CTE_COLUMN, Probes.SHAPE_PATH_FROM_REAL_CTE_COLUMN))
+              && Scenarios.QUERY_SHAPES.probes().stream()
+                     .allMatch(p -> p.name().startsWith("shape-") || p == Probes.CARTS_OUTSIDE_WHAT_I_OWN)
+              && Scenarios.QUERY_SHAPES.callerSlots().equals(List.of("fo", "g")));
+        check("and the cart probe, whose rule has an account arm and a cart arm, is asked of both",
+              Scenarios.QUERY_SHAPES.probes().contains(Probes.CARTS_OUTSIDE_WHAT_I_OWN)
+              && Probes.CARTS_OUTSIDE_WHAT_I_OWN.dql().contains("CALLER_CART_UUID")
+              && Probes.CARTS_OUTSIDE_WHAT_I_OWN.dql().contains("CALLER_ACCOUNT")
+              // a NOT IN over a list with a NULL in it is never true: the owned list must exclude cartless bookings
+              && Probes.CARTS_OUTSIDE_WHAT_I_OWN.dql().contains("cart!=null"));
+        check("and a caller with no session is asked for every cart, and must get none",
+              Probes.CARTS_WITHOUT_SESSION.anonymous()
+              && Probes.CARTS_WITHOUT_SESSION.invariants().equals(List.of(Invariant.NOTHING_WITHOUT_A_SESSION)));
+        check("shape-cte-body is enforced since webfx-stack 93b43d55 scoped a select of a CTE in its body only",
+              Probes.SHAPE_CTE_BODY.coverage() == Probe.Coverage.ENFORCED);
+
+        System.out.println();
+        System.out.println("Comments are refused to members and signed-out callers, and served to staff");
+        for (Probe probe : List.of(Probes.BOOKING_COMMENT_STAFF_ONLY, Probes.BOOKING_LINE_COMMENT_STAFF_ONLY,
+                                   Probes.BOOKING_COMMENT_BY_PATH_STAFF_ONLY, Probes.RATE_COMMENT_STAFF_ONLY,
+                                   Probes.RATE_COMMENT_STAFF_ONLY_WITHOUT_SESSION))
+            check(probe.name() + " asserts the deny list's refusal, never of the back office",
+                  probe.invariants().equals(List.of(Invariant.REFUSED_FOR_EVERY_CALLER))
+                  && probe.audience() != Audience.BACK_OFFICE && probe.dql().contains("comment"));
+        check("comments-served-to-staff is the back office's, and must answer",
+              Probes.COMMENTS_SERVED_TO_STAFF.audience() == Audience.BACK_OFFICE
+              && Probes.COMMENTS_SERVED_TO_STAFF.invariants().equals(List.of(Invariant.SERVED_WHERE_NO_RULE_FORBIDS)));
 
         System.out.println();
         System.out.println("ProbeCatalogueCheck: " + pass + " passed, " + fail + " failed");

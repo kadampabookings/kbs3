@@ -232,8 +232,20 @@ public final class ClientReadDenyProbeCheck {
               ClientReadDenyProbes.all().containsAll(denied.values())
               && ClientReadDenyProbes.all().containsAll(watchProbes.values()));
         check("and the scenario asks all of them, derived from the relations rather than listed",
-              Scenarios.CLIENT_READ_DENY.probes().size() == ClientReadDenyProbes.all().size()
-              && Scenarios.CLIENT_READ_DENY.probes().containsAll(ClientReadDenyProbes.all()));
+              Scenarios.CLIENT_READ_DENY.probes().containsAll(ClientReadDenyProbes.all()));
+        // Since 2026-12-07 the staff-only comment probes carry the same two relations, so the derivation picks
+        // them up too -- and must pick up nothing else.
+        java.util.Set<Probe> staffOnly = java.util.Set.of(Probes.BOOKING_COMMENT_STAFF_ONLY,
+            Probes.BOOKING_LINE_COMMENT_STAFF_ONLY, Probes.BOOKING_COMMENT_BY_PATH_STAFF_ONLY,
+            Probes.RATE_COMMENT_STAFF_ONLY, Probes.RATE_COMMENT_STAFF_ONLY_WITHOUT_SESSION,
+            Probes.COMMENTS_SERVED_TO_STAFF,
+            // The counterweight of the CTE-path probe carries SERVED_WHERE_NO_RULE_FORBIDS too. It is a member's
+            // probe, so this back-office scenario lists it and skips it as the wrong arm.
+            Probes.SHAPE_PATH_FROM_REAL_CTE_COLUMN);
+        check("beside them it asks the staff-only comment probes and the CTE-path counterweight, and nothing else",
+              Scenarios.CLIENT_READ_DENY.probes().stream()
+                  .filter(p -> !ClientReadDenyProbes.all().contains(p))
+                  .collect(java.util.stream.Collectors.toSet()).equals(staffOnly));
 
         System.out.println();
         System.out.println("ClientReadDenyProbeCheck: " + pass + " passed, " + fail + " failed");

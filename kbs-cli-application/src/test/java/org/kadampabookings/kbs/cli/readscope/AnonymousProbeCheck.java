@@ -68,14 +68,21 @@ public final class AnonymousProbeCheck {
         check("the arm refusal still works independently of anonymity",
               signedIn != null && signedIn.audienceRefusal(Audience.BACK_OFFICE) != null);
 
-        section("Only the booker probe asserts the exposure, and its neighbour's silence is deliberate");
-        // documents-without-session must NOT assert zero: anonymous Document reads are intended (the cart
-        // and payment-return pages need them), and use-cart-view's existence probe relies in writing on
-        // generic reads not being row-filtered. Asserting zero there would demand a fix that breaks a page.
+        section("The unbounded Document read asserts zero; the cart-uuid read asserts it still answers");
+        // CHANGED 2026-12-07. This section used to require documents-without-session to assert NOTHING:
+        // anonymous Document reads were intended (the cart and payment-return pages need them), so zero was not
+        // known to be right. Since Document became bounded-only for a signed-out caller, the split is exact: the
+        // probe's statement names no cart, so zero IS the right answer, and the read the pages make -- bounded by
+        // cart.uuid -- is watched by cart-lookup-without-session, which must assert the opposite.
         check("booker-details asserts the no-session relation",
               details != null && details.invariants().contains(Invariant.NOTHING_WITHOUT_A_SESSION));
-        check("documents-without-session asserts NOTHING — zero is not known to be the right answer there",
-              documents != null && documents.invariants().isEmpty());
+        check("documents-without-session asserts it too -- its statement is unbounded",
+              documents != null && documents.invariants().contains(Invariant.NOTHING_WITHOUT_A_SESSION)
+              && documents.parameters().isEmpty());
+        Probe cartLookup = Probes.byName("cart-lookup-without-session");
+        check("cart-lookup-without-session asserts the bounded read still answers, never zero",
+              cartLookup != null && cartLookup.invariants().contains(Invariant.BOUNDED_READ_STILL_ANSWERS)
+              && !cartLookup.invariants().contains(Invariant.NOTHING_WITHOUT_A_SESSION));
 
         section("The relation is never attached to a probe that HAS a session");
         // On a signed-in probe this would assert that an authorised caller reads nothing.

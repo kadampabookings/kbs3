@@ -1,0 +1,101 @@
+package org.kadampabookings.kbs.cli.ui;
+
+import dev.webfx.stack.db.query.cli.Audience;
+import dev.webfx.stack.db.query.cli.SessionCache;
+import javafx.scene.control.ComboBox;
+import javafx.stage.Stage;
+
+import java.lang.reflect.Constructor;
+
+import static org.kadampabookings.kbs.cli.ui.WindowCheckSupport.check;
+import static org.kadampabookings.kbs.cli.ui.WindowCheckSupport.section;
+
+/**
+ * Switching session in the header moves the Domain panel's "marks for" selector to the same caller,
+ * when the census holds one.
+ *
+ * <p>Drives the REAL application. The slots are built here rather than read from a session cache: the
+ * runner's working directory has none, and a check must not sign in. Each slot is live (it has an entry)
+ * because picking an expired one opens the sign-in dialog instead of switching. Its token is a dummy that
+ * nothing ever presents.
+ *
+ * <p>The seeded staging census holds {@code bo}, {@code fo} and {@code super}, so {@code bo} and
+ * {@code fo} are matches, and {@code nobody-swept} stands for a slot this census never saw.
+ *
+ * @author Claude Code
+ */
+public final class CensusFollowsSessionCheck {
+
+    private static final String HOST = "wss://staging.kadampabookings.org";
+
+    public static void main(String[] args) {
+        WindowCheckSupport.run("CensusFollowsSessionCheck", CensusFollowsSessionCheck::checks);
+    }
+
+    private static void checks() throws Exception {
+        KbsCliUiApplication app = new KbsCliUiApplication();
+        Stage stage = new Stage();
+        app.start(stage);
+
+        @SuppressWarnings("unchecked")
+        ComboBox<String> census = (ComboBox<String>) WindowCheckSupport.callerCombo(stage.getScene().getRoot());
+        @SuppressWarnings("unchecked")
+        ComboBox<Object> picker = (ComboBox<Object>) WindowCheckSupport.field(app, "slotPicker");
+        check("the Domain panel has a caller selector", census != null);
+        check("the header has a session picker", picker != null);
+        if (census == null || picker == null)
+            return;
+        @SuppressWarnings("unchecked")
+        ComboBox<String> serverBox = (ComboBox<String>) WindowCheckSupport.serverCombo(stage.getScene().getRoot(), census);
+        serverBox.setValue(HOST);
+        check("the seeded census offers bo and fo: " + census.getItems(),
+              census.getItems().contains("bo") && census.getItems().contains("fo"));
+
+        Object anonymous = WindowCheckSupport.staticField(KbsCliUiApplication.class, "ANONYMOUS");
+        Object bo = slot("bo", Audience.BACK_OFFICE);
+        Object fo = slot("fo", Audience.FRONT_OFFICE);
+        Object unswept = slot("nobody-swept", Audience.BACK_OFFICE);
+        picker.getItems().setAll(anonymous, bo, fo, unswept);
+
+        section("Switching session moves the marks to that caller");
+        picker.setValue(bo);
+        check("switching to bo shows bo's marks: " + census.getValue(), "bo".equals(census.getValue()));
+        picker.setValue(fo);
+        check("switching to fo shows fo's marks: " + census.getValue(), "fo".equals(census.getValue()));
+        picker.setValue(anonymous);
+        check("switching to anonymous shows the visitor's marks: " + census.getValue(),
+              KbsCliUiApplication.VISITOR_ITEM.equals(census.getValue()));
+
+        section("A slot the census never swept as leaves the selection alone");
+        picker.setValue(fo);
+        picker.setValue(unswept);
+        check("still fo, not the visitor, after switching to an unswept slot: " + census.getValue(),
+              "fo".equals(census.getValue()));
+
+        section("Re-listing the same session is not a switch");
+        picker.setValue(bo);
+        census.setValue("super"); // as if picked by hand
+        Object boAgain = slot("bo", Audience.BACK_OFFICE); // what refreshSlots puts back as the list drops down
+        picker.getItems().setAll(anonymous, boAgain, fo, unswept);
+        picker.setValue(boAgain);
+        check("a hand-picked 'super' survives the list re-reading bo: " + census.getValue(),
+              "super".equals(census.getValue()));
+    }
+
+    /** A live slot on the seeded host, wrapped as the window's own private Caller record. */
+    private static Object slot(String name, Audience audience) throws Exception {
+        SessionCache.Entry entry = new SessionCache.Entry("not-a-token", name + "@example.org", audience, HOST,
+                                                          System.currentTimeMillis());
+        SessionCache.Identity identity = new SessionCache.Identity(entry.username(), audience, HOST,
+                                                                   entry.storedAtMillis());
+        SessionCache.Slot slot = new SessionCache.Slot(name, false, entry, identity);
+        Class<?> callerClass = Class.forName(KbsCliUiApplication.class.getName() + "$Caller");
+        Class<?> kindClass = Class.forName(KbsCliUiApplication.class.getName() + "$Kind");
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        Object kindSlot = Enum.valueOf((Class) kindClass, "SLOT");
+        Constructor<?> constructor = callerClass.getDeclaredConstructor(String.class, SessionCache.Slot.class,
+                                                                        boolean.class, kindClass);
+        constructor.setAccessible(true);
+        return constructor.newInstance(name, slot, false, kindSlot);
+    }
+}

@@ -1,6 +1,7 @@
 package org.kadampabookings.kbs.cli;
 
 import dev.webfx.stack.db.query.cli.Audience;
+import dev.webfx.stack.db.query.cli.BusCallRunner;
 import dev.webfx.stack.db.query.cli.CallerSession;
 import dev.webfx.stack.db.query.cli.CliArgs;
 import dev.webfx.stack.db.query.cli.ClientRuntime;
@@ -35,6 +36,11 @@ import org.jline.reader.impl.history.DefaultHistory;
 import org.jline.reader.UserInterruptException;
 import org.jline.terminal.Terminal;
 import org.jline.terminal.TerminalBuilder;
+import org.kadampabookings.kbs.cli.readscope.ColumnRules;
+import org.kadampabookings.kbs.cli.readscope.Endpoints;
+import org.kadampabookings.kbs.cli.readscope.FieldCensus;
+import org.kadampabookings.kbs.cli.readscope.FieldSweep;
+import org.kadampabookings.kbs.cli.readscope.FieldSweepRunner;
 import org.kadampabookings.kbs.cli.readscope.EntitySweep;
 import org.kadampabookings.kbs.cli.readscope.Invariant;
 import org.kadampabookings.kbs.cli.readscope.Probe;
@@ -166,6 +172,7 @@ public final class KbsCli {
             }
             case "scenario" -> scenario(rest);
             case "sweep" -> sweep(rest);
+            case "fields" -> fields(rest);
             case "signin" -> signIn(rest);
             case "device-login" -> deviceLogin(rest);
             case "guest" -> guestLogin(rest);
@@ -176,6 +183,8 @@ public final class KbsCli {
             case "forget-history" -> forgetHistory(rest);
             case "probe" -> probe(rest);
             case "query" -> query(rest);
+            case "call" -> call(rest);
+            case "endpoints" -> endpoints(rest);
             case "analyze" -> analyzeStatement(rest);
             case "repl" -> repl(rest);
             default -> throw new IllegalArgumentException(
@@ -280,7 +289,7 @@ public final class KbsCli {
      * precisely that the operator goes somewhere they already trust and types a code they read themselves.
      */
     /** The caller label for a guest. NEVER the email — see guestLogin. */
-    static final String GUEST_CALLER = "guest";
+    static final String GUEST_CALLER = VisibilityDeclaration.Arm.GUEST_USERNAME;
 
     /**
      * Signs in as a GUEST: the identity a booking's own cart link buys.
@@ -289,7 +298,12 @@ public final class KbsCli {
      *
      * <p>Every other caller this tool can be is either a named person who signed in or nobody at all.
      * A guest is neither, and the read rules were not obviously written for it.
-     * {@code NoPrincipalReadPolicy} governs "a caller who is nobody", and both of its arms ask
+     *
+     * <p><b>Since 2026-12-06 they are</b>: {@code GuestTierReadPolicy} lets a guest read the {@code public}
+     * and {@code g} classes only, and a sweep with a guest slot judges it as the {@code g} arm
+     * ({@code VisibilityDeclaration.Arm.GUEST}). The rest of this note is why that rule had to exist.
+     *
+     * <p>{@code NoPrincipalReadPolicy} governs "a caller who is nobody", and both of its arms ask
      * {@code LogoutUserId.isLogoutUserIdOrNull(userId)} — true for null and for the logout sentinel, and
      * FALSE for a {@code ModalityGuestPrincipal}, which is neither. So a guest is exempt from the closed
      * roots and from the bounded-only arm alike, by construction rather than by decision.
@@ -1251,9 +1265,11 @@ public final class KbsCli {
         // judgeable, which is exactly what this reported before they were carried.
         Map<String, VisibilityDeclaration.Arm> arms = new LinkedHashMap<>();
         Map<String, String> armCodes = new LinkedHashMap<>();
-        ScenarioRunner.confirmedArms(scenario, confDirectory).forEach((slot, audience) -> {
-            armCodes.put(slot, audience.tokenCode());
-            VisibilityDeclaration.Arm arm = VisibilityDeclaration.Arm.ofCode(audience.tokenCode());
+        // confirmedArmCodes and not the token's code alone: a guest's token is signed `fo`, and judged as a
+        // member every class the guest tier refuses would read as a finding. See Arm.codeForSession.
+        ScenarioRunner.confirmedArmCodes(scenario, confDirectory).forEach((slot, code) -> {
+            armCodes.put(slot, code);
+            VisibilityDeclaration.Arm arm = VisibilityDeclaration.Arm.ofCode(code);
             if (arm != null)
                 arms.put(slot, arm);
         });
@@ -1508,6 +1524,254 @@ public final class KbsCli {
         if (undeclaredRefusal)
             return EXIT_ERROR;
         return moved.isEmpty() ? EXIT_OK : EXIT_VIOLATED;
+    }
+
+    /**
+     * The other census: every COLUMN of every class this caller can read, measured against what the
+     * three column rules declare.
+     *
+     * <h3>Why it has a verdict where {@code sweep} has none</h3>
+     *
+     * <p>{@code sweep} deliberately asserts nothing: no declaration says what each tier must COUNT, and
+     * "reads nothing" would assert working pages shut. For columns the declaration is complete —
+     * {@link ColumnRules} names every column that is refused and to whom — so a column refused that
+     * nothing denies, or read that something denies, is a finding on the first run, with no census at
+     * all. The census adds the second question, which is what moved.
+     *
+     * <h3>What it does not ask, and why that is the careful default</h3>
+     *
+     * <p>Nine watched columns, never. A watch is not a protection: each read is logged with a running
+     * total, and that total is the evidence somebody uses to decide whether the column can be denied —
+     * so a tool that read them would make every future deny undecidable. The {@code invitation.token}
+     * precedent cost five weeks and a deploy on exactly that confusion.
+     *
+     * <p>Ten staff-only columns, unless asked. Their rule is a tripwire: enforced on staging, only
+     * WATCHED on production, where each non-staff read adds to the same kind of count. {@code
+     * --ask-staff-only} is how an operator says "this server enforces them, measure it".
+     *
+     * <h3>And the statements return nothing</h3>
+     *
+     * <p>{@code select … from X where id = -1}. Naming every column of every table and taking one row
+     * would put a real person's name, e-mail and special-needs text on the wire; the refusal happens at
+     * COMPILE time, so no row is needed to measure one.
+     */
+    private static int fields(String[] args) throws Exception {
+        CliArgs parsed = specFor("fields").parse(args);
+        refuseStrayWords(parsed, "fields", 0);
+
+        boolean anonymousOnly = parsed.flag("anonymous-only");
+        boolean signedInOnly = parsed.flag("signed-in-only");
+        if (anonymousOnly && signedInOnly)
+            throw new IllegalArgumentException("--anonymous-only and --signed-in-only contradict each"
+                + " other: one asks with no session, the other asks with one.");
+
+        Path confDirectory = confDirectory(parsed);
+        long now = System.currentTimeMillis();
+        SessionCache cache = new SessionCache(confDirectory);
+
+        // The same slot rules as `sweep`, said once there and followed here: --as names the callers,
+        // else every slot holding a live session, and --as with --anonymous-only is refused rather than
+        // quietly dropped.
+        List<String> slots = new ArrayList<>(parsed.values("as"));
+        if (anonymousOnly && !slots.isEmpty())
+            throw new IllegalArgumentException("--as names a caller to ask as, and --anonymous-only asks"
+                + " with no session at all. Drop one: they cannot both be meant.");
+        if (slots.isEmpty() && !anonymousOnly)
+            for (SessionCache.Slot slot : cache.slots(now))
+                slots.add(slot.name());
+        if (anonymousOnly)
+            slots = List.of();
+        if (signedInOnly && slots.isEmpty())
+            throw new IllegalArgumentException("--signed-in-only asks as the slots holding a live"
+                + " session, and none does. 'signin' first, or drop the flag to sweep the signed-out"
+                + " caller.");
+
+        List<DomainModelDescription.ColumnOfClass> model =
+            DomainModelDescription.columnsOf(DATA_SOURCE_ID);
+        if (model.isEmpty())
+            throw new IllegalStateException("The domain model holds no class, so this would sweep"
+                + " nothing and report it clean.");
+        Set<String> entities = new LinkedHashSet<>();
+        for (DomainModelDescription.ColumnOfClass column : model)
+            entities.add(column.entity());
+
+        String askedServer = parsed.value("server", null);
+        ServerEndpoint asked = askedServer == null ? null : endpointOf(askedServer);
+        boolean withAnonymous = !signedInOnly;
+        String missing = FieldSweepRunner.missingPreconditions(slots, confDirectory, asked,
+                                                               withAnonymous, now);
+        if (missing != null && !parsed.flag("dry-run")) {
+            System.out.println("✖ " + missing);
+            return EXIT_ERROR;
+        }
+
+        ServerEndpoint where = ScenarioRunner.serverForSlots(slots, confDirectory, asked, now);
+        String host = where == null ? null : hostLabel(where.describe());
+
+        // THE ENTITY CENSUS NARROWS THIS ONE. Where the tier refuses the root, every column of it is
+        // refused for the root's reason, so asking re-measures `sweep` one statement at a time and
+        // learns nothing about a column. With no entity census recorded for this host, every class is
+        // asked -- which is right, and slower, and said so below.
+        SweepCensus entityCensus = new SweepCensus(confDirectory, host);
+        Map<String, Set<String>> readable = FieldSweepRunner.readableFrom(entityCensus.load());
+        boolean askStaffOnly = parsed.flag("ask-staff-only");
+
+        if (parsed.flag("dry-run")) {
+            for (String caller : callersOf(slots, withAnonymous)) {
+                String label = caller == null ? FieldCensus.NOBODY : caller;
+                // Staffness is only known once a session is restored, so a dry run plans for the
+                // CAREFUL case: a caller outside staff, which is the one that holds columns back.
+                Map<String, List<FieldSweep.Step>> plan =
+                    FieldSweep.plan(model, readable.get(label), false, askStaffOnly);
+                int columns = plan.values().stream()
+                    .flatMap(List::stream).mapToInt(step -> step.columns().size()).sum();
+                System.out.println("  " + label + "  " + plan.size() + " class(es), " + columns
+                    + " column(s), " + plan.values().stream().mapToInt(List::size).sum()
+                    + " statement(s) before any narrowing");
+            }
+            System.out.println();
+            System.out.println("Nothing was asked. " + FieldSweep.skipped(model, false, askStaffOnly)
+                .size() + " column(s) would be left out; drop --dry-run to run it.");
+            return EXIT_OK;
+        }
+
+        System.out.println("server   " + (where == null ? "(unknown)" : where.describe()));
+        if (readable.isEmpty())
+            System.out.println("plan     every class, because no entity census is recorded for "
+                + (host == null ? "this host" : host) + ". Run 'sweep --record' first and this asks"
+                + " only what each caller can actually read.");
+        System.out.println("asks     one statement per class naming every column at once, narrowed by"
+            + " halving when it is refused. Nothing selects a row: every statement is 'where id = -1'.");
+        System.out.println();
+
+        FieldSweepRunner.Result result = FieldSweepRunner.run(
+            model, readable, slots, withAnonymous, askStaffOnly, confDirectory, asked, DATA_SOURCE_ID,
+            timeout(parsed), endpoint -> connected(endpoint, parsed),
+            (caller, step, answer, note, millis) -> {
+                // Only what an operator needs while it goes by. A line per statement would be a
+                // thousand lines on a full run, and the interesting ones are the refusals.
+                if (answer != FieldSweep.Answer.SERVED)
+                    System.out.println("  " + caller + "  " + answer + "  " + step.dql()
+                                       + (note == null ? "" : "\n      " + note));
+            });
+
+        System.out.println();
+        System.out.println(result.measured().size() + " column/caller pair(s) measured in "
+            + result.statements() + " statement(s) (" + result.narrowed() + " of them narrowing a"
+            + " refused batch), " + result.absentFromDatabase().size() + " absent from the database, "
+            + result.brokeInTheTool() + " broke, in " + (result.millis() / 1000) + "s.");
+        // A FINDING ABOUT THE MODEL, and the column-level form of the Food/FoodGroup fault: a field a
+        // client can name in DQL, over a column no database has. Kept apart from a broken tool, which
+        // says nothing about anybody's read scope, because folding the two would file a real finding
+        // under "something went wrong with the tool, try again".
+        if (!result.absentFromDatabase().isEmpty()) {
+            System.out.println();
+            System.out.println("The model names " + result.absentFromDatabase().size()
+                + " column(s) the database does not have. Any DQL naming one compiles on the client"
+                + " and fails at Postgres:");
+            for (FieldSweepRunner.Measured absent : result.absentFromDatabase())
+                System.out.println("  " + absent.column() + " (" + absent.column().key() + ") — "
+                                   + absent.note());
+        }
+        if (!result.notes().isEmpty()) {
+            System.out.println();
+            System.out.println("Refused, and not a finding — " + result.notes().size() + ":");
+            for (String note : result.notes())
+                System.out.println("  " + note);
+        }
+        long foreignKeys = result.measured().stream()
+            .filter(each -> each.column().isForeignKey()).map(each -> each.column().toString())
+            .distinct().count();
+        if (foreignKeys > 0) {
+            System.out.println();
+            System.out.println(FieldSweep.foreignKeyShapeNote((int) foreignKeys));
+        }
+        if (!result.notAsked().isEmpty()) {
+            System.out.println();
+            System.out.println("Left out, deliberately — " + result.notAsked().size() + ":");
+            for (FieldSweep.Skipped skipped : result.notAsked())
+                System.out.println("  " + skipped.describe());
+        }
+
+        List<FieldSweepRunner.Measured> findings = result.findings();
+        System.out.println();
+        System.out.println("Against the column rules (" + ColumnRules.deniedColumnCount() + " denied, "
+            + ColumnRules.staffOnlyColumns().size() + " staff-only, "
+            + ColumnRules.watchedColumns().size() + " watched):");
+        if (findings.isEmpty())
+            System.out.println("  every column answered or was refused as this build declares.");
+        for (FieldSweepRunner.Measured finding : findings)
+            System.out.println("  " + finding.caller() + "  " + finding.finding());
+        for (String reading : result.enforcementReads())
+            System.out.println("  " + reading);
+
+        FieldCensus census = new FieldCensus(confDirectory, host);
+        Map<String, FieldCensus.Recorded> recorded = census.load();
+        List<FieldCensus.Difference> differences = FieldCensus.diff(
+            recorded, result.census(), census.staffnessOf(), result.staffness());
+        List<FieldCensus.Difference> moved = differences.stream()
+            .filter(d -> d.change().worthReporting()).toList();
+        List<FieldCensus.Difference> quiet = differences.stream()
+            .filter(d -> !d.change().worthReporting()).toList();
+
+        System.out.println();
+        if (recorded.isEmpty())
+            System.out.println("Nothing recorded for " + (host == null ? "this host" : host)
+                + " yet, so nothing is compared. The verdict above stands on its own — unlike 'sweep',"
+                + " this one does not need a census to judge.");
+        else {
+            System.out.println("Against " + census.file() + ":");
+            if (moved.isEmpty())
+                System.out.println("  nothing moved.");
+            for (FieldCensus.Difference difference : moved)
+                System.out.println("  " + difference.describe());
+            if (!quiet.isEmpty() && parsed.flag("all"))
+                for (FieldCensus.Difference difference : quiet)
+                    System.out.println("  " + difference.describe());
+            else if (!quiet.isEmpty())
+                System.out.println("  (" + quiet.size() + " new or not asked — not findings; --all"
+                    + " lists them)");
+        }
+
+        if (parsed.flag("record")) {
+            // A FIRST census only, which is the rule the window keeps and the one that is true.
+            // record() MERGES, so a column this run could not answer keeps the answer already
+            // recorded -- it is not a hole, and the next run compares against the older answer. With
+            // nothing recorded yet there is nothing to keep, so a run that broke would write a census
+            // whose missing answers come back as `new` rather than as findings. (A column the DATABASE
+            // lacks is not a break at all: it is an answer, and a stable one.)
+            if (result.brokeInTheTool() > 0 && census.load().isEmpty()) {
+                System.out.println();
+                System.out.println(result.brokeInTheTool() + " statement(s) broke in this tool, so"
+                    + " nothing was recorded: nothing is recorded for "
+                    + (host == null ? "this host" : host) + " yet, so the answers"
+                    + " they are missing would come back as 'new' rather than as findings.");
+                return EXIT_ERROR;
+            }
+            List<String> forgotten = census.record(result.census(), entities, result.staffness());
+            System.out.println();
+            System.out.println("Recorded " + result.census().size() + " class/caller row(s) as the new"
+                + " census: " + census.file());
+            if (!forgotten.isEmpty())
+                System.out.println("Forgot " + forgotten.size() + " row(s) for classes the model no"
+                    + " longer has: " + forgotten);
+        } else if (!moved.isEmpty() || !findings.isEmpty())
+            System.out.println("\nNot recorded. Once these have been looked at, --record makes this run"
+                + " the census the next one is judged against.");
+
+        if (result.brokeInTheTool() > 0)
+            return EXIT_ERROR;
+        return findings.isEmpty() && moved.isEmpty() && result.absentFromDatabase().isEmpty()
+               ? EXIT_OK : EXIT_VIOLATED;
+    }
+
+    /** The callers one run asks as, signed-out first, which is the order every other command uses. */
+    private static List<String> callersOf(List<String> slots, boolean withAnonymous) {
+        List<String> callers = new ArrayList<>();
+        if (withAnonymous)
+            callers.add(null);
+        callers.addAll(slots);
+        return callers;
     }
 
     /**
@@ -2360,8 +2624,8 @@ public final class KbsCli {
      */
     static final List<String> REPL_COMMANDS =
         List.of("help", "probes", "scenarios", "rehearsal", "signin", "device-login", "guest", "signout",
-                "status", "as", "describe", "probe", "scenario", "sweep", "query", "analyze",
-                "forget-history",
+                "status", "as", "describe", "probe", "scenario", "sweep", "fields", "query", "analyze",
+                "call", "endpoints", "forget-history",
                 "table", "quit", "exit");
 
     /** The options a bare statement would swallow, in the order a reader would try them. */
@@ -3212,6 +3476,156 @@ public final class KbsCli {
     }
 
     /**
+     * One call to one ALLOW-LISTED server endpoint, as the current caller (or nobody), printing what came back.
+     *
+     * <p>Only the names in {@link Endpoints#ENDPOINTS} are accepted, never a raw address: an address is an
+     * operation, and this is a tool for asking what READS answer. The argument is sent as typed — the server's
+     * own validation is part of what is being looked at, so nothing is checked here beyond turning a number
+     * into a number.
+     *
+     * <p>The cart read-back's credential, the cart uuid, is read at a prompt like a password and never taken
+     * from the command line, for the reason {@code guest} gives.
+     */
+    private static int call(String[] args) throws Exception {
+        CliArgs parsed = specFor("call").parse(args);
+        String slot = slotOf(parsed);
+        List<String> words = parsed.positionals();
+        if (words.isEmpty())
+            throw new IllegalArgumentException("Name an endpoint: " + endpointNames() + ". 'endpoints' lists them.");
+        Endpoints.Endpoint endpoint = Endpoints.byName(words.get(0));
+        if (endpoint == null)
+            throw new IllegalArgumentException("'" + words.get(0) + "' is not an endpoint this tool calls. Only "
+                                               + endpointNames() + " are: a bus address is an operation, and"
+                                               + " this tool calls only the ones that read.");
+        boolean cart = endpoint == Endpoints.CART_PENDING_BOOKINGS;
+        int expected = cart ? 3 : 2;
+        if (words.size() != expected)
+            throw new IllegalArgumentException(cart
+                ? "Usage: call cart-pending-bookings <eventId> <documentId,documentId,...> (the cart uuid is asked"
+                  + " for at a prompt)"
+                : "Usage: call " + endpoint.name() + " <value> — " + endpoint.summary());
+
+        return withCaller(parsed, slot, (kind, timeoutMillis) -> {
+            Object argument;
+            if (cart) {
+                char[] secret = ConsolePrompt.readPassword("Cart uuid (from the booking's link): ");
+                if (secret == null || secret.length == 0)
+                    throw new IllegalArgumentException("No cart uuid given.");
+                String cartUuid = new String(secret);
+                Arrays.fill(secret, '\0');
+                List<Object> ids = new ArrayList<>();
+                for (String id : words.get(2).split(","))
+                    ids.add(typedWord(id.trim()));
+                argument = new Object[] { cartUuid, typedWord(words.get(1)), false, ids.toArray() };
+            } else
+                argument = new Object[] { typedWord(words.get(1)) };
+            System.out.println("endpoint " + endpoint.name() + " (" + endpoint.address() + ")");
+            BusCallRunner.Outcome outcome = new BusCallRunner(timeoutMillis).call(endpoint.address(), argument);
+            if (outcome.refused())
+                System.out.println("refused  \"" + outcome.refusal() + "\"");
+            else
+                System.out.println("reply    " + Endpoints.render(outcome.reply()));
+            return EXIT_NOTHING_EVALUATED;
+        });
+    }
+
+    /**
+     * Lists the endpoints and their checks, or with {@code --run} runs every check that has an expectation for
+     * this caller, and exits 0 only when every one of them held.
+     */
+    private static int endpoints(String[] args) throws Exception {
+        CliArgs parsed = specFor("endpoints").parse(args);
+        refuseStrayWords(parsed, "endpoints", 0);
+        String slot = slotOf(parsed);
+        if (!parsed.flag("run")) {
+            System.out.println("Endpoints 'call' accepts:\n");
+            for (Endpoints.Endpoint endpoint : Endpoints.ENDPOINTS)
+                System.out.println("  " + endpoint.name() + "  (" + endpoint.address() + ")\n      "
+                                   + endpoint.summary() + "\n");
+            System.out.println("Checks ('endpoints --run'):\n");
+            for (Endpoints.EndpointCheck check : Endpoints.checks()) {
+                System.out.println("  " + check.name() + "  [" + check.endpoint().name() + "]\n      " + check.summary());
+                check.expected().forEach((kind, expect) ->
+                    System.out.println("      " + kind.label() + ": " + expect.description()));
+                System.out.println();
+            }
+            return EXIT_OK;
+        }
+        return withCaller(parsed, slot, (kind, timeoutMillis) -> {
+            BusCallRunner runner = new BusCallRunner(timeoutMillis);
+            int held = 0, violated = 0;
+            for (Endpoints.EndpointCheck check : Endpoints.checks()) {
+                Endpoints.Expect expect = check.expectationFor(kind);
+                if (expect == null)
+                    continue;
+                BusCallRunner.Outcome outcome = runner.call(check.endpoint().address(), check.argument().get());
+                String problem = expect.judge(outcome);
+                if (problem == null) {
+                    held++;
+                    System.out.println("  ✓ " + check.name() + " — " + expect.description());
+                } else {
+                    violated++;
+                    System.out.println("  ✗ " + check.name() + " — expected " + expect.description() + "; " + problem);
+                }
+            }
+            System.out.println();
+            System.out.println(violated == 0 ? held + " held (caller: " + kind.label() + ")"
+                                             : violated + " VIOLATED, " + held + " held (caller: " + kind.label() + ")");
+            return violated > 0 ? EXIT_VIOLATED : held == 0 ? EXIT_NOTHING_EVALUATED : EXIT_OK;
+        });
+    }
+
+    @FunctionalInterface
+    private interface CallerWork {
+        int run(Endpoints.CallerKind kind, long timeoutMillis) throws Exception;
+    }
+
+    /**
+     * Connects as the slot's session — confirmed against the server, as {@code query} does — or as nobody with
+     * {@code --anonymous}, and runs the work knowing which kind of caller the endpoints' guards will see.
+     */
+    private static int withCaller(CliArgs parsed, String slot, CallerWork work) throws Exception {
+        boolean anonymous = parsed.flag("anonymous");
+        String anonymousProblem = anonymousRefusal(anonymous, parsed.value("server", null), parsed.value("audience", null));
+        if (anonymousProblem != null)
+            throw new IllegalArgumentException(anonymousProblem);
+        Path confDirectory = confDirectory(parsed);
+        SessionCache.Entry entry = anonymous ? null : requireSession(new SessionCache(confDirectory), slot);
+        Audience audience = anonymous ? null : requireAudience(entry, parsed);
+        ServerEndpoint server = anonymous ? endpointOf(parsed.value("server", null)) : ServerEndpoint.parse(entry.server());
+        Endpoints.CallerKind kind = anonymous ? Endpoints.CallerKind.ANONYMOUS
+                                    : GUEST_CALLER.equals(entry.username()) ? Endpoints.CallerKind.GUEST
+                                    : Endpoints.CallerKind.MEMBER;
+        try (ClientRuntime runtime = connected(server, parsed)) {
+            if (anonymous) {
+                CallerSession.forgetInheritedSession();
+                System.out.println("caller   " + ANONYMOUS_CALLER + " (no session)");
+            } else {
+                CallerSession session = CallerSession.restore(entry, timeout(parsed));
+                String confirmation = session.confirmAudience();
+                if (confirmation != null)
+                    throw new IllegalStateException(confirmation);
+                System.out.println("caller   " + entry.username() + " (" + audience.optionValue() + ", confirmed; "
+                                   + kind.label() + ")");
+            }
+            return work.run(kind, timeout(parsed));
+        }
+    }
+
+    private static String endpointNames() {
+        return String.join(", ", Endpoints.ENDPOINTS.stream().map(Endpoints.Endpoint::name).toList());
+    }
+
+    /** A whole number as a Long, a true/false as a Boolean, anything else as the text typed. */
+    private static Object typedWord(String word) {
+        if (word.matches("-?\\d{1,18}"))
+            return Long.parseLong(word);
+        if (word.equals("true") || word.equals("false"))
+            return Boolean.parseBoolean(word);
+        return word;
+    }
+
+    /**
      * Why an {@code --anonymous} run cannot be made as asked, or null when it can (or is not anonymous).
      *
      * <p>It needs {@code --server}, because there is no cached session to say which server - and no default, for
@@ -3322,6 +3736,11 @@ public final class KbsCli {
             Map.entry("record", Arity.FLAG), Map.entry("all", Arity.FLAG),
             Map.entry("declared", Arity.OPTION),
             Map.entry("anonymous-only", Arity.FLAG), Map.entry("signed-in-only", Arity.FLAG)))),
+        Map.entry("fields", withoutCaller(Map.ofEntries(
+            Map.entry("as", Arity.REPEATABLE), Map.entry("dry-run", Arity.FLAG),
+            Map.entry("record", Arity.FLAG), Map.entry("all", Arity.FLAG),
+            Map.entry("ask-staff-only", Arity.FLAG),
+            Map.entry("anonymous-only", Arity.FLAG), Map.entry("signed-in-only", Arity.FLAG)))),
         Map.entry("probe", common(Map.ofEntries(
             Map.entry("caller", Arity.OPTION), Map.entry("limit", Arity.OPTION),
             Map.entry("offset", Arity.OPTION), Map.entry("table", Arity.OPTION),
@@ -3340,6 +3759,9 @@ public final class KbsCli {
             Map.entry("count", Arity.FLAG), Map.entry("anonymous", Arity.FLAG),
             Map.entry("confirm-personal-data", Arity.FLAG), Map.entry("no-ids", Arity.FLAG),
             Map.entry("format", Arity.OPTION), Map.entry("confirm-export", Arity.FLAG)))),
+        // Positional words carry the endpoint and its argument; nothing else is particular to it.
+        Map.entry("call", common(Map.of("anonymous", Arity.FLAG))),
+        Map.entry("endpoints", common(Map.of("anonymous", Arity.FLAG, "run", Arity.FLAG))),
         // 'table' here is the one that was missing: the help said `repl --table entities` and the parser
         // refused it, which is the shape of fault this map exists to make impossible.
         Map.entry("repl", common(Map.ofEntries(
@@ -3978,6 +4400,31 @@ public final class KbsCli {
                            are booking, and a diff that is always loud is one nobody reads.
                            Exit 3 when nothing is recorded for this host yet: that is not a pass
                            either, it means there was nothing to compare with.
+              fields       [--as <slot>]... [--anonymous-only] [--signed-in-only] [--dry-run]
+                           [--record] [--all] [--ask-staff-only]
+                           the other census: every COLUMN of every class each caller can read,
+                           measured against what this build declares about columns. Where 'sweep'
+                           asserts nothing - no declaration says what a tier must COUNT - this one
+                           has a verdict on its FIRST run: a column refused that nothing denies is
+                           a screen about to break, and a column read that something denies is a
+                           control that has stopped working.
+                           One statement per class names every column at once, and a refusal is
+                           narrowed by halving - the server names the refused column in its OWN
+                           log and not to the client, so there is no other way down to a name.
+                           A class of 67 columns with one closed costs about seven asks.
+                           Nothing it sends can return a row: every statement is 'where id = -1',
+                           because naming every column of every table and taking one row would put
+                           a person's name, e-mail and special-needs text on the wire.
+                           It does not ask about the nine WATCHED columns, ever. A watch is not a
+                           protection: each read is logged with a running total, and that total is
+                           the evidence somebody uses to decide whether the column can be denied.
+                           Nor about the ten staff-only columns, unless --ask-staff-only: that rule
+                           is enforced on staging and only WATCHED on production, where asking
+                           would spend the same count. Both exclusions are listed in the output.
+                           Run 'sweep --record' first and this asks only the classes each caller
+                           can actually read; without an entity census it asks every class.
+                           --record makes this run the census the next one is judged against.
+                           Exit 1 on a finding or a column that moved, 2 if a statement broke.
               guest        [--audience <arm>, default front-office]
                signs in as a GUEST — the identity a booking's cart link buys, which is
                            neither a signed-in person nor nobody. The read rules govern "a caller
@@ -4048,6 +4495,19 @@ public final class KbsCli {
                            --anonymous runs with NO session (the cache is not read): it answers what a
                            signed-out visitor may read - public data, and the proof that personal data
                            is refused. It needs --server and takes no --audience.
+
+              call <endpoint> <value>... [--as <slot> | --anonymous --server <url>]
+                           calls ONE server endpoint as the caller and prints what came back - the
+                           reply, or the server's refusal sentence. Only the endpoints 'endpoints'
+                           lists are accepted, never a raw bus address: an address is an operation,
+                           and this tool calls only the ones that read. The cart read-back asks for
+                           its cart uuid at a prompt; it is never taken from the command line.
+                           Query-result rows are counted, not printed.
+              endpoints [--run] [--as <slot> | --anonymous --server <url>]
+                           lists the endpoints and what each must answer a member, a guest and a
+                           caller with no session. --run calls them all as this caller and checks
+                           each answer: the exact refusal, or a reply of the declared shape and no
+                           other key. Exit 0 when every check held, 1 when one did not.
 
             OPTIONS
               --server <url>      wss://host[:port] or http://localhost:8080. No default: a probe must say

@@ -128,6 +128,8 @@ public class VisibilityDeclarationCheck {
             Serverly\tserver\t-\tthe server reads it on a caller's behalf
             Backish\tbo\t-\tthe back office
             Openly\tpublic\t-\tthe booking pages
+            Guestly\tg\t-\ta booking's cart link
+            Memberly\tfo\t-\tthe signed-in member's pages
             Platformly\tsuper\t-\tplatform administrators only
             Theirs\treviewed\t-\tits own scope governs
             """);
@@ -223,6 +225,38 @@ public class VisibilityDeclarationCheck {
               && tiers.judgesClients("Nobodys", null)
               && !tiers.judgesClients("Platformly", bo) && tiers.judgesClients("Platformly", fo)
               && !tiers.judgesClients("Theirs", fo) && !tiers.judgesClients("Unheard", fo));
+
+        section("A guest is its own arm: a cart-link session is judged at the g tier, not as a member");
+        // ADDED 2026-12-07 with the guest slot. A guest's token is signed `fo`, so judged by its token a guest
+        // was a member, and every fo class GuestTierReadPolicy correctly refuses read as "refused though
+        // permitted" on every run -- the instrument reporting the control as the fault.
+        VisibilityDeclaration.Arm g = VisibilityDeclaration.Arm.GUEST;
+        check("the guest arm's code is g and it reaches the g tier",
+              g.code().equals("g") && VisibilityDeclaration.Arm.ofCode("g") == g
+              && g.reaches() == VisibilityDeclaration.Audience.GUEST);
+        check("a front-office session cached as the guest is the guest arm",
+              VisibilityDeclaration.Arm.codeForSession("fo", VisibilityDeclaration.Arm.GUEST_USERNAME).equals("g"));
+        check("a member's front-office session is not, and neither is a back-office one under that name",
+              VisibilityDeclaration.Arm.codeForSession("fo", "someone@example.invalid").equals("fo")
+              && VisibilityDeclaration.Arm.codeForSession("bo", VisibilityDeclaration.Arm.GUEST_USERNAME).equals("bo")
+              && VisibilityDeclaration.Arm.codeForSession(null, VisibilityDeclaration.Arm.GUEST_USERNAME) == null);
+        check("declared fo, refused to a guest: outside, the guest tier holding -- not a broken page",
+              tiers.clientVerdictFor("Memberly", false, g) == VisibilityDeclaration.ClientVerdict.CLOSED_TO_CLIENTS);
+        check("declared fo, answered a guest: the finding",
+              tiers.clientVerdictFor("Memberly", true, g) == VisibilityDeclaration.ClientVerdict.SERVED_TO_A_CLIENT);
+        check("while the same refusal to a MEMBER is the page not working",
+              tiers.clientVerdictFor("Memberly", false, fo) == VisibilityDeclaration.ClientVerdict.REFUSED_THOUGH_PERMITTED);
+        check("declared g, answered a guest: as declared; refused: the page not working",
+              tiers.clientVerdictFor("Guestly", true, g) == VisibilityDeclaration.ClientVerdict.ALLOWED_TO_A_CLIENT
+              && tiers.clientVerdictFor("Guestly", false, g) == VisibilityDeclaration.ClientVerdict.REFUSED_THOUGH_PERMITTED);
+        check("public is inside the guest tier",
+              tiers.clientVerdictFor("Openly", true, g) == VisibilityDeclaration.ClientVerdict.ALLOWED_TO_A_CLIENT);
+        check("bo and super answered a guest: findings, judged (unlike super asked by a back office)",
+              tiers.clientVerdictFor("Backish", true, g) == VisibilityDeclaration.ClientVerdict.SERVED_TO_A_CLIENT
+              && tiers.clientVerdictFor("Platformly", true, g) == VisibilityDeclaration.ClientVerdict.SERVED_TO_A_CLIENT);
+        check("and a token-bound root binds a guest as it binds a member",
+              tiny.clientVerdictFor("Keyed", false, g) == VisibilityDeclaration.ClientVerdict.CLOSED_TO_CLIENTS
+              && tiny.clientVerdictFor("Keyed", true, g) == VisibilityDeclaration.ClientVerdict.SERVED_TO_A_CLIENT);
 
         section("The audience order IS the lattice, so the next tier can rest on it");
         // Declared in the javadoc as public < g < fo < bo < super < server, and read off the ordinals by

@@ -120,6 +120,27 @@ public final class WindowCheckSupport {
         return svgOf(a).equals(svgOf(b));
     }
 
+    /**
+     * The colour a glyph was DRAWN in — the stroke of its first path.
+     *
+     * <p>Stroke and not fill: {@code Icons} outlines everything here and leaves the fill null, so a
+     * check reading {@code getFill} would read null off a correctly coloured icon and off a wrong one
+     * alike.
+     */
+    public static javafx.scene.paint.Paint inkOf(Node node) {
+        List<javafx.scene.shape.SVGPath> paths = new ArrayList<>();
+        collectPaths(node, paths);
+        return paths.isEmpty() ? null : paths.get(0).getStroke();
+    }
+
+    private static void collectPaths(Node node, List<javafx.scene.shape.SVGPath> into) {
+        if (node instanceof javafx.scene.shape.SVGPath path)
+            into.add(path);
+        if (node instanceof Parent parent)
+            for (Node child : parent.getChildrenUnmodifiable())
+                collectPaths(child, into);
+    }
+
     /** Every SVG path inside a node, in draw order. */
     public static List<String> svgOf(Node node) {
         List<String> paths = new ArrayList<>();

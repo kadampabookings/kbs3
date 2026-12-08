@@ -1,0 +1,353 @@
+package org.kadampabookings.kbs.cli.ui;
+
+import dev.webfx.stack.orm.domainmodel.DomainClass;
+import javafx.scene.Node;
+import javafx.scene.control.ComboBox;
+import javafx.scene.control.Label;
+import javafx.scene.control.ListCell;
+import javafx.scene.control.ListView;
+import javafx.scene.layout.HBox;
+import javafx.stage.Stage;
+import org.kadampabookings.kbs.cli.readscope.SweepCensus;
+import org.kadampabookings.kbs.cli.readscope.VisibilityDeclaration;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import static org.kadampabookings.kbs.cli.ui.WindowCheckSupport.check;
+import static org.kadampabookings.kbs.cli.ui.WindowCheckSupport.section;
+
+/**
+ * What a row of the Domain panel actually LOOKS like — read back off the laid-out cells.
+ *
+ * <h3>Why a suite of its own</h3>
+ *
+ * <p>{@code VisibilityMarkCheck} proves the mark for a pair is the right shape, ink and standing;
+ * every assertion there is about a value that never meets a scene graph. This one hands the real
+ * window a crafted census, lays the list out, and asks the three questions the operator has: is the
+ * padlock the colour the caller's standing deserves, did the words go, and is the row that disagrees
+ * visibly a finding. Each of those lives in the CELL FACTORY, which neither of the other suites
+ * touches: wire the row's red to the wrong branch and both of them stay green.
+ *
+ * <h3>What is pinned, since this is where a rendering decision gets its record</h3>
+ *
+ * <p>Changed on 2026-12-08 — the colour used to be the verdict:
+ *
+ * <ul>
+ *   <li>A root that ANSWERED wears an open padlock in {@code Theme.openMark()}, whether or not that
+ *       was declared; a root the server REFUSED wears a shut one in {@code Theme.shutMark()}. So a
+ *       tier's shape can be read down the column, which is what somebody opens this panel for.</li>
+ *   <li>A row whose standing is {@code NOT_AS_DECLARED} takes {@code Theme.problemRow()} as its
+ *       background and a bold class name. The bold is not decoration: red/green is the worst pair to
+ *       carry meaning alone, and the agreement no longer has a shape of its own.</li>
+ *   <li>The words beside the padlock go ONLY for a refusal BY THE TIER that was also declared —
+ *       {@code refused:no_session} and {@code refused:*_tier}. {@code denied}, {@code token bound},
+ *       {@code absent}, a word this build does not know, and every refusal that is a FINDING keep
+ *       their words, because each says something the "Mask for" selector does not.</li>
+ * </ul>
+ *
+ * <p>Laid out by {@code snapshot}, as {@code SweepTableIconCheck} explains: a ListView builds its
+ * cells in its skin's layout, so without one this would read an empty list as a missing row.
+ *
+ * @author Claude Code
+ */
+public final class DomainRowCheck {
+
+    public static void main(String[] args) {
+        WindowCheckSupport.run("DomainRowCheck", DomainRowCheck::checks);
+    }
+
+    private static final long WHEN = 1_765_000_000_000L;
+
+    private static void checks() throws Exception {
+        KbsCliUiApplication app = new KbsCliUiApplication();
+        Stage stage = new Stage();
+        app.start(stage);
+        stage.show();
+
+        VisibilityDeclaration declaration =
+            (VisibilityDeclaration) WindowCheckSupport.field(app, "declaration");
+        ListView<?> list = WindowCheckSupport.classList(stage.getScene().getRoot());
+        @SuppressWarnings("unchecked")
+        ComboBox<String> caller =
+            (ComboBox<String>) WindowCheckSupport.callerCombo(stage.getScene().getRoot());
+        check("the window holds a declaration, a class list and a caller selector",
+              declaration != null && list != null && caller != null);
+        if (declaration == null || list == null || caller == null)
+            return;
+
+        // THE DECLARATION'S OWN ROOTS, not names typed here. A check that spelled "Event" would turn
+        // red the day somebody reclassified it, which is a fact about the classification and not about
+        // the cell this suite is for.
+        List<String> publics = roots(declaration,
+            entry -> entry.read() == VisibilityDeclaration.Audience.PUBLIC);
+        // SHUT TO A VISITOR is every tier above public except `reviewed`, which has no expectation to
+        // disagree with. Not `none` alone: this panel's own classification has one `none` root left,
+        // so a check that asked for four would have been asserting about the classification.
+        List<String> shuts = roots(declaration,
+            entry -> entry.read() != VisibilityDeclaration.Audience.PUBLIC
+                     && entry.read() != VisibilityDeclaration.Audience.REVIEWED);
+        check("the declaration offers at least two public roots and four shut ones: "
+              + publics.size() + " public, " + shuts.size() + " shut",
+              publics.size() >= 2 && shuts.size() >= 4);
+        if (publics.size() < 2 || shuts.size() < 4)
+            return;
+
+        // Six rows, one per state the cell can be in. Named for what each one IS so a failure reads
+        // as a sentence rather than as an index.
+        String openAsDeclared = publics.get(0);
+        String refusedThoughPublic = publics.get(1);
+        String shutAsDeclared = shuts.get(0);
+        String openThoughShut = shuts.get(1);
+        String deniedNotByTheTier = shuts.get(2);
+        String neverMeasured = shuts.get(3);
+
+        Map<String, SweepCensus.Answer> crafted = new LinkedHashMap<>();
+        crafted.put(key(openAsDeclared), SweepCensus.Answer.counted(12, WHEN));
+        crafted.put(key(refusedThoughPublic),
+                    SweepCensus.Answer.unanswered("refused:no_session", WHEN));
+        crafted.put(key(shutAsDeclared),
+                    SweepCensus.Answer.unanswered("refused:guest_tier", WHEN));
+        crafted.put(key(openThoughShut), SweepCensus.Answer.counted(49_667, WHEN));
+        crafted.put(key(deniedNotByTheTier),
+                    SweepCensus.Answer.unanswered("refused:client_read_denied", WHEN));
+
+        @SuppressWarnings("unchecked")
+        Map<String, SweepCensus.Answer> census =
+            (Map<String, SweepCensus.Answer>) WindowCheckSupport.field(app, "census");
+        census.clear();
+        census.putAll(crafted);
+        caller.getSelectionModel().select(KbsCliUiApplication.VISITOR_ITEM);
+
+        List<String> wanted = List.of(openAsDeclared, refusedThoughPublic, shutAsDeclared,
+                                      openThoughShut, deniedNotByTheTier, neverMeasured);
+        List<DomainClass> rows = new ArrayList<>();
+        for (Object item : list.getItems())
+            if (item instanceof DomainClass domainClass
+                && wanted.contains(domainClass.getName()))
+                rows.add(domainClass);
+        check("all six roots are in the model's class list: " + rows.size() + " of 6",
+              rows.size() == 6);
+        if (rows.size() != 6)
+            return;
+        @SuppressWarnings("unchecked")
+        ListView<DomainClass> classes = (ListView<DomainClass>) list;
+        classes.getItems().setAll(rows);
+        // FORCES CSS AND LAYOUT. Without it the list holds items and no cells at all.
+        stage.getScene().getRoot().snapshot(null, null);
+
+        Map<String, ListCell<?>> drawn = cellsByName(classes);
+        check("the list built a cell for each of the six once laid out: " + drawn.keySet().size(),
+              drawn.size() == 6);
+        if (drawn.size() != 6)
+            return;
+
+        section("The padlock says OPEN or SHUT, and says it for the row that disagrees too");
+        check("a root that answered as declared is an open padlock in the open ink",
+              Theme.openMark().equals(inkOf(drawn.get(openAsDeclared))));
+        check("a root the server refused as declared is a shut padlock in the shut red",
+              Theme.shutMark().equals(inkOf(drawn.get(shutAsDeclared))));
+        // THE CHANGE, in one assertion. Before 2026-12-08 this row's ink was the "bad" red because
+        // the colour carried the verdict; a check that only asserted "red somewhere" would have
+        // passed on both designs.
+        check("a root that answered though it is declared shut is STILL the open ink — the glyph"
+              + " reports what was read, not whether it was allowed",
+              Theme.openMark().equals(inkOf(drawn.get(openThoughShut))));
+        check("and a public root the server refused is STILL the shut red, finding or not",
+              Theme.shutMark().equals(inkOf(drawn.get(refusedThoughPublic))));
+        check("a root nothing measured is neither: it keeps the muted ink",
+              Theme.mutedMark().equals(inkOf(drawn.get(neverMeasured))));
+        check("so open and shut differ in SHAPE as well as in colour, which is what carries the"
+              + " column for a reader who cannot tell the two apart",
+              !WindowCheckSupport.sameShape(glyphOf(drawn.get(openAsDeclared)),
+                                            glyphOf(drawn.get(shutAsDeclared))));
+
+        section("A disagreement is the whole row, and it is not red alone");
+        check("the row that answered though declared shut is painted " + Theme.problemRow(),
+              drawn.get(openThoughShut).getStyle().contains(Theme.problemRow()));
+        check("so is the public root that was refused — the opposite finding, marked the same way",
+              drawn.get(refusedThoughPublic).getStyle().contains(Theme.problemRow()));
+        check("a row that agrees carries no background of its own",
+              drawn.get(openAsDeclared).getStyle().isEmpty()
+              && drawn.get(shutAsDeclared).getStyle().isEmpty());
+        check("nor does an unmeasured one — 'not compared' must not read as 'wrong'",
+              drawn.get(neverMeasured).getStyle().isEmpty());
+        check("the class name goes BOLD on a finding, so the two states never differ by colour alone",
+              nameOf(drawn.get(openThoughShut)).getStyle().contains("bold")
+              && nameOf(drawn.get(refusedThoughPublic)).getStyle().contains("bold"));
+        check("and stays plain on a row that agrees",
+              !nameOf(drawn.get(openAsDeclared)).getStyle().contains("bold"));
+
+        section("The words go only where the selector above already says it");
+        check("a tier refusal that was declared drops its words: the padlock and the `Mask for`"
+              + " selector have said it twice already",
+              recordedOf(drawn.get(shutAsDeclared)).getText().isEmpty());
+        // THE LIMIT OF THAT RULE, and the reason it is two conditions and not one. The same outcome
+        // word on a row that is a FINDING keeps its words: dropping them would leave a red row whose
+        // only account of itself is a padlock.
+        check("the SAME outcome on a public root keeps its words, because there it is the finding",
+              recordedOf(drawn.get(refusedThoughPublic)).getText().contains("no session"));
+        check("`denied` keeps its words — the client read deny list is not the tier, and the"
+              + " selector does not say it",
+              "denied".equals(recordedOf(drawn.get(deniedNotByTheTier)).getText()));
+        check("a number is never dropped: it is the record, and on a finding it is the evidence",
+              "12".equals(recordedOf(drawn.get(openAsDeclared)).getText())
+              && "49,667".equals(recordedOf(drawn.get(openThoughShut)).getText()));
+        check("and a pair nothing measured still says so rather than going blank like a quiet row",
+              "—".equals(recordedOf(drawn.get(neverMeasured)).getText()));
+        check("the number is muted on a row that agrees and plain on one that does not — painting a"
+              + " MEASUREMENT red would assert the measurement is what is wrong",
+              recordedOf(drawn.get(openAsDeclared)).getStyle().contains(Theme.muted())
+              && !recordedOf(drawn.get(openThoughShut)).getStyle().contains(Theme.muted()));
+
+        section("The padlocks are a column, whatever the answer beside them is");
+        // WHY THIS IS AN ASSERTION AND NOT A GLANCE. The glyph used to come BEFORE the answer, so its
+        // x was wherever that answer's width left it; once a declared tier refusal stopped carrying
+        // words, "" against "refused: no session" was a 115px step and the column staggered. These six
+        // rows carry an empty answer, a number, a short word and a long sentence between them, which
+        // is the whole range the panel can show.
+        double x = glyphXOf(drawn.get(openAsDeclared));
+        check("a row with no words puts its padlock where a row with a number does",
+              Math.abs(glyphXOf(drawn.get(shutAsDeclared)) - x) < 0.5);
+        check("and so does the longest sentence the column can hold, on a finding at that",
+              Math.abs(glyphXOf(drawn.get(refusedThoughPublic)) - x) < 0.5);
+        check("and a one-word outcome, and a row nothing measured",
+              Math.abs(glyphXOf(drawn.get(deniedNotByTheTier)) - x) < 0.5
+              && Math.abs(glyphXOf(drawn.get(neverMeasured)) - x) < 0.5);
+        ListCell<?> finding = drawn.get(openThoughShut);
+        check("the padlock LEADS the row — it is read against the class name, which is what this"
+              + " panel is a list of, and it is the one position that lines up without a spacer",
+              rowOf(finding).getChildren().indexOf(glyphOf(finding)) == 0);
+        // THE SPACER'S OWN JOB, and the glyph's position no longer proves it. With the padlock first
+        // its x is straight by construction, so the assertion above would pass on a row whose ANSWER
+        // was ragged -- which is the half the spacer is actually there for.
+        check("the answers end at one x as well, which is what the spacer between them does",
+              Math.abs(answerRightOf(drawn.get(shutAsDeclared))
+                       - answerRightOf(drawn.get(openThoughShut))) < 0.5
+              && Math.abs(answerRightOf(drawn.get(refusedThoughPublic))
+                          - answerRightOf(drawn.get(neverMeasured))) < 0.5);
+        check("and the class names therefore start at one x too, however wide the answer is",
+              Math.abs(nameOf(drawn.get(shutAsDeclared)).localToScene(
+                           nameOf(drawn.get(shutAsDeclared)).getBoundsInLocal()).getMinX()
+                       - nameOf(drawn.get(refusedThoughPublic)).localToScene(
+                           nameOf(drawn.get(refusedThoughPublic)).getBoundsInLocal()).getMinX())
+              < 0.5);
+
+        section("The tooltip still carries the sentence the picture drops");
+        check("a quiet row is not a silent one — its tooltip says what was declared and what"
+              + " happened",
+              drawn.get(shutAsDeclared).getTooltip() != null
+              && drawn.get(shutAsDeclared).getTooltip().getText().contains("refused"));
+
+        section("A recycled cell carries nothing onto the next row");
+        // THE ONE BUG A BACKGROUND INTRODUCES, and the reason the empty branch clears the style as
+        // well as the graphic. A ListCell is reused down the list as it scrolls, so a red set on a
+        // finding and never cleared would paint whichever row — or whichever blank — landed in that
+        // cell next. Every one of these cells has just held a finding.
+        List<DomainClass> agreeing = new ArrayList<>();
+        for (DomainClass row : rows)
+            if (row.getName().equals(openAsDeclared) || row.getName().equals(shutAsDeclared))
+                agreeing.add(row);
+        classes.getItems().setAll(agreeing);
+        stage.getScene().getRoot().snapshot(null, null);
+        List<ListCell<?>> reused = new ArrayList<>();
+        for (Node node : classes.lookupAll(".list-cell"))
+            if (node instanceof ListCell<?> cell)
+                reused.add(cell);
+        check("the two rows that remain are both found again after the swap: " + reused.size()
+              + " cells in all", cellsByName(classes).size() == 2);
+        check("and not one cell in the list is still painted — filled or empty: " + reused.size()
+              + " checked",
+              !reused.isEmpty() && reused.stream().allMatch(cell -> cell.getStyle().isEmpty()));
+
+    }
+
+    /**
+     * The declaration's own roots matching a rule, in a fixed order so two runs pick the same ones.
+     *
+     * <p>Token-bound roots are left out whatever their audience: for those a refusal is the rule
+     * working and an ANSWER is the finding, so one picked as "a public root" would read backwards.
+     */
+    private static List<String> roots(VisibilityDeclaration declaration,
+                                      java.util.function.Predicate<VisibilityDeclaration.Entry> rule) {
+        return declaration.declaredClasses().stream().sorted()
+            .filter(name -> declaration.entryFor(name).bounded()
+                            != VisibilityDeclaration.Bounded.TOKEN)
+            .filter(name -> rule.test(declaration.entryFor(name)))
+            .toList();
+    }
+
+    /** The census key for the caller with no session, spelled as the window spells it. */
+    private static String key(String entity) throws Exception {
+        java.lang.reflect.Method method =
+            KbsCliUiApplication.class.getDeclaredMethod("anonymousKeyFor", String.class);
+        method.setAccessible(true);
+        return (String) method.invoke(null, entity);
+    }
+
+    /** The laid-out cells, by the root each one is showing. */
+    private static Map<String, ListCell<?>> cellsByName(ListView<DomainClass> list) {
+        Map<String, ListCell<?>> found = new LinkedHashMap<>();
+        for (Node node : list.lookupAll(".list-cell"))
+            if (node instanceof ListCell<?> cell && cell.getItem() instanceof DomainClass item)
+                found.put(item.getName(), cell);
+        return found;
+    }
+
+    /** A cell's row box: glyph, name, spacer, recorded answer — the glyph FIRST, which is the point. */
+    private static HBox rowOf(ListCell<?> cell) {
+        return (HBox) cell.getGraphic();
+    }
+
+    /** The class name: the FIRST label, the recorded answer being the last. Found by what it is, for
+     *  the reason {@link #glyphOf} gives. */
+    private static Label nameOf(ListCell<?> cell) {
+        return labelsOf(cell).get(0);
+    }
+
+    /**
+     * The glyph, found by what it IS and not by where it sits.
+     *
+     * <p>By position, every assertion in this file would break at once the day somebody reordered the
+     * row — and the failures would all read "the ink is wrong", which is a diagnosis of the wrong
+     * thing. Found by its paths, a reorder fails exactly the assertions about the order.
+     */
+    private static Node glyphOf(ListCell<?> cell) {
+        for (Node child : rowOf(cell).getChildren())
+            if (!WindowCheckSupport.svgOf(child).isEmpty())
+                return child;
+        return null;
+    }
+
+    /** The recorded answer: the LAST label, the class name being the first. */
+    private static Label recordedOf(ListCell<?> cell) {
+        List<Label> labels = labelsOf(cell);
+        return labels.get(labels.size() - 1);
+    }
+
+    private static List<Label> labelsOf(ListCell<?> cell) {
+        List<Label> labels = new ArrayList<>();
+        for (Node child : rowOf(cell).getChildren())
+            if (child instanceof Label label)
+                labels.add(label);
+        return labels;
+    }
+
+    /** Where a row's recorded answer ENDS, which is the other thing the spacer has to keep straight. */
+    private static double answerRightOf(ListCell<?> cell) {
+        Label recorded = recordedOf(cell);
+        return recorded.localToScene(recorded.getBoundsInLocal()).getMaxX();
+    }
+
+    /** Where a row's padlock was actually drawn, in the window's own coordinates. */
+    private static double glyphXOf(ListCell<?> cell) {
+        Node glyph = glyphOf(cell);
+        return glyph.localToScene(glyph.getBoundsInLocal()).getMinX();
+    }
+
+    private static javafx.scene.paint.Paint inkOf(ListCell<?> cell) {
+        return WindowCheckSupport.inkOf(glyphOf(cell));
+    }
+}

@@ -183,6 +183,13 @@ public final class VisibilityDeclaration {
      * turn every super-declared root into a verdict about a guess.
      */
     public enum Arm {
+        /**
+         * A guest: the cart-keyed principal, signed in through a booking's cart link. Its token is signed
+         * {@code fo} like a member's, so the token alone cannot tell the two apart — {@link #codeForSession}
+         * does, from how the session was obtained. Judged as a member, every {@code fo} class the guest tier
+         * correctly refuses read as a finding on every run.
+         */
+        GUEST("g", Audience.GUEST),
         /** A signed-in front-office member. */
         FRONT_OFFICE("fo", Audience.FRONT_OFFICE),
         /** A back-office session, super administrator or not. */
@@ -204,6 +211,25 @@ public final class VisibilityDeclaration {
         /** The widest declared tier this arm is KNOWN to be inside. */
         public Audience reaches() {
             return reaches;
+        }
+
+        /**
+         * The username a guest session is cached under. Written by the cart sign-in path itself
+         * ({@code KbsCli.guestLogin}, {@code GUEST_CALLER}), never typed by the operator, and never an
+         * account's: an account's username is an e-mail address.
+         */
+        public static final String GUEST_USERNAME = "guest";
+
+        /**
+         * The arm code to judge and record a cached session by: its token's code, except that a
+         * front-office session obtained through a cart link is a GUEST. One rule for the terminal sweep and
+         * the window, so the two cannot disagree about who a slot is.
+         *
+         * @param tokenCode the code the server signed into the token ({@code fo}/{@code bo})
+         * @param username  the cache entry's username
+         */
+        public static String codeForSession(String tokenCode, String username) {
+            return FRONT_OFFICE.code.equals(tokenCode) && GUEST_USERNAME.equals(username) ? GUEST.code : tokenCode;
         }
 
         /** The arm this code names, or null when it names none — an unrecorded arm included. */

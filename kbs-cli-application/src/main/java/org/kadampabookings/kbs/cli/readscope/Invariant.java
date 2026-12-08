@@ -376,6 +376,69 @@ public enum Invariant {
                                           + ". Nothing authenticated this run: whatever these rows hold is"
                                           + " readable by anyone who can reach the bus.");
         }
+    },
+
+    /**
+     * {@code scoped = 0} for a statement that selects only rows belonging to NOBODY on the caller's account.
+     *
+     * <p>The member arm's row rules, judged without a baseline. {@link #OWN_ROWS_ONLY} needs the unscoped
+     * figure, and no front-office run can record one: every front-office session resolves to MEMBER, and the
+     * one unscoped caller, a platform super administrator, is a back-office session the planner rightly will
+     * not ask a front-office probe. So the probe carries the complement in its own WHERE — "rows whose booking
+     * is not one of my account's", written from {@code CALLER_ACCOUNT} with subqueries, never from the scope's
+     * own expression — and the server's scope must leave none of them. Zero is then the whole expectation,
+     * as it is for {@link #NOTHING_WITHOUT_A_SESSION}, and any number above it is the finding.
+     *
+     * <p>Written with {@code in (select …)} rather than a navigated path on purpose: a path in a WHERE joins
+     * the navigated table, and a joined table may carry its own scope, which would drop exactly the rows this
+     * counts and read as a pass while the root leaked.
+     *
+     * <p><b>A refusal is NOT a pass here</b>, the opposite of the no-session relation. A member refused one of
+     * these roots is the page not working (the tier lets a member read all six), and a refusal carries no
+     * count to judge, so it is reported unevaluated — loudly — rather than green.
+     *
+     * <p>Attach it only to a signed-in front-office probe whose statement selects that complement. The
+     * query-shape probes also ask it of a GUEST (whose token is front-office too), with a complement that
+     * counts the guest's cart as what it owns; the row-rule probes stay member-only.
+     */
+    NOTHING_OUTSIDE_MY_ACCOUNT("a caller reads no row outside their account (a guest: outside their cart)") {
+        @Override
+        public Verdict evaluate(Measurement measurement) {
+            if (measurement.refused())
+                return Verdict.notEvaluated(this, "refused"
+                    + (measurement.refusal() == null ? "" : " " + measurement.refusal().because())
+                    + " — a member may read this class, so a refusal is the page not working, and it carries"
+                    + " no count to judge");
+            if (measurement.scopedCount() == 0)
+                return Verdict.holds(this, "0 — every row this caller can read is their own (account, or a guest's cart)");
+            return Verdict.violated(this, "this caller read " + measurement.scopedCount() + " row(s) outside"
+                                          + " their account (a guest: outside their cart). The member or guest"
+                                          + " row rule is not restricting this root.");
+        }
+    },
+
+    /**
+     * Refused by the compiler's CTE-path rule, and by nothing else.
+     *
+     * <p>For a statement that follows a dot path from a column a client CTE's body made up (an alias, a literal,
+     * a union's positional column). Answered, it is the H-16 escape: the join lands on a row the CALLER chose,
+     * and a class reached by a join carries no scope of its own. Any other refusal proves nothing about this
+     * rule, so it is unevaluated -- the tier may refuse the CTE body's class first, which says nothing about
+     * the path.
+     */
+    CTE_PATH_REFUSED("a path from a column a CTE made up is refused by the compiler") {
+        @Override
+        public Verdict evaluate(Measurement measurement) {
+            if (!measurement.refused())
+                return Verdict.violated(this, "ANSWERED " + measurement.scopedCount() + ". A path followed from"
+                    + " a column the CTE's body made up compiled, so the join landed on a row the caller chose."
+                    + " The server predates webfx-stack 93b43d55, or the rule no longer fires for this shape.");
+            ReadPolicy.Refusal why = measurement.refusal();
+            if (why == ReadPolicy.Refusal.CTE_PATH)
+                return Verdict.holds(this, "refused by the compiler's CTE-path rule");
+            return Verdict.notEvaluated(this, "refused" + (why == null ? "" : " " + why.because())
+                + ", not by the CTE-path rule, so nothing about it was proven");
+        }
     };
 
     private final String statement;
@@ -404,7 +467,8 @@ public enum Invariant {
         return switch (this) {
             case NEVER_WIDER, EQUAL_WHERE_GRANTED, OWN_ROWS_ONLY, UNCHANGED_FOR_EVERY_CALLER -> true;
             case EMPTY_WHERE_NOT_GRANTED, BOUNDED_READ_STILL_ANSWERS, REFUSED_WITHOUT_A_SESSION,
-                 NOTHING_WITHOUT_A_SESSION, REFUSED_FOR_EVERY_CALLER, SERVED_WHERE_NO_RULE_FORBIDS -> false;
+                 NOTHING_WITHOUT_A_SESSION, REFUSED_FOR_EVERY_CALLER, SERVED_WHERE_NO_RULE_FORBIDS,
+                 NOTHING_OUTSIDE_MY_ACCOUNT, CTE_PATH_REFUSED -> false;
         };
     }
 
