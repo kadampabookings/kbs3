@@ -1331,10 +1331,19 @@ public final class KbsCliUiApplication extends Application {
                 // The spacer is what makes them line up, which is the whole point of showing them here.
                 Region gap = new Region();
                 HBox.setHgrow(gap, Priority.ALWAYS);
-                // The mark sits with the number and not with the name, because the pair is one
-                // statement -- "expected closed, read 49,667" -- and a glyph at the far left would be
-                // read against the class name instead.
-                HBox row = new HBox(4, name, gap, mark.glyph(), recorded);
+                // THE PADLOCK FIRST, which is the one position in this row that needs no spacer to
+                // line up. It sat between the name and the answer until 2026-12-08, where its x was
+                // whatever the answer's width left it -- and once a declared tier refusal stopped
+                // carrying words, the step between "" and "refused: no session" was 115px and the
+                // column visibly staggered. The glyph is what gets scanned down 137 rows, so it is
+                // what has to line up.
+                //
+                // It is read against the CLASS NAME there, and an earlier note in this place argued
+                // that against the position. The pair is one statement either way -- "Person, open,
+                // 49,667" -- and leading with the lock is how every file browser states the same
+                // thing; what the panel is a list of is roots, not answers. The answer still lines up
+                // on its own, right-aligned against the cell's edge by the spacer.
+                HBox row = new HBox(4, mark.glyph(), name, gap, recorded);
                 row.setAlignment(Pos.CENTER_LEFT);
                 setText(null);
                 setGraphic(row);

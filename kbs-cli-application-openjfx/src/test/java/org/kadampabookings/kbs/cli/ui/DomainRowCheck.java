@@ -202,6 +202,39 @@ public final class DomainRowCheck {
               recordedOf(drawn.get(openAsDeclared)).getStyle().contains(Theme.muted())
               && !recordedOf(drawn.get(openThoughShut)).getStyle().contains(Theme.muted()));
 
+        section("The padlocks are a column, whatever the answer beside them is");
+        // WHY THIS IS AN ASSERTION AND NOT A GLANCE. The glyph used to come BEFORE the answer, so its
+        // x was wherever that answer's width left it; once a declared tier refusal stopped carrying
+        // words, "" against "refused: no session" was a 115px step and the column staggered. These six
+        // rows carry an empty answer, a number, a short word and a long sentence between them, which
+        // is the whole range the panel can show.
+        double x = glyphXOf(drawn.get(openAsDeclared));
+        check("a row with no words puts its padlock where a row with a number does",
+              Math.abs(glyphXOf(drawn.get(shutAsDeclared)) - x) < 0.5);
+        check("and so does the longest sentence the column can hold, on a finding at that",
+              Math.abs(glyphXOf(drawn.get(refusedThoughPublic)) - x) < 0.5);
+        check("and a one-word outcome, and a row nothing measured",
+              Math.abs(glyphXOf(drawn.get(deniedNotByTheTier)) - x) < 0.5
+              && Math.abs(glyphXOf(drawn.get(neverMeasured)) - x) < 0.5);
+        ListCell<?> finding = drawn.get(openThoughShut);
+        check("the padlock LEADS the row — it is read against the class name, which is what this"
+              + " panel is a list of, and it is the one position that lines up without a spacer",
+              rowOf(finding).getChildren().indexOf(glyphOf(finding)) == 0);
+        // THE SPACER'S OWN JOB, and the glyph's position no longer proves it. With the padlock first
+        // its x is straight by construction, so the assertion above would pass on a row whose ANSWER
+        // was ragged -- which is the half the spacer is actually there for.
+        check("the answers end at one x as well, which is what the spacer between them does",
+              Math.abs(answerRightOf(drawn.get(shutAsDeclared))
+                       - answerRightOf(drawn.get(openThoughShut))) < 0.5
+              && Math.abs(answerRightOf(drawn.get(refusedThoughPublic))
+                          - answerRightOf(drawn.get(neverMeasured))) < 0.5);
+        check("and the class names therefore start at one x too, however wide the answer is",
+              Math.abs(nameOf(drawn.get(shutAsDeclared)).localToScene(
+                           nameOf(drawn.get(shutAsDeclared)).getBoundsInLocal()).getMinX()
+                       - nameOf(drawn.get(refusedThoughPublic)).localToScene(
+                           nameOf(drawn.get(refusedThoughPublic)).getBoundsInLocal()).getMinX())
+              < 0.5);
+
         section("The tooltip still carries the sentence the picture drops");
         check("a quiet row is not a silent one — its tooltip says what was declared and what"
               + " happened",
@@ -263,21 +296,55 @@ public final class DomainRowCheck {
         return found;
     }
 
-    /** A cell's row box: name, spacer, glyph, recorded answer. */
+    /** A cell's row box: glyph, name, spacer, recorded answer — the glyph FIRST, which is the point. */
     private static HBox rowOf(ListCell<?> cell) {
         return (HBox) cell.getGraphic();
     }
 
+    /** The class name: the FIRST label, the recorded answer being the last. Found by what it is, for
+     *  the reason {@link #glyphOf} gives. */
     private static Label nameOf(ListCell<?> cell) {
-        return (Label) rowOf(cell).getChildren().get(0);
+        return labelsOf(cell).get(0);
     }
 
+    /**
+     * The glyph, found by what it IS and not by where it sits.
+     *
+     * <p>By position, every assertion in this file would break at once the day somebody reordered the
+     * row — and the failures would all read "the ink is wrong", which is a diagnosis of the wrong
+     * thing. Found by its paths, a reorder fails exactly the assertions about the order.
+     */
     private static Node glyphOf(ListCell<?> cell) {
-        return rowOf(cell).getChildren().get(2);
+        for (Node child : rowOf(cell).getChildren())
+            if (!WindowCheckSupport.svgOf(child).isEmpty())
+                return child;
+        return null;
     }
 
+    /** The recorded answer: the LAST label, the class name being the first. */
     private static Label recordedOf(ListCell<?> cell) {
-        return (Label) rowOf(cell).getChildren().get(3);
+        List<Label> labels = labelsOf(cell);
+        return labels.get(labels.size() - 1);
+    }
+
+    private static List<Label> labelsOf(ListCell<?> cell) {
+        List<Label> labels = new ArrayList<>();
+        for (Node child : rowOf(cell).getChildren())
+            if (child instanceof Label label)
+                labels.add(label);
+        return labels;
+    }
+
+    /** Where a row's recorded answer ENDS, which is the other thing the spacer has to keep straight. */
+    private static double answerRightOf(ListCell<?> cell) {
+        Label recorded = recordedOf(cell);
+        return recorded.localToScene(recorded.getBoundsInLocal()).getMaxX();
+    }
+
+    /** Where a row's padlock was actually drawn, in the window's own coordinates. */
+    private static double glyphXOf(ListCell<?> cell) {
+        Node glyph = glyphOf(cell);
+        return glyph.localToScene(glyph.getBoundsInLocal()).getMinX();
     }
 
     private static javafx.scene.paint.Paint inkOf(ListCell<?> cell) {
