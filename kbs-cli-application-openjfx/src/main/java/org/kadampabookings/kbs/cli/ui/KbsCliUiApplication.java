@@ -40,6 +40,7 @@ import javafx.application.Application;
 import javafx.application.Platform;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.SimpleBooleanProperty;
+import javafx.beans.property.SimpleObjectProperty;
 import javafx.beans.property.SimpleStringProperty;
 import javafx.geometry.Insets;
 import javafx.scene.Scene;
@@ -1231,13 +1232,20 @@ public final class KbsCliUiApplication extends Application {
         filter.setPromptText("filter classes…");
         classes.setPlaceholder(new Label("The domain model is not loaded."));
 
-        // The same four columns the terminal's `describe` prints, spelled by the same code, so the two
-        // front ends cannot come to disagree about what a field is called or what type it has.
-        int[] widths = {120, 120, 70, 90};
+        // Three of the four columns the terminal's `describe` prints, spelled by the same code, so the
+        // two front ends cannot come to disagree about what a field is called or what type it has.
+        //
+        // THE FOURTH IS THE SQL COLUMN NAME, and it is not shown here. What you write in DQL is the
+        // field name beside it, so `column` is a second spelling of the same thing on every row that
+        // follows the convention and a quarter of a 330px pane either way. The terminal keeps it: it
+        // has the width, and there a grid is what somebody reads a schema out of. The name is still
+        // READ here -- it is what the deny list names, and the padlock below is looked up by it.
+        int[] shown = {0, 2, 3};
+        int[] widths = {120, 70, 90};
         List<TableColumn<DomainField, String>> built = new java.util.ArrayList<>();
-        for (int c = 0; c < DomainModelDescription.FIELD_HEADERS.length; c++) {
-            int index = c;
-            TableColumn<DomainField, String> cell = new TableColumn<>(DomainModelDescription.FIELD_HEADERS[c]);
+        for (int c = 0; c < shown.length; c++) {
+            int index = shown[c];
+            TableColumn<DomainField, String> cell = new TableColumn<>(DomainModelDescription.FIELD_HEADERS[index]);
             cell.setCellValueFactory(f -> new SimpleStringProperty(
                 DomainModelDescription.describe(f.getValue())[index]));
             cell.setPrefWidth(widths[c]);
@@ -1248,7 +1256,14 @@ public final class KbsCliUiApplication extends Application {
         // list, so adding them one at a time would stretch the first to fill the pane and starve the
         // rest. This loop escapes that today only because the policy is set on the next line rather than
         // before it — which is not a thing to leave resting on the order of two statements.
+        fields.getColumns().add(fieldLockColumn());
         fields.getColumns().addAll(built);
+        // BY NAME, and as a real sort order rather than a sorted copy of the list: the header carries
+        // the arrow, so the order is visible and somebody who wants the model's own order can take it
+        // back by clicking. A class holds its fields in the order KBS2's script declares them, which
+        // is neither alphabetical nor stable across a regeneration -- fine for `describe`, where you
+        // read the whole thing, and wrong for 67 fields you are hunting one name in.
+        fields.getSortOrder().add(built.get(0));
         // Divided among the four rather than left at their preferred widths: this pane is a third of the
         // window, the four together want more than that, and a SplitPane CLIPS what does not fit rather
         // than shrinking it. Unconstrained, 'type' and the foreign class were simply off the edge.
@@ -1260,6 +1275,13 @@ public final class KbsCliUiApplication extends Application {
             fields.getItems().clear();
             if (is != null)
                 fields.getItems().addAll(is.getFields());
+            // SORTED BY HAND, because a TableView does not sort itself when its ITEMS change: sort()
+            // runs on a change to the sort order, the sort type or a comparator, and nothing else.
+            // Without this line the first class picked came out in name order (the table was sorted
+            // when the column was added, with nothing in it) and every class after it came out in
+            // the model's order -- which is the worst of the two, since the column header goes on
+            // claiming a sort that is no longer there.
+            fields.sort();
         });
         // Double-click writes a statement rather than running one: the operator reads it before it goes to
         // a server, which is the habit this tool wants — especially the one pointed at production.
@@ -1428,6 +1450,10 @@ public final class KbsCliUiApplication extends Application {
                 censusCallerWanted = null;
             sayCensusLegend();
             classes.refresh();
+            // AND THE FIELDS, whose padlocks are their class's: the caller changed under them too, and
+            // a half-repainted panel is worse than one that does not repaint at all -- Person's fields
+            // would be answering about the guest while Person itself answered about the member.
+            fields.refresh();
         });
 
         VBox box = new VBox(6, filter, browserSplit, callerRow, censusLegend, censusNote, caveat,
@@ -1445,6 +1471,72 @@ public final class KbsCliUiApplication extends Application {
         caveat.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
         VBox.setVgrow(browserSplit, Priority.ALWAYS);
         return box;
+    }
+
+    /**
+     * The field table's padlock: what the caller in the selector may read of THIS column.
+     *
+     * <h3>What it adds to the class's padlock, which is most of what it says</h3>
+     *
+     * <p>Read scope is declared per root, so a field's answer is its class's answer — the column is a
+     * row of the same padlock repeated, and that repetition is the point: the handful of columns that
+     * differ differ visibly. A column in the client read deny list is shut on a class the caller reads
+     * freely, which is the one rule in this build that names a column and the one thing this column
+     * can show that the one above it cannot. {@link VisibilityMark#ofField} holds the rule and its
+     * caveats; nothing is decided here.
+     *
+     * <h3>First, narrow, and not sortable</h3>
+     *
+     * <p>First for the reason the class list's is first — the glyph is what gets scanned down a column
+     * and it lines up without a spacer there. Pinned to one width by min/pref/max together with
+     * {@code setResizable(false)}, because the constrained resize policy hands the pane's slack to
+     * every resizable column and would make a 13px padlock a quarter of the table. Not sortable: the
+     * header is blank, so a click on it would reorder the table with nothing on screen saying why.
+     */
+    private TableColumn<DomainField, DomainField> fieldLockColumn() {
+        TableColumn<DomainField, DomainField> lock = new TableColumn<>("");
+        lock.setCellValueFactory(f -> new SimpleObjectProperty<>(f.getValue()));
+        lock.setSortable(false);
+        lock.setResizable(false);
+        lock.setMinWidth(24);
+        lock.setPrefWidth(24);
+        lock.setMaxWidth(24);
+        lock.setCellFactory(column -> new TableCell<>() {
+            @Override
+            protected void updateItem(DomainField item, boolean empty) {
+                super.updateItem(item, empty);
+                if (empty || item == null) {
+                    setGraphic(null);
+                    setTooltip(null);
+                    return;
+                }
+                VisibilityMark.Mark mark = fieldMark(item);
+                setGraphic(mark.glyph());
+                setTooltip(new Tooltip(mark.sentence()));
+            }
+        });
+        return lock;
+    }
+
+    /**
+     * One field as the chosen caller, built from its OWN class rather than from the selection.
+     *
+     * <p>The two are the same thing today — the table holds the selected class's fields — and asking
+     * the field is what keeps them the same thing. A cell that read the selection would draw the new
+     * class's padlocks beside the old class's fields for however long the two were out of step, which
+     * is the kind of wrong that is invisible because it is briefly right.
+     *
+     * <p>Recomputed per cell, not cached: it is two map lookups and a string, there are 67 fields in
+     * the widest class in the model, and a cache here would be a second copy of the census to keep in
+     * step with the server box, the caller box and the sweep that rewrites the file underneath.
+     */
+    private VisibilityMark.Mark fieldMark(DomainField field) {
+        DomainClass owner = field.getDomainClass();
+        String caller = chosenCaller();
+        SweepCensus.Answer answer = census.get(keyFor(owner.getName(), caller));
+        VisibilityMark.Mark classMark = VisibilityMark.of(
+            declaration, owner.getName(), caller, censusArmFor(caller, answer), answer);
+        return VisibilityMark.ofField(classMark, owner.getSqlTableName(), field.getSqlColumnName());
     }
 
     /**
@@ -1832,6 +1924,9 @@ public final class KbsCliUiApplication extends Application {
         // repopulating the items: the filter owns what is IN the list, and clobbering it here would
         // undo whatever somebody had typed in the box above.
         classes.refresh();
+        // The field padlocks read the same census through the same class, so they go stale on the same
+        // events: switching host is the one that matters, since it replaces every recorded answer.
+        fields.refresh();
     }
 
     /**

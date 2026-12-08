@@ -611,6 +611,37 @@ public final class ClientReadDenyProbes {
         return Map.copyOf(WATCHED);
     }
 
+    /**
+     * What this build declares about ONE SQL column: the probe over the deny that reaches it, or null
+     * where nothing denies it.
+     *
+     * <p>The table is asked first and on purpose. {@code denyTable} is checked in
+     * {@code getDomainClassSqlTableName}, before the compiler has looked at a column at all, so every
+     * column of a denied table is refused by a rule that never names it — and a lookup that only tried
+     * {@code table.column} would report {@code magic_link.token} as readable.
+     *
+     * <p><b>It answers for the catalogue, not for a server.</b> The catalogue is held against
+     * {@code ClientReadSecrets.declare()} by {@code ClientReadDenyProbeCheck} every CI run, so it
+     * cannot drift from what this build declares; what it cannot tell you is whether the deployment
+     * you are pointed at is running that declaration. On 2026-10-30 one was not. That is what the
+     * probes above are for, and a caller drawing this as a padlock owes its reader the difference.
+     */
+    public static Probe denialOf(String table, String column) {
+        if (table == null)
+            return null;
+        Probe wholeTable = DENIED.get(table);
+        if (wholeTable != null)
+            return wholeTable;
+        return column == null ? null : DENIED.get(table + "." + column);
+    }
+
+    // There is deliberately no watchOf(table, column) beside it. WATCHED holds the TWO watches that
+    // carry a probe, out of the nine columns ClientReadSecrets observes, because a watch only needs a
+    // probe where promoting it would break a live reader. A lookup over it would answer "not watched"
+    // for smtp_account.username, which is watched -- the shape of wrong that is worst in a reference,
+    // being wrong exactly where somebody trusts it. A caller wanting the watch list needs the
+    // declaring file, not this catalogue.
+
     /** The denied tables with no probe, because the model no longer holds a class that could name them. */
     public static Map<String, Unnameable> unnameableByDeclaration() {
         return Map.copyOf(UNNAMEABLE);
