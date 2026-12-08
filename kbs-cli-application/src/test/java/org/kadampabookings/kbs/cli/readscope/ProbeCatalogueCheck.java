@@ -273,8 +273,18 @@ public class ProbeCatalogueCheck {
                   Probes.SHAPE_UNION_IN_SUBQUERY, Probes.SHAPE_CTE_BODY, Probes.SHAPE_CTE_SHADOWS_A_TABLE,
                   Probes.SHAPE_ALIAS_CAPTURE, Probes.SHAPE_PARAMETER_CROSSING,
                   Probes.SHAPE_PATH_FROM_MADE_UP_CTE_COLUMN, Probes.SHAPE_PATH_FROM_REAL_CTE_COLUMN))
-              && Scenarios.QUERY_SHAPES.probes().stream().allMatch(p -> p.name().startsWith("shape-"))
+              && Scenarios.QUERY_SHAPES.probes().stream()
+                     .allMatch(p -> p.name().startsWith("shape-") || p == Probes.CARTS_OUTSIDE_WHAT_I_OWN)
               && Scenarios.QUERY_SHAPES.callerSlots().equals(List.of("fo", "g")));
+        check("and the cart probe, whose rule has an account arm and a cart arm, is asked of both",
+              Scenarios.QUERY_SHAPES.probes().contains(Probes.CARTS_OUTSIDE_WHAT_I_OWN)
+              && Probes.CARTS_OUTSIDE_WHAT_I_OWN.dql().contains("CALLER_CART_UUID")
+              && Probes.CARTS_OUTSIDE_WHAT_I_OWN.dql().contains("CALLER_ACCOUNT")
+              // a NOT IN over a list with a NULL in it is never true: the owned list must exclude cartless bookings
+              && Probes.CARTS_OUTSIDE_WHAT_I_OWN.dql().contains("cart!=null"));
+        check("and a caller with no session is asked for every cart, and must get none",
+              Probes.CARTS_WITHOUT_SESSION.anonymous()
+              && Probes.CARTS_WITHOUT_SESSION.invariants().equals(List.of(Invariant.NOTHING_WITHOUT_A_SESSION)));
         check("shape-cte-body is enforced since webfx-stack 93b43d55 scoped a select of a CTE in its body only",
               Probes.SHAPE_CTE_BODY.coverage() == Probe.Coverage.ENFORCED);
 

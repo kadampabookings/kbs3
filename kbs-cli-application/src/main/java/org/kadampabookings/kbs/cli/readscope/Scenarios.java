@@ -175,9 +175,10 @@ public final class Scenarios {
         "query-shapes",
         "Every query-shape probe, asked as a member and as a guest: the row rule holds however the statement"
         + " is phrased -- subquery, union, CTE body, a CTE shadowing a table, a captured alias, a crossed"
-        + " parameter, a path from a CTE column. Sign in 'fo' and a 'guest' first.",
+        + " parameter, a path from a CTE column -- and the carts each may read. Sign in 'fo' and a 'guest' first.",
         Scenario.Kind.RUN,
-        Probes.all().stream().filter(p -> p.name().startsWith("shape-")).toList(),
+        // The cart probe rides along: it is the one row rule whose two arms (account, cart) both need asking.
+        Probes.all().stream().filter(p -> p.name().startsWith("shape-") || p == Probes.CARTS_OUTSIDE_WHAT_I_OWN).toList(),
         List.of(FRONT_OFFICE_SLOT, VisibilityDeclaration.Arm.GUEST.code()),
         null,
         null);

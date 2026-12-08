@@ -786,6 +786,46 @@ public final class Probes {
     /** Attendance days off the caller's own lines -- the complement every shape below wraps. */
     static final String ATTENDANCE_OUTSIDE = "documentLine=null or !(documentLine in " + OWNED_LINES + ")";
 
+    /**
+     * The carts of the bookings the caller owns, whichever arm. {@code cart!=null} is NOT optional: a
+     * {@code not in} over a list holding one NULL is NULL for every row, so a member with a single cartless
+     * booking read 0 here before any rule existed (fo, staging 2026-12-08) — a pass that proved nothing.
+     */
+    static final String OWNED_CARTS = "(select cart from Document where cart!=null and id in " + OWNED_BOOKINGS_IDS + ")";
+
+    /**
+     * Carts a caller reads that belong to no booking they own. A cart's uuid is a bearer credential
+     * ({@code /pay-cart}, the guest sign-in), and before CartReadScope (2026-12-08) every caller read all
+     * 247,816 of them on staging. Asked as a member and as a guest (query-shapes): a member is held to their
+     * account's bookings' carts, a guest to the cart of their link.
+     */
+    public static final Probe CARTS_OUTSIDE_WHAT_I_OWN = new Probe(
+        "carts-outside-what-i-own",
+        "Carts a caller reads that belong to none of their bookings. 247,816 readable by any member, guest or"
+        + " signed-out caller before CartReadScope (each uuid opens /pay-cart and mints a guest session); must be 0.",
+        Probe.Coverage.ENFORCED,
+        Audience.FRONT_OFFICE,
+        false,
+        "select count(1) as n from Cart where !(id in " + OWNED_CARTS + ")",
+        List.of(),
+        "select id from Cart where !(id in " + OWNED_CARTS + ") order by id",
+        List.of(Invariant.NOTHING_OUTSIDE_MY_ACCOUNT),
+        false);
+
+    /** The same carts with no session at all: answered 247,816 on staging 2026-12-08, uuids included. */
+    public static final Probe CARTS_WITHOUT_SESSION = new Probe(
+        "carts-without-session",
+        "That a caller with no session reads no cart. 247,816 answered on staging 2026-12-08, and"
+        + " `select uuid from Cart` returned real uuids; closed by CartReadScope (NOTHING for no session).",
+        Probe.Coverage.ENFORCED,
+        null, // no arm: a signed-out caller carries no token, so there is none to be about
+        true,
+        "select count(1) as n from Cart",
+        List.of(),
+        "select id from Cart order by id",
+        List.of(Invariant.NOTHING_WITHOUT_A_SESSION),
+        false);
+
     /** A scoped root inside a subquery, under a PUBLIC root that is not scoped at all. */
     public static final Probe SHAPE_SUBQUERY_UNDER_PUBLIC_ROOT = new Probe(
         "shape-subquery-under-public-root",
@@ -1004,6 +1044,7 @@ public final class Probes {
                                    BOOKING_LINES_OUTSIDE_MY_ACCOUNT, ATTENDANCES_OUTSIDE_MY_ACCOUNT,
                                    MEDIA_CONSUMPTIONS_OUTSIDE_MY_ACCOUNT, INVITATIONS_OUTSIDE_MY_ACCOUNT,
                                    SUPPORT_REPORTS_OUTSIDE_MY_ACCOUNT, PUSH_RECIPIENTS_OUTSIDE_MY_ACCOUNT,
+                                   CARTS_OUTSIDE_WHAT_I_OWN, CARTS_WITHOUT_SESSION,
                                    SHAPE_SUBQUERY_UNDER_PUBLIC_ROOT, SHAPE_UNION_IN_SUBQUERY, SHAPE_CTE_BODY,
                                    SHAPE_CTE_SHADOWS_A_TABLE, SHAPE_ALIAS_CAPTURE, SHAPE_PARAMETER_CROSSING,
                                    SHAPE_PATH_FROM_MADE_UP_CTE_COLUMN, SHAPE_PATH_FROM_REAL_CTE_COLUMN,
