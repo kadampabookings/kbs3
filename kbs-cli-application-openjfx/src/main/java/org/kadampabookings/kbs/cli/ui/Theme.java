@@ -151,7 +151,7 @@ final class Theme {
         return DARK.get() ? Color.web("#7AA7E0") : Color.web("#1D4ED8");
     }
 
-    /** A verdict that held, in the table. The same green the picker uses for a live session. */
+    /** A verdict that held, as TEXT in a table cell. The same green the picker uses for a live session. */
     static Color goodMark() {
         return LIVE.get();
     }
@@ -165,6 +165,48 @@ final class Theme {
      */
     static Color badMark() {
         return DARK.get() ? Color.web("#F87171") : Color.web("#B3261E");
+    }
+
+    /**
+     * A root the caller in the selector COULD read — an open padlock.
+     *
+     * <p>The verdict pair's own green, borrowed on purpose and named separately because it says
+     * something else. Until 2026-12-08 a padlock's colour WAS the verdict, and a tier that behaves was
+     * then a column of green whatever it was looking at; the colour now says open or shut, which is what
+     * somebody opens that panel to see, and {@link VisibilityMark.Standing} carries the verdict to the
+     * row's background instead. One name each, so the day the two reds should differ there is a seam.
+     */
+    static Color openMark() {
+        return goodMark();
+    }
+
+    /**
+     * A root the server REFUSED that caller — a shut padlock, in red.
+     *
+     * <p>Red for shut rather than red for wrong, which is this palette's one counter-intuitive pairing
+     * and is deliberate: on a tier that refuses most of the model, most of this column is red and means
+     * the controls are working. {@link #problemRow} is what "wrong" looks like, and it is a whole row
+     * rather than a glyph, so the two cannot be mistaken for each other at a glance.
+     */
+    static Color shutMark() {
+        return badMark();
+    }
+
+    /**
+     * The fill behind a row whose measurement does not match what was declared.
+     *
+     * <p>A WASH, not {@link #problemBackground}: that one is a badge fill that carries white ink, and a
+     * row of this list carries the list's own ink — the class name, and the number beside it. So it is
+     * picked to sit under the text already there rather than to replace it, and keeps the name above 7:1
+     * in both themes.
+     *
+     * <p>It is never the only difference. The class name is drawn bold on such a row, and a refusal that
+     * is a surprise keeps the words a refusal as declared drops — so the two states differ in weight and
+     * in content, not in colour alone. Red and green are the worst pair to carry meaning by themselves,
+     * and this palette now spends red twice.
+     */
+    static String problemRow() {
+        return DARK.get() ? "#5B2120" : "#FBD9D6";
     }
 
     /**

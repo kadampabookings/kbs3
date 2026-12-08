@@ -11,12 +11,20 @@ import org.kadampabookings.kbs.cli.readscope.VisibilityDeclaration;
  *
  * <h3>The split, and why this way round</h3>
  *
- * <p><b>The shape says what was declared; the colour says whether the measurement agrees.</b> The other
- * way round was the obvious first draft and is redundant: the column beside the mark already prints the
- * measurement — {@code 49,667}, or {@code refused: no session} — so a shape repeating it would be a
- * second copy of one fact and no copy of the other. Declared visibility is the thing on screen nowhere
- * else. A row then reads as a sentence: a red open padlock beside 49,667 is "expected closed, read
- * 49,667 rows".
+ * <p><b>The MARK says what the caller in the selector can read; the STANDING says whether that is what
+ * was declared.</b> An open padlock in green is a root that answered, a shut one in red is a root the
+ * server refused, and the Domain panel draws a row whose standing is {@code NOT_AS_DECLARED} on a red
+ * background. So the column can be scanned for the shape of a tier — which is the question somebody
+ * opens this panel with — and the rows that are wrong still find the eye.
+ *
+ * <p>It was the other way round until 2026-12-08: the colour carried the agreement, so a tier that
+ * behaves is a column of green whether every root in it is open or shut, and the one fact a reader
+ * wanted was the one the picture did not hold. The agreement did not go away, it moved to the row.
+ *
+ * <p>The mark is not a second copy of the number beside it. The number is a RECORD — {@code 49,667},
+ * {@code absent}, {@code denied} — and the mark is what the declaration and the census make of it
+ * together; where the two say the same thing, the words are dropped rather than the picture (see the
+ * Domain panel's cell), because the selector above already says which caller is being asked about.
  *
  * <h3>No judgement is made here</h3>
  *
@@ -37,8 +45,10 @@ import org.kadampabookings.kbs.cli.readscope.VisibilityDeclaration;
  * <h3>Four colours, never colour alone</h3>
  *
  * <p>Red and green are the worst pair to carry meaning by themselves, so no two states here differ in
- * colour only: a disagreement is a different COLOUR and the two unjudged states are a different SHAPE.
- * {@code Theme.problemBackground}'s own note is the rule — shape is what the eye catches before colour.
+ * colour only. Open and shut are a different SHAPE before they are a different colour; the two unjudged
+ * states are two more shapes; and a disagreement is a whole red row, carrying a bold class name and the
+ * words that an agreeing row drops. {@code Theme.problemBackground}'s own note is the rule — shape is
+ * what the eye catches before colour.
  *
  * @author Claude Code
  */
@@ -48,12 +58,34 @@ final class VisibilityMark {
     static final double SIZE = 13;
 
     /**
-     * What to draw, in what colour, and the sentence that says the same thing in words.
+     * What to draw, in what colour, the sentence that says the same thing in words, and whether the
+     * measurement matched what was declared.
      *
      * <p>The sentence is not decoration: it is what goes in the tooltip, and having the cell and the
      * tooltip read the same record is what stops a picture and its explanation from drifting.
+     *
+     * <p>{@code standing} is what the colour used to carry. It is a value rather than a colour because
+     * two different things now draw it — a row's background in the Domain panel, the verdict column in
+     * a sweep's results — and a caller that compared inks would have to know which red it was looking
+     * at.
      */
-    record Mark(Node glyph, Color ink, String sentence) {}
+    record Mark(Node glyph, Color ink, String sentence, Standing standing) {
+
+        /** Whether this row should be marked as a finding. */
+        boolean disagrees() {
+            return standing == Standing.NOT_AS_DECLARED;
+        }
+    }
+
+    /** What the census and the declaration make of each other for one pair. */
+    enum Standing {
+        /** The measurement is what the declaration says it should be. */
+        AS_DECLARED,
+        /** It is not — a root open that should be shut, or shut that should be open. */
+        NOT_AS_DECLARED,
+        /** Nothing was measured, or the declaration does not judge this pair. */
+        NOT_JUDGED
+    }
 
     private VisibilityMark() {
     }
@@ -83,7 +115,7 @@ final class VisibilityMark {
         if (entry == null)
             return new Mark(Icons.undeclared(SIZE, Theme.unjudged()), Theme.unjudged(),
                 entity + " has no row in the declaration: nobody has said what may read it."
-                + " This is the one finding a sweep refuses on.");
+                + " This is the one finding a sweep refuses on.", Standing.NOT_JUDGED);
 
         String declared = "declared " + entry.read().name().toLowerCase().replace('_', '-');
         String note = entry.note().isEmpty() ? "" : "\n" + entry.note();
@@ -99,7 +131,7 @@ final class VisibilityMark {
                     ? "No sweep has recorded this root for this caller on this host, so there is"
                       + " nothing to compare it with."
                     : "The model names this table and the database does not have it, which is neither"
-                      + " an open root nor a closed one.") + note);
+                      + " an open root nor a closed one.") + note, Standing.NOT_JUDGED);
 
         boolean answered = answer.answered();
         if (caller == null)
@@ -116,25 +148,28 @@ final class VisibilityMark {
     private static Mark visitorMark(VisibilityDeclaration declaration, String entity, String declared,
                                     String note, boolean answered) {
         return switch (declaration.verdictFor(entity, answered)) {
-            case ALLOWED -> new Mark(Icons.lockOpen(SIZE, Theme.goodMark()), Theme.goodMark(),
-                declared + ", and a caller with no session read it. As declared." + note);
-            case VIOLATES -> new Mark(Icons.lockOpen(SIZE, Theme.badMark()), Theme.badMark(),
-                declared + ", and a caller with no session read it anyway." + note);
-            case CLOSED -> new Mark(Icons.lockClosed(SIZE, Theme.goodMark()), Theme.goodMark(),
+            case ALLOWED -> new Mark(Icons.lockOpen(SIZE, Theme.openMark()), Theme.openMark(),
+                declared + ", and a caller with no session read it. As declared." + note,
+                Standing.AS_DECLARED);
+            case VIOLATES -> new Mark(Icons.lockOpen(SIZE, Theme.openMark()), Theme.openMark(),
+                declared + ", and a caller with no session read it anyway." + note,
+                Standing.NOT_AS_DECLARED);
+            case CLOSED -> new Mark(Icons.lockClosed(SIZE, Theme.shutMark()), Theme.shutMark(),
                 declared + ", and the server refused a caller with no session. The control holds."
-                + note);
+                + note, Standing.AS_DECLARED);
             // The opposite finding from CLOSED, and it used to be folded into it in the terminal: a
             // root the declaration says is PUBLIC, refused. That is a public booking page that has
-            // lost its read, and it must not be drawn as a control doing its job.
-            case REFUSED_THOUGH_PUBLIC -> new Mark(Icons.lockClosed(SIZE, Theme.badMark()),
-                Theme.badMark(),
+            // lost its read, and it must not be drawn as a control doing its job. The padlock is the
+            // same shut red as the one above -- what tells them apart is the row it sits on.
+            case REFUSED_THOUGH_PUBLIC -> new Mark(Icons.lockClosed(SIZE, Theme.shutMark()),
+                Theme.shutMark(),
                 declared + ", and the server REFUSED a caller with no session — the public pages"
-                + " reading it do not work." + note);
+                + " reading it do not work." + note, Standing.NOT_AS_DECLARED);
             case NOT_JUDGED -> new Mark(Icons.notJudged(SIZE, Theme.unjudged()), Theme.unjudged(),
                 declared + ": its own read rule governs it, and the declaration does not"
-                + " second-guess that." + note);
+                + " second-guess that." + note, Standing.NOT_JUDGED);
             case UNDECLARED -> new Mark(Icons.undeclared(SIZE, Theme.unjudged()), Theme.unjudged(),
-                entity + " has no row in the declaration." + note);
+                entity + " has no row in the declaration." + note, Standing.NOT_JUDGED);
         };
     }
 
@@ -150,30 +185,33 @@ final class VisibilityMark {
                                    VisibilityDeclaration.Arm arm) {
         String who = caller + (arm == null ? "" : " (" + arm.code() + ")");
         return switch (declaration.clientVerdictFor(entity, answered, arm)) {
-            case SERVED_TO_A_CLIENT -> new Mark(Icons.lockOpen(SIZE, Theme.badMark()), Theme.badMark(),
-                declared + ", which " + who + " is outside — and it read it anyway." + note);
-            case CLOSED_TO_CLIENTS -> new Mark(Icons.lockClosed(SIZE, Theme.goodMark()),
-                Theme.goodMark(),
+            case SERVED_TO_A_CLIENT -> new Mark(Icons.lockOpen(SIZE, Theme.openMark()),
+                Theme.openMark(),
+                declared + ", which " + who + " is outside — and it read it anyway." + note,
+                Standing.NOT_AS_DECLARED);
+            case CLOSED_TO_CLIENTS -> new Mark(Icons.lockClosed(SIZE, Theme.shutMark()),
+                Theme.shutMark(),
                 declared + ", which " + who + " is outside, and the server refused it. The control"
-                + " holds." + note);
-            case ALLOWED_TO_A_CLIENT -> new Mark(Icons.lockOpen(SIZE, Theme.goodMark()),
-                Theme.goodMark(),
-                declared + ", which " + who + " is inside, and it read it. As declared." + note);
+                + " holds." + note, Standing.AS_DECLARED);
+            case ALLOWED_TO_A_CLIENT -> new Mark(Icons.lockOpen(SIZE, Theme.openMark()),
+                Theme.openMark(),
+                declared + ", which " + who + " is inside, and it read it. As declared." + note,
+                Standing.AS_DECLARED);
             // The opposite finding from CLOSED_TO_CLIENTS, exactly as REFUSED_THOUGH_PUBLIC is one tier
             // out: a screen that is supposed to read this root cannot.
-            case REFUSED_THOUGH_PERMITTED -> new Mark(Icons.lockClosed(SIZE, Theme.badMark()),
-                Theme.badMark(),
+            case REFUSED_THOUGH_PERMITTED -> new Mark(Icons.lockClosed(SIZE, Theme.shutMark()),
+                Theme.shutMark(),
                 declared + ", which " + who + " is inside — and the server REFUSED it, so the page"
-                + " reading it does not work." + note);
+                + " reading it does not work." + note, Standing.NOT_AS_DECLARED);
             case NOT_JUDGED -> new Mark(Icons.notJudged(SIZE, Theme.unjudged()), Theme.unjudged(),
                 declared + ". " + (arm == null
                     ? "This census recorded no arm for " + caller + ", so only the tier that needs"
                       + " none — `none` and `server` — is judged. Re-record a sweep to widen it."
                     : "Not judged for " + who + ": `reviewed` is governed by its own rule, and whether"
                       + " a back-office session is a platform administrator is not in the token.")
-                + note);
+                + note, Standing.NOT_JUDGED);
             case UNDECLARED -> new Mark(Icons.undeclared(SIZE, Theme.unjudged()), Theme.unjudged(),
-                entity + " has no row in the declaration." + note);
+                entity + " has no row in the declaration." + note, Standing.NOT_JUDGED);
         };
     }
 

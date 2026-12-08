@@ -118,8 +118,11 @@ public final class SweepIconCheck {
                     VisibilityMark.Mark mark =
                         KbsCliUiApplication.SweptMark.of(root, slot, anonymous, arm, answer).draw(d);
                     String said = KbsCliUiApplication.sweepVerdictOf(d, root, anonymous, arm, answer);
-                    boolean isRed = mark.ink().equals(Theme.badMark());
-                    boolean isGreen = mark.ink().equals(Theme.goodMark());
+                    // THE STANDING, not the ink. Since 2026-12-08 the colour says open or shut and
+                    // the standing says whether that is what was declared, so a check that compared
+                    // inks would now pair "the control holds" with a violation and call them equal.
+                    boolean isRed = mark.standing() == VisibilityMark.Standing.NOT_AS_DECLARED;
+                    boolean isGreen = mark.standing() == VisibilityMark.Standing.AS_DECLARED;
                     boolean saysProblem = said.contains(problem);
                     boolean saysSuccess = said.contains(success);
                     pairs++;
@@ -166,9 +169,12 @@ public final class SweepIconCheck {
         check("a signed-in step keeps both", "bo".equals(signedIn.caller())
               && signedIn.arm() == VisibilityDeclaration.Arm.BACK_OFFICE);
         check("and is judged INSIDE a root declared bo, so the same count is as declared",
-              signedIn.draw(d).ink().equals(Theme.goodMark()));
+              signedIn.draw(d).standing() == VisibilityMark.Standing.AS_DECLARED);
         check("which is the opposite verdict from the anonymous one on the same number",
-              anonymous.draw(d).ink().equals(Theme.badMark()));
+              anonymous.draw(d).disagrees());
+        check("and both are drawn with the SAME open padlock, because both read it — the verdict is"
+              + " not in the colour any more",
+              signedIn.draw(d).ink().equals(anonymous.draw(d).ink()));
 
         section("A step the declaration cannot speak about gets no icon at all");
         // The runSweep guard is `entity != null`, and EntitySweep is what decides. A probe that is not a
@@ -192,8 +198,8 @@ public final class SweepIconCheck {
             String said = KbsCliUiApplication.sweepVerdictOf(d, root, false, arm, counted(7));
             check(root + (arm == null ? " with no arm" : " asked by a " + arm.code())
                   + " is unjudged in both: " + said,
-                  said.startsWith(unjudged) && !mark.ink().equals(Theme.goodMark())
-                  && !mark.ink().equals(Theme.badMark()));
+                  said.startsWith(unjudged)
+                  && mark.standing() == VisibilityMark.Standing.NOT_JUDGED);
         }
     }
 }

@@ -1285,20 +1285,47 @@ public final class KbsCliUiApplication extends Application {
                     setText(null);
                     setGraphic(null);
                     setTooltip(null);
+                    // CLEARED, not left: a ListCell is recycled down the whole list as it scrolls, so a
+                    // background set on one row would otherwise follow the cell onto every later one.
+                    setStyle(null);
                     return;
                 }
                 String caller = chosenCaller();
                 SweepCensus.Answer answer = census.get(keyFor(item.getName(), caller));
                 VisibilityMark.Mark mark = VisibilityMark.of(
                     declaration, item.getName(), caller, censusArmFor(caller, answer), answer);
-                Label recorded = new Label(answer == null ? "—" : readAnswer(answer));
-                // STILL MUTED, and the change from "never coloured" is worth stating rather than just
-                // making. The number is a RECORD: 49,667 beside Person is what somebody read last time
-                // they looked, and painting IT red would assert the measurement is wrong. What is
-                // coloured is the MARK beside it, which compares that record with the declaration --
-                // a disagreement between two files, not a view about one. The diff panel still owns
-                // the other comparison, against the previous run.
-                recorded.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+                // THE PADLOCK HAS ALREADY SAID IT. "refused: guest tier" beside a shut padlock, on a
+                // panel whose selector says `g · guest` two inches above, is the same fact written three
+                // times -- and it was written on half the rows at once, which is what made the column
+                // hard to read. So a refusal BY THE TIER drops its words when it is the refusal that was
+                // declared. Every other outcome keeps them, because each names something the selector
+                // does not: `denied` is the client read deny list, `token bound` a rule of its own,
+                // `absent` a table the database does not have, and a word this build does not know is a
+                // census from a later version of the tool.
+                boolean quiet = refusedByTheTier(answer)
+                                && mark.standing() == VisibilityMark.Standing.AS_DECLARED;
+                Label recorded = new Label(answer == null ? "—" : quiet ? "" : readAnswer(answer));
+                Label name = new Label(item.getName());
+                // A WHOLE ROW, not a red glyph. The colour of the mark now says open or shut, so the
+                // disagreement needed somewhere else to live, and a row is the right size for it: it is
+                // the thing that is wrong, and it is visible from the other side of the room while a
+                // 13px padlock is not. Bold with it, so the two states do not differ in colour alone --
+                // Theme.problemRow says the rest.
+                if (mark.disagrees()) {
+                    setStyle("-fx-background-color: " + Theme.problemRow() + ";");
+                    name.setStyle("-fx-font-weight: bold;");
+                    // The number is EVIDENCE on this row rather than background detail, so it is not
+                    // greyed here: "49,667" is what the finding consists of.
+                    recorded.setStyle(null);
+                } else {
+                    setStyle(null);
+                    // STILL MUTED, and the change from "never coloured" is worth stating rather than
+                    // just making. The number is a RECORD: 49,667 beside Person is what somebody read
+                    // last time they looked, and painting IT red would assert the measurement is wrong.
+                    // What carries the comparison is the row, not the number in it. The diff panel
+                    // still owns the other comparison, against the previous run.
+                    recorded.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+                }
                 // A COLUMN, not a suffix. ContentDisplay.RIGHT puts the graphic directly after the
                 // text, so every answer started at a different x and 137 rows could not be read down.
                 // The spacer is what makes them line up, which is the whole point of showing them here.
@@ -1307,7 +1334,7 @@ public final class KbsCliUiApplication extends Application {
                 // The mark sits with the number and not with the name, because the pair is one
                 // statement -- "expected closed, read 49,667" -- and a glyph at the far left would be
                 // read against the class name instead.
-                HBox row = new HBox(4, new Label(item.getName()), gap, mark.glyph(), recorded);
+                HBox row = new HBox(4, name, gap, mark.glyph(), recorded);
                 row.setAlignment(Pos.CENTER_LEFT);
                 setText(null);
                 setGraphic(row);
@@ -1648,6 +1675,23 @@ public final class KbsCliUiApplication extends Application {
      * root the deny list covers is denied to EVERY caller, and one the policy turns away answers a
      * signed-in one. Same two words in the file, opposite meanings on screen.
      */
+    /**
+     * Whether a refusal is the READ TIER turning that caller away — the one thing the selector above the
+     * class list already states, and so the one refusal whose words the column can drop.
+     *
+     * <p>Spelled from the census's own vocabulary rather than from a list of tiers, because a tier added
+     * to the server would otherwise keep its words until somebody noticed. {@code refused:no_session} is
+     * the anonymous tier under its older name, from before the tiers were named at all.
+     */
+    private static boolean refusedByTheTier(SweepCensus.Answer answer) {
+        if (answer == null || answer.answered())
+            return false;
+        String outcome = answer.outcome();
+        return outcome != null
+               && ("refused:no_session".equals(outcome)
+                   || (outcome.startsWith("refused:") && outcome.endsWith("_tier")));
+    }
+
     private static String readAnswer(SweepCensus.Answer answer) {
         if (answer == null)
             return "—";
