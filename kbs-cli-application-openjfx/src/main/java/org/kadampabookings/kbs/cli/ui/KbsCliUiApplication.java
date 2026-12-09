@@ -3577,8 +3577,7 @@ public final class KbsCliUiApplication extends Application {
         // sweepStepCount and not probes().size(): the signed-in probe is ONE probe asked once per
         // slot, so the two disagree the moment more than one caller is named. Its javadoc says why.
         view.statement = "sweep — " + sweepStepCount(entities.size(), slots) + " counts over "
-                         + entities.size() + " roots\n\nasked on "
-                         + (sweptHost == null ? "(no server selected)" : sweptHost);
+                         + entities.size() + " roots\n\n" + askedOn(sweptHost, null);
         view.statementIsExecutable = false;
         view.origin = ResultOrigin.NONE;
         view.originLive = false;
@@ -3636,7 +3635,13 @@ public final class KbsCliUiApplication extends Application {
                 failure = String.valueOf(e.getMessage());
             }
             String refusal = failure;
-            Platform.runLater(() -> finishSweep(view, rows, marks, refusal, counted));
+            // TAKEN IN THE WORKER and not in finishSweep, which runs whenever the FX thread next gets
+            // to it: a queue the window is busy draining would be added to the run's time and reported
+            // as the server being slow. `now` is this run's own start -- the same instant the census
+            // stamps its answers with -- so connecting and signing each caller in is counted, which is
+            // exactly where a server that has just restarted shows up.
+            long took = System.currentTimeMillis() - now;
+            Platform.runLater(() -> finishSweep(view, rows, marks, refusal, counted, took));
         });
         worker.setDaemon(true);
         worker.start();
@@ -3716,13 +3721,69 @@ public final class KbsCliUiApplication extends Application {
     }
 
     /** Shows the run, then the diff against what was recorded for this host. */
+    /**
+     * How long a run took, in the units somebody comparing two runs reads it in.
+     *
+     * <p>THREE BANDS, because one would be wrong at both ends. Milliseconds while a run is too quick
+     * for a fraction to carry information; seconds to one decimal while the whole number is still small
+     * enough for that decimal to be worth printing; minutes and seconds past that, because "254.3 s" is
+     * a number the reader has to divide before it tells them anything, and the thing they want to know
+     * is whether this run was like the last one.
+     *
+     * <p>The seconds band is entered on the ROUNDED second, not the raw milliseconds, so 59,950 ms
+     * cannot come out as "60.0 s" — a band boundary that prints a number belonging to the next band is
+     * the same off-by-one that put a full progress bar over a run that was still going.
+     *
+     * <p>{@link java.util.Locale#ROOT} and not the default: a decimal separator that follows the
+     * machine's language would make two runs recorded on two machines compare by eye as different
+     * numbers.
+     */
+    /**
+     * The line saying where a run was asked — and, once it has finished, how long it took.
+     *
+     * <p>ONE function for both spellings, because the ending finds that line again by matching the text
+     * the start wrote. Two literals that merely agree today would come apart the first time either was
+     * reworded, and the symptom is silent: a statement block that simply stops reporting the time.
+     *
+     * <p>HERE and not on the tab, which was the first attempt. A tab says which result it is holding
+     * and a sweep's tally already fills it past what the strip can draw; the duration is read once,
+     * after a run that felt slow, and that is a moment with the statement block open in front of you.
+     *
+     * <p>Appending rather than rebuilding means a second ending over one start would append twice.
+     * Nothing can: every ending is preceded by a run, and every run writes this line afresh.
+     */
+    private static String askedOn(String host, String took) {
+        return "asked on " + (host == null ? "(no server selected)" : host)
+               + (took == null ? "" : " — " + took);
+    }
+
+    static String elapsedLabel(long millis) {
+        // A negative elapsed means the clock moved, not that the run took less than no time. Said
+        // rather than printed as "-3 ms", which reads as a measurement.
+        if (millis < 0)
+            return "?";
+        if (millis < 1000)
+            return millis + " ms";
+        long seconds = Math.round(millis / 1000d);
+        if (seconds < 60)
+            return String.format(java.util.Locale.ROOT, "%.1f s", millis / 1000d);
+        return seconds / 60 + " min " + seconds % 60 + " s";
+    }
+
     private void finishSweep(ResultView view, List<String[]> rows,
                              java.util.Map<String[], SweptMark> marks, String refusal,
-                             int[] counted) {
+                             int[] counted, long elapsedMillis) {
         results.getSelectionModel().select(view.tab);
         view.showRows();
         String tally = counted[0] + " answered, " + counted[1] + " refused, " + counted[2]
                        + " absent from the database, " + sweptBroke + " broke";
+        // INTO THE LINE THAT ALREADY SAYS WHERE THIS RAN, beside the host: "asked on staging -- 4 min
+        // 12 s". The tab carries the tally and is clipped from the right as it is, and a duration is
+        // not what anybody is scanning the tabs for -- it is what they look up afterwards, about one
+        // run, with the statement block in front of them.
+        view.statement = view.statement.replace(askedOn(sweptHost, null),
+                                                askedOn(sweptHost, elapsedLabel(elapsedMillis)));
+        view.showStatement(showStatement.isSelected());
         // A RUN THAT PRODUCED NOTHING AT ALL has its own ending: there is no result to judge, so the
         // refusal IS the message and sweepVerdict is never asked for one.
         boolean nothingRan = refusal != null && rows.isEmpty();
@@ -4444,8 +4505,7 @@ public final class KbsCliUiApplication extends Application {
         ResultView view = targetView(false);
         view.statement = "fields — every column of every class, asked as "
             + (withAnonymous ? "the signed-out caller" + (slots.isEmpty() ? "" : " and ") : "")
-            + String.join(", ", slots) + "\n\nasked on "
-            + (fieldHost == null ? "(no server selected)" : fieldHost)
+            + String.join(", ", slots) + "\n\n" + askedOn(fieldHost, null)
             + "\n\nEvery statement is `where id = -1`: nothing it sends can return a row.";
         view.statementIsExecutable = false;
         view.origin = ResultOrigin.NONE;
@@ -4458,6 +4518,11 @@ public final class KbsCliUiApplication extends Application {
         int total = planned;
         java.util.Map<String, java.util.Set<String>> canRead = readable;
         long timeout = timeoutMillis;
+        // The window's own clock rather than FieldSweepRunner.Result.millis(), which measures the same
+        // span to within a thread start -- so that the two legs' times come from ONE definition of when
+        // a run begins, and so that a leg which refused, and therefore has no Result at all, still says
+        // how long it spent finding that out.
+        long began = System.currentTimeMillis();
         Thread worker = new Thread(() -> {
             String failure = null;
             FieldSweepRunner.Result result = null;
@@ -4474,7 +4539,8 @@ public final class KbsCliUiApplication extends Application {
             }
             String refusal = failure;
             FieldSweepRunner.Result finished = result;
-            Platform.runLater(() -> finishFieldSweep(view, rows, finished, refusal));
+            long took = System.currentTimeMillis() - began;
+            Platform.runLater(() -> finishFieldSweep(view, rows, finished, refusal, took));
         });
         worker.setDaemon(true);
         worker.start();
@@ -4511,7 +4577,8 @@ public final class KbsCliUiApplication extends Application {
 
     /** Shows the run, the verdict against the column rules, and the diff against this host's census. */
     private void finishFieldSweep(ResultView view, List<String[]> rows,
-                                  FieldSweepRunner.Result result, String refusal) {
+                                  FieldSweepRunner.Result result, String refusal,
+                                  long elapsedMillis) {
         fieldResult = result;
         results.getSelectionModel().select(view.tab);
         if (result != null)
@@ -4522,6 +4589,12 @@ public final class KbsCliUiApplication extends Application {
                         + (measured.note() == null ? "" : ": " + measured.note()),
                     fieldVerdictOf(measured)});
         view.showRows();
+        // The same line, in the same words, for the same reason -- see askedOn. A leg that REFUSED gets
+        // it too: four minutes before a refusal is a timeout and 200 ms is a closed door, and the tab
+        // says the same word for both.
+        view.statement = view.statement.replace(askedOn(fieldHost, null),
+                                                askedOn(fieldHost, elapsedLabel(elapsedMillis)));
+        view.showStatement(showStatement.isSelected());
         if (result == null) {
             view.clearRows();
             settled(view, "fields", "refused");
