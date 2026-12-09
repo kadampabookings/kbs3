@@ -90,7 +90,16 @@ public final class SweepProgressCheck {
         // check now asks the one question a value cannot answer.
         stage.setWidth(1200);
         stage.setHeight(730);
-        ((javafx.scene.control.ToggleButton) field(app, "sweepTool")).fire();
+        // SELECTED, NOT FIRED. The fourteen checks share ONE working directory (run.sh makes a single
+        // mktemp), and the window persists which tool was open into conf/kbs-cli-window.properties — so
+        // whether this panel is already open when a check starts depends on the checks that ran before
+        // it, alphabetically. fire() means TOGGLE: on a run where an earlier check left the sweep panel
+        // open, firing it CLOSES it, and every measurement after that is taken on a panel with no
+        // layout — zero width, zero height, and assertions about pixels passing over nothing.
+        javafx.scene.control.ToggleButton sweepTool =
+            (javafx.scene.control.ToggleButton) field(app, "sweepTool");
+        if (!sweepTool.isSelected())
+            sweepTool.fire();
         call(app, "showSweepBar", new Class<?>[]{boolean.class}, true);
         stage.getScene().getRoot().snapshot(null, null);   // forces CSS and a layout pass
         check("the sweep panel is on screen, so there is a layout to measure",
@@ -124,6 +133,47 @@ public final class SweepProgressCheck {
         check("and a run of no steps is zero rather than NaN: " + bar.getProgress(),
               bar.getProgress() == 0);
 
+        section("A fields run can outgrow its denominator, and then the bar stops claiming one");
+        // The fields sweep plans a FLOOR, not a total: a refused batch is re-asked in halves, so a
+        // guest -- who is refused most of what it asks -- turns 235 planned statements into 337. The
+        // bar used to clamp to full and sit there for the other 102, which is the one state a progress
+        // bar cannot draw: full-and-still-going and finished are the same picture.
+        call(app, "fieldCounted", new Class<?>[]{int.class, int.class}, 100, 235);
+        check("inside the plan it is an ordinary fraction: " + bar.getProgress(),
+              Math.abs(bar.getProgress() - 100 / 235.0) < 1e-9);
+        check("and it is determinate while the denominator still holds",
+              !bar.isIndeterminate());
+        call(app, "fieldCounted", new Class<?>[]{int.class, int.class}, 235, 235);
+        check("landing exactly on the plan is full and DETERMINATE -- a run that ended there has"
+              + " genuinely finished, and a flicker would be the same lie reversed: " + bar.getProgress(),
+              bar.getProgress() == 1.0 && !bar.isIndeterminate());
+        call(app, "fieldCounted", new Class<?>[]{int.class, int.class}, 236, 235);
+        check("one statement past it, the bar goes indeterminate rather than sitting at full",
+              bar.isIndeterminate());
+        check("and the sentence says why, so the bar is not the only thing explaining itself: "
+              + counting.getText(),
+              counting.getText().equals("236 of 235 statements — the extra ones are narrowing a refused batch"));
+        call(app, "fieldCounted", new Class<?>[]{int.class, int.class}, 337, 235);
+        check("still indeterminate a hundred statements later, not re-based onto a guessed total",
+              bar.isIndeterminate());
+        // This control's own recorded failure is laying out at 324 x 0 -- present, visible, managed,
+        // drawing nothing, with every assertion about it passing. An indeterminate bar is a different
+        // skin of the same control, so it gets the same question asked of it rather than assumed.
+        call(app, "showSweepBar", new Class<?>[]{boolean.class}, true);
+        call(app, "fieldCounted", new Class<?>[]{int.class, int.class}, 337, 235);
+        stage.getScene().getRoot().applyCss();
+        stage.getScene().getRoot().layout();
+        check("and an indeterminate bar still has a height to draw in, which is how this control"
+              + " failed before: " + bar.getHeight(),
+              bar.getHeight() >= 10);
+        // The bar is SHARED with the classes sweep, whose denominator is exact. Nothing puts it back
+        // explicitly: every ending calls showSweepBar(false), which sets the fraction to zero, and a
+        // fraction is determinate. If that ever stopped being true, a classes sweep run after a
+        // narrowed fields run would draw an indeterminate bar over a total it knows exactly.
+        call(app, "showSweepBar", new Class<?>[]{boolean.class}, false);
+        check("and taking the bar away makes it determinate again for the sweep that knows its total",
+              !bar.isIndeterminate() && bar.getProgress() == 0);
+
         section("Every ending a sweep has takes the bar with it");
         // finishSweep is the sweep's settled(): the refusal, the run that stopped part way and the run
         // that finished all arrive through it.
@@ -145,6 +195,97 @@ public final class SweepProgressCheck {
               + " is nearly done", !bar.isVisible());
         check("with the fraction reset, so the next run starts from nothing: " + bar.getProgress(),
               bar.getProgress() == 0);
+
+        section("And the tab says which of the two sweeps it is");
+        // The fields run's tab said "fields" and this one said "sweep", so the panel's own word for it
+        // -- CLASSES, which is what its button and its first paragraph both say -- appeared nowhere on
+        // the result. With two tabs open side by side, one of them was named after the pair.
+        javafx.scene.control.Tab tab = (javafx.scene.control.Tab) field(view, "tab");
+        check("a finished classes run is titled for the classes, not for sweeps in general: "
+              + tab.getText(),
+              tab.getText().startsWith("classes"));
+        call(app, "showSweepBar", new Class<?>[]{boolean.class}, true);
+        finish(app, view, new ArrayList<>(), "the server refused");
+        check("and a refused one is named the same way, since a tab nobody can identify is worst"
+              + " when it is the one that went wrong: " + tab.getText(),
+              tab.getText().startsWith("classes"));
+
+        section("The second leg follows the first, and only a first leg that finished");
+        // A HEADLESS CHECK CAN SEE THE CHAIN FIRE, which is the part worth probing rather than the
+        // bookkeeping around it. runFieldSweep with no server refuses itself and says so in this very
+        // line, so the sentence is the evidence that the second leg was STARTED, even though it cannot
+        // run to an answer without a server.
+        //
+        // Not against a sentinel, which was the first attempt and a wrong one: every ending reaches
+        // syncSweep, which rewrites this line with why a run cannot START ("Name a server above"), so a
+        // sentinel is gone either way and the check passed for the wrong reason. The ✖ is the signal —
+        // syncSweep's reasons do not carry one, and every one of runFieldSweep's refusals does.
+        WindowCheckSupport.set(app, "bothQueued", true);
+        counting.setText("untouched");
+        call(app, "showSweepBar", new Class<?>[]{boolean.class}, true);
+        finish(app, view, new ArrayList<>(), "the server refused");
+        check("a classes leg that was REFUSED starts no fields leg — the line is left saying why a run"
+              + " cannot start, not why one just refused: " + counting.getText(),
+              !counting.getText().startsWith("✖"));
+        check("and the queue is cleared all the same, so it cannot fire over some later run that"
+              + " nobody pressed Run both for",
+              Boolean.FALSE.equals(field(app, "bothQueued")));
+
+        WindowCheckSupport.set(app, "bothQueued", true);
+        counting.setText("untouched");
+        call(app, "showSweepBar", new Class<?>[]{boolean.class}, true);
+        finish(app, view, rows, null);
+        check("a classes leg that FINISHED does start it — here the second leg gets as far as"
+              + " refusing itself for want of a server, which is how this is visible with no server"
+              + " at all: " + counting.getText(),
+              counting.getText().startsWith("✖"));
+        check("and the queue is cleared, so one press is one pair of runs",
+              Boolean.FALSE.equals(field(app, "bothQueued")));
+
+        // WHAT THE PIN IS FOR, asked of this window rather than assumed from the rule it calls. The
+        // classes result is pinned so the fields leg opens a tab of ITS own instead of landing on top
+        // of it; the mechanism is targetView, which reuses the tab in front unless it is pinned.
+        javafx.scene.control.ToggleButton pin =
+            (javafx.scene.control.ToggleButton) field(app, "pin");
+        javafx.scene.control.TabPane results = (javafx.scene.control.TabPane) field(app, "results");
+        WindowCheckSupport.set(view, "pinned", false);
+        check("an UNpinned tab is where the next run lands — which is the behaviour being worked"
+              + " around, and why one press was showing one result",
+              call(app, "targetView", new Class<?>[]{boolean.class}, false) == view);
+        WindowCheckSupport.set(view, "pinned", true);
+        check("and a pinned one sends it to a tab of its own",
+              call(app, "targetView", new Class<?>[]{boolean.class}, false) != view);
+        WindowCheckSupport.set(view, "pinned", false);
+        results.getSelectionModel().select((javafx.scene.control.Tab) field(view, "tab"));
+
+        // THE END-TO-END IS NOT PROBED, and saying so is better than an assertion that looks like it
+        // is: the pin is set just before runFieldSweep and undone when that leg does not start, and
+        // without a server it never does. What is reachable is the undoing — and the case worth
+        // guarding there is the user's own pin.
+        WindowCheckSupport.set(app, "bothQueued", true);
+        call(app, "showSweepBar", new Class<?>[]{boolean.class}, true);
+        finish(app, view, rows, null);
+        check("a second leg that never started leaves the tab unpinned, as it found it — a pin nobody"
+              + " asked for is one the next ordinary run would trip over: pinned="
+              + field(view, "pinned") + ", button=" + pin.getText()
+              + ", second leg running=" + field(app, "sweepRunning"),
+              Boolean.FALSE.equals(field(view, "pinned")) && "Pin".equals(pin.getText()));
+
+        WindowCheckSupport.set(view, "pinned", true);
+        WindowCheckSupport.set(app, "bothQueued", true);
+        call(app, "showSweepBar", new Class<?>[]{boolean.class}, true);
+        finish(app, view, rows, null);
+        check("and a tab the USER pinned stays pinned through the same path, rather than being"
+              + " unpinned by a leg that was never going to take it",
+              Boolean.TRUE.equals(field(view, "pinned")) && "Pinned".equals(pin.getText()));
+        WindowCheckSupport.set(view, "pinned", false);
+
+        counting.setText("untouched");
+        call(app, "showSweepBar", new Class<?>[]{boolean.class}, true);
+        finish(app, view, rows, null);
+        check("while an ordinary classes run, which nobody queued a leg for, is followed by nothing —"
+              + " the same ending, one flag apart: " + counting.getText(),
+              !counting.getText().startsWith("✖"));
 
         section("Nothing talks over a run in flight");
         // The bar made this worth fixing rather than merely untidy. syncSweep runs on every keystroke in
