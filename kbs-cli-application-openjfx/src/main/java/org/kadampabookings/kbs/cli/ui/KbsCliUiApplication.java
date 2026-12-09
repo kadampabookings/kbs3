@@ -624,8 +624,56 @@ public final class KbsCliUiApplication extends Application {
          */
         boolean running;
 
+        /**
+         * What an EMPTY table draws, and the two things it can be.
+         *
+         * <p>"Nothing run yet." is the right word for a tab nobody has asked anything of — and it was
+         * also what the middle of the window said for the whole length of a sweep, with five hundred
+         * counts going by in the bar underneath. A tab that is waiting and a tab that has never been
+         * used are not the same state and were drawn identically.
+         *
+         * <p>The SAME glyph the status bar turns, so the two are one statement rather than two
+         * opinions about whether anything is happening. Its own node and its own transition, because a
+         * JavaFX node has a single parent and a placeholder lives inside its table's skin — one shared
+         * spinner would be moved from tab to tab by whichever table asked for it last.
+         */
+        private final Label nothingYet = new Label("Nothing run yet.");
+        private final javafx.scene.Node waiting = Icons.spinner(22);
+        private final RotateTransition waitingSpin =
+            new RotateTransition(Duration.seconds(1), waiting);
+
+        /**
+         * Raises or lowers {@link #running}, and with it what the empty table draws.
+         *
+         * <p>Here rather than at the two call sites, for the reason {@link #running(ResultView, String,
+         * String, String)} gives about itself: a flag and the drawing that follows from it, set in one
+         * statement, cannot come apart. The pair that sets it — {@code running} and {@code settled} —
+         * is already the whole of this tab's life, and every ending passes through the second.
+         *
+         * <p>STOPPED and put back to zero on the way out, not merely swapped away: an indefinite
+         * transition is interpolated every pulse for as long as it plays, whether or not anything can
+         * see it, so a spinner left turning behind a finished result is a window that never goes idle.
+         * The same reasoning, and the same two lines, as {@code spinStatus}.
+         */
+        void showRunning(boolean inFlight) {
+            running = inFlight;
+            table.setPlaceholder(inFlight ? waiting : nothingYet);
+            if (inFlight)
+                waitingSpin.play();
+            else {
+                waitingSpin.stop();
+                waiting.setRotate(0);
+            }
+        }
+
         ResultView() {
-            table.setPlaceholder(new Label("Nothing run yet."));
+            table.setPlaceholder(nothingYet);
+            // LINEAR and a full turn a second, as the status bar's is: an eased spinner slows to a stop
+            // at the top of every turn, which reads as a program hesitating rather than working.
+            waitingSpin.setFromAngle(0);
+            waitingSpin.setToAngle(360);
+            waitingSpin.setInterpolator(Interpolator.LINEAR);
+            waitingSpin.setCycleCount(Animation.INDEFINITE);
             // Otherwise the columns keep their own widths and JavaFX fills what is left with a blank
             // region under a header, which reads as a column the query returned and did not.
             // ALL_COLUMNS rather than FLEX_LAST_COLUMN: the flex policy gives the slack to ONE column,
@@ -2144,7 +2192,7 @@ public final class KbsCliUiApplication extends Application {
      * spinning and never stop, or stop and never have spun.
      */
     private void running(ResultView view, String caller, String what, String message) {
-        view.running = true;
+        view.showRunning(true);
         retitle(view, caller, what);
         describe(view, message);
     }
@@ -5848,7 +5896,7 @@ public final class KbsCliUiApplication extends Application {
         // Here and not in each of the eleven endings, for the reason the javadoc above gives: this is
         // the funnel every one of them already passes through, so there is no ending that can forget it
         // and leave a tab spinning over an answer that arrived.
-        view.running = false;
+        view.showRunning(false);
         // The session that just answered is live by definition; asking the cache again here would only
         // be a chance to disagree with what the run itself proved.
         view.originLive = true;
