@@ -4374,13 +4374,28 @@ public final class KbsCliUiApplication extends Application {
     /**
      * The count-down for a fields run, which can pass its own total and says so rather than clamping.
      *
-     * <p>A refused batch is asked again in halves, so the planned number is a FLOOR and not a target. A
-     * bar that stopped at full and kept going would be the one state a progress bar cannot describe; one
-     * that reported "142 of 120" says plainly that the extra asks are the narrowing, which is the
-     * interesting part of the run.
+     * <p>A refused batch is asked again in halves, so the planned number is a FLOOR and not a target.
+     * The sentence under the bar has always said so — "337 of 235 statements — the extra ones are
+     * narrowing a refused batch" — but the BAR used to clamp to full and sit there, which is the one
+     * state a progress bar cannot describe: full-and-still-going is pixel for pixel a run that has
+     * finished. The sentence said "going", the bar said "done", and the bar is what gets looked at.
+     *
+     * <p>So past the planned total it goes INDETERMINATE. That is not a worse bar, it is the honest one:
+     * from the first narrowing ask onwards the denominator is known to be wrong, no fraction over it
+     * means anything, and "still working, and how much is left cannot be known" is precisely what an
+     * indeterminate bar says. A guest run is where this shows — the guest tier refuses most of what it
+     * is asked, every refused batch is re-asked in halves, and 235 planned statements become 337.
+     *
+     * <p>The switch is at {@code done > total}, not at {@code done == total}: a run that lands exactly
+     * on its planned total has genuinely finished, and ending on an indeterminate flicker would be the
+     * same lie pointing the other way. Nothing has to put the bar back, because every ending calls
+     * {@link #showSweepBar(boolean)} with false, and that sets the fraction to zero — which is also
+     * what makes it determinate again for the classes sweep, whose denominator is exact.
      */
     private void fieldCounted(int done, int total) {
-        sweepBar.setProgress(total <= 0 ? 0 : Math.min(1, done / (double) total));
+        sweepBar.setProgress(total <= 0 ? 0
+            : done <= total ? done / (double) total
+            : javafx.scene.control.ProgressIndicator.INDETERMINATE_PROGRESS);
         sweepProgress.setText(done + " of " + total + " statements"
             + (done > total ? " — the extra ones are narrowing a refused batch" : ""));
     }

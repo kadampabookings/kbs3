@@ -124,6 +124,47 @@ public final class SweepProgressCheck {
         check("and a run of no steps is zero rather than NaN: " + bar.getProgress(),
               bar.getProgress() == 0);
 
+        section("A fields run can outgrow its denominator, and then the bar stops claiming one");
+        // The fields sweep plans a FLOOR, not a total: a refused batch is re-asked in halves, so a
+        // guest -- who is refused most of what it asks -- turns 235 planned statements into 337. The
+        // bar used to clamp to full and sit there for the other 102, which is the one state a progress
+        // bar cannot draw: full-and-still-going and finished are the same picture.
+        call(app, "fieldCounted", new Class<?>[]{int.class, int.class}, 100, 235);
+        check("inside the plan it is an ordinary fraction: " + bar.getProgress(),
+              Math.abs(bar.getProgress() - 100 / 235.0) < 1e-9);
+        check("and it is determinate while the denominator still holds",
+              !bar.isIndeterminate());
+        call(app, "fieldCounted", new Class<?>[]{int.class, int.class}, 235, 235);
+        check("landing exactly on the plan is full and DETERMINATE -- a run that ended there has"
+              + " genuinely finished, and a flicker would be the same lie reversed: " + bar.getProgress(),
+              bar.getProgress() == 1.0 && !bar.isIndeterminate());
+        call(app, "fieldCounted", new Class<?>[]{int.class, int.class}, 236, 235);
+        check("one statement past it, the bar goes indeterminate rather than sitting at full",
+              bar.isIndeterminate());
+        check("and the sentence says why, so the bar is not the only thing explaining itself: "
+              + counting.getText(),
+              counting.getText().equals("236 of 235 statements — the extra ones are narrowing a refused batch"));
+        call(app, "fieldCounted", new Class<?>[]{int.class, int.class}, 337, 235);
+        check("still indeterminate a hundred statements later, not re-based onto a guessed total",
+              bar.isIndeterminate());
+        // This control's own recorded failure is laying out at 324 x 0 -- present, visible, managed,
+        // drawing nothing, with every assertion about it passing. An indeterminate bar is a different
+        // skin of the same control, so it gets the same question asked of it rather than assumed.
+        call(app, "showSweepBar", new Class<?>[]{boolean.class}, true);
+        call(app, "fieldCounted", new Class<?>[]{int.class, int.class}, 337, 235);
+        stage.getScene().getRoot().applyCss();
+        stage.getScene().getRoot().layout();
+        check("and an indeterminate bar still has a height to draw in, which is how this control"
+              + " failed before: " + bar.getHeight(),
+              bar.getHeight() >= 10);
+        // The bar is SHARED with the classes sweep, whose denominator is exact. Nothing puts it back
+        // explicitly: every ending calls showSweepBar(false), which sets the fraction to zero, and a
+        // fraction is determinate. If that ever stopped being true, a classes sweep run after a
+        // narrowed fields run would draw an indeterminate bar over a total it knows exactly.
+        call(app, "showSweepBar", new Class<?>[]{boolean.class}, false);
+        check("and taking the bar away makes it determinate again for the sweep that knows its total",
+              !bar.isIndeterminate() && bar.getProgress() == 0);
+
         section("Every ending a sweep has takes the bar with it");
         // finishSweep is the sweep's settled(): the refusal, the run that stopped part way and the run
         // that finished all arrive through it.
