@@ -8,6 +8,7 @@ import dev.webfx.stack.db.query.cli.SlotNames;
 import dev.webfx.stack.db.query.cli.DqlEntityTable;
 import dev.webfx.stack.db.query.cli.DqlResult;
 import dev.webfx.stack.db.query.cli.DqlRunner;
+import dev.webfx.stack.db.query.cli.DqlSubmitRunner;
 import dev.webfx.stack.db.query.cli.QueryParameters;
 import dev.webfx.stack.db.query.cli.ResultOrigin;
 import dev.webfx.stack.db.query.cli.ResultRules;
@@ -18,6 +19,9 @@ import dev.webfx.stack.db.query.cli.ServerHistory;
 import dev.webfx.stack.db.query.cli.StatementBlocks;
 import dev.webfx.stack.db.query.cli.WindowLayout;
 import dev.webfx.stack.db.query.cli.SessionCache;
+import dev.webfx.stack.db.query.cli.StatementShape;
+import dev.webfx.stack.db.query.cli.WriteBatch;
+import dev.webfx.stack.db.query.cli.WritePreview;
 import dev.webfx.stack.db.query.cli.DomainModelDescription;
 import dev.webfx.stack.orm.domainmodel.DomainClass;
 import dev.webfx.stack.orm.domainmodel.DomainField;
@@ -107,8 +111,17 @@ import java.util.List;
  * <p>Runs a statement as the chosen slot and shows the table a UI client would draw — the select clause's
  * own columns, through {@link DqlEntityTable}, with the raw result set as the fallback for anything that
  * is not entity-shaped. Beside it, the domain model this process already holds. No export yet (which needs
- * deciding rather than adding), and no writes, ever: sessions here are read-only by construction and schema
- * changes have a path already.
+ * deciding rather than adding).
+ *
+ * <p><b>"No writes, ever: sessions here are read-only by construction" is what this said until
+ * 2026-12-09, and it was wrong in a way worth recording.</b> Read-only is a SERVER rule about ONE of the
+ * two sign-ins this window offers: a device-login principal is registered as restricted and every write
+ * it attempts fails with {@code [ReadOnlySessionError]}; a password principal is not restricted and never
+ * was. So the sentence described a property of some sessions as though it were a property of the tool,
+ * and the tool was built around it. Writes are being added — see
+ * {@code docs/security/cli-writes-design.md} for why, for the three layers the server judges them with,
+ * and for the one rule the client half holds to: what it works out about a statement is for the operator,
+ * never for the server.
  *
  * @author Claude Code
  */
@@ -342,6 +355,24 @@ public final class KbsCliUiApplication extends Application {
     private static final String PROBLEM_COLOUR = "#b91c1c";
 
     private final Label status = new Label();
+
+    /**
+     * The writes of an open {@code begin}…{@code commit}, held on THIS side until the commit sends them.
+     *
+     * <p>Touched only on the FX thread — {@link #askOnFxThread} is how the worker reaches it — because
+     * it is read by the bar, written by a confirmation and committed by a run, and a buffer that three
+     * threads disagree about is a transaction nobody can say the contents of.
+     */
+    private final WriteBatch writeBatch = new WriteBatch();
+
+    /**
+     * Says what an open transaction is holding, beside Run.
+     *
+     * <p>Beside RUN and not in the result bar, because it is not about any result: it changes what
+     * pressing Run does. A write run with this showing is buffered rather than sent, and the one thing
+     * the window must never do is let that be discovered at commit time.
+     */
+    private final Label transactionLabel = new Label();
 
     /**
      * The arc that turns beside the status line while something is in flight.
@@ -951,7 +982,13 @@ public final class KbsCliUiApplication extends Application {
         Region runSlack = new Region();
         HBox.setHgrow(runSlack, Priority.ALWAYS);
         caretPosition.setMinWidth(0);
-        HBox runRow = new HBox(8, run, analyze, runSlack, caretPosition);
+        HBox runRow = new HBox(8, run, analyze, runSlack, transactionLabel, caretPosition);
+        transactionLabel.setMinWidth(javafx.scene.layout.Region.USE_PREF_SIZE);
+        // The starting state written out rather than syncTransactionLabel()'d, because that method now
+        // re-draws the caller row as well and the caller row is not built yet. There is no transaction
+        // open in a window that has just opened, so there is nothing for it to work out.
+        transactionLabel.setVisible(false);
+        transactionLabel.setManaged(false);
         // An HBox aligns TOP_LEFT by default, which left the result note floating above the buttons
         // rather than reading as their answer.
         runRow.setAlignment(Pos.CENTER_LEFT);
@@ -5448,7 +5485,11 @@ public final class KbsCliUiApplication extends Application {
         // absent, because the next thing it teaches is that the others may be lying too.
         // THREE reasons, composed. The first is the mutex: a run in flight owns the process's identity,
         // and signing out would end the session it is reading with. The other two are this button's own.
-        signOut.setDisable(sessionBusy || anonymousCaller || selectedSlot == null);
+        // FOUR reasons now. The fourth is the transaction's: its writes were confirmed for this
+        // caller and are sent as whoever the window names at commit time, so ending that session
+        // underneath it would commit them as somebody else -- or as nobody.
+        signOut.setDisable(sessionBusy || writeBatch.isOpen() || anonymousCaller
+                           || selectedSlot == null);
         try {
             ServerEndpoint named = windowServer();
             // Locked once the bus is up: a process talks to one server, so the control stops offering a
@@ -6236,7 +6277,11 @@ public final class KbsCliUiApplication extends Application {
         sessionBusy = busy;
         run.setDisable(busy);
         analyze.setDisable(busy);
-        slotPicker.setDisable(busy);
+        // COMPOSED with the transaction's hold, for the reason setRunning composes with this one: a
+        // scenario that ends while a transaction is open must not hand the picker back. A buffered
+        // write is sent as whoever the picker names at commit time, so the picker is the transaction's
+        // for as long as it has one.
+        slotPicker.setDisable(busy || writeBatch.isOpen());
         showCaller();
     }
 
@@ -6358,11 +6403,44 @@ public final class KbsCliUiApplication extends Application {
         // scan needs it too: a ":" in "// TODO: check this" reads as a named parameter and opens a
         // dialog asking for one.
         String sent = DqlComments.blank(statement);
+        // A TRANSACTION COMMAND TURNS BACK HERE, before the parameter compiler. `begin` is not DQL and
+        // compiling it logs a red parse error that says nothing is wrong -- which is both noise and a
+        // lie, since nothing is going to be sent.
+        WriteBatch.Command command = WriteBatch.commandIn(sent);
+        if (command != null)
+            return new Bound(statement, sent, new Object[0], null, null, "", chosen.which(), null,
+                             command);
+        // WHICH DOOR, and it is decided BEFORE the values are asked for. A write goes to the submit
+        // endpoint and a read to the query one -- and a write that cannot bind its values is refused on
+        // the grounds of how it is WRITTEN, which is known now. Asking for the values first and refusing
+        // them afterwards would charge the operator for an answer nothing could use.
+        //
+        // The classification is this window's convenience alone. The server parses the statement again,
+        // on its own, and its judgement is the only one that counts; nothing worked out here travels
+        // with the statement.
+        StatementShape.Shape shape = StatementShape.of(KbsDataSource.ID, sent);
+        if (shape.writes()) {
+            // A write binds $1, $2 and nothing else: SubmitArgument carries no parameter names, so a
+            // :name here would arrive from the far end as a complaint about bind counts. Said now, by
+            // name, before anything has been typed into a dialog for it.
+            //
+            // The names are SCANNED rather than read off `found` below, and that is the whole point of
+            // the scan: `found` comes from a select compiler a write never reaches, so for an update it
+            // reports no names however many the statement spells.
+            String refusal = DqlSubmitRunner.refusalForStatement(
+                sent, !QueryParameters.namesIn(sent).isEmpty());
+            if (refusal != null) {
+                status.setText("✖ " + refusal + chosen.which());
+                return null;
+            }
+        }
         // Read from the compiler the server itself runs, so what is asked for here is what will be bound
         // there -- and refused before anything is sent when it cannot be: a gap in the numbering binds
         // every later value to the wrong placeholder, which is a query that runs and answers about
-        // something else.
-        QueryParameters.Found found = QueryParameters.of(KbsDataSource.ID, sent);
+        // something else. A WRITE takes the scan instead: see QueryParameters.ofWrite for why asking the
+        // compiler about one is asking the single source that cannot see it.
+        QueryParameters.Found found = shape.writes() ? QueryParameters.ofWrite(sent)
+                                                     : QueryParameters.of(KbsDataSource.ID, sent);
         if (found.problem() != null) {
             status.setText("✖ " + found.problem() + chosen.which());
             return null;
@@ -6392,7 +6470,7 @@ public final class KbsCliUiApplication extends Application {
             }
             bound = shown.toString();
         }
-        return new Bound(statement, sent, parameters, names, typed, bound, chosen.which());
+        return new Bound(statement, sent, parameters, names, typed, bound, chosen.which(), shape, command);
     }
 
     /**
@@ -6403,7 +6481,13 @@ public final class KbsCliUiApplication extends Application {
      * @param sent      the same thing with its comments blanked, which is what reaches the server
      */
     private record Bound(String statement, String sent, Object[] parameters, String[] names,
-                         String[] typed, String boundNote, String which) {
+                         String[] typed, String boundNote, String which,
+                         StatementShape.Shape shape, WriteBatch.Command command) {
+
+        /** Whether this changes rows, and so goes to the submit endpoint rather than the query one. */
+        boolean writes() {
+            return shape != null && shape.writes();
+        }
     }
 
     /**
@@ -6489,14 +6573,17 @@ public final class KbsCliUiApplication extends Application {
                 // asking for the next, which is microseconds against a network read.
                 java.util.concurrent.CountDownLatch applied = new java.util.concurrent.CountDownLatch(1);
                 try {
-                    Result result = execute(one.sent(), one.parameters(), one.names());
+                    Result result = executeBound(one);
                     boolean anonymous = anonymousCaller;
                     Platform.runLater(() -> {
                         // Front first: the operator may have switched tabs while this ran, and an answer
                         // written into one tab under a status line describing another is this window's
                         // one unforgivable bug wearing a different hat.
                         results.getSelectionModel().select(view.tab);
-                        if (anonymous && !result.rows.isEmpty()
+                        // The gate is about ROWS SOMEBODY READ. A write's result is its row count and
+                        // the statement that produced it -- which the operator has just confirmed on a
+                        // dialog of its own -- so it carries an outcome of its own and skips this.
+                        if (anonymous && result.outcome() == null && !result.rows.isEmpty()
                             && !allowAnonymousRows(result.rows.size(), consent)) {
                             view.clearRows();
                             view.showRows();
@@ -6507,8 +6594,8 @@ public final class KbsCliUiApplication extends Application {
                         } else {
                             view.showRows();
                             show(view, result);
-                            settled(view, ranAs,
-                                    result.rows.size() + (result.rows.size() == 1 ? " row" : " rows"));
+                            settled(view, ranAs, result.outcome() != null ? result.outcome()
+                                    : result.rows.size() + (result.rows.size() == 1 ? " row" : " rows"));
                             // The values are echoed because the whole point of this window is that what
                             // is on screen says what produced it: a plausible number from $1=1963 looks
                             // exactly like a plausible number from $1=1964. Clipped, so one pasted
@@ -6559,7 +6646,7 @@ public final class KbsCliUiApplication extends Application {
      */
     private record Result(String[] headers, java.util.List<String[]> rows, String note,
                           int verdictColumn, int iconColumn,
-                          java.util.Map<String[], SweptMark> icons) {
+                          java.util.Map<String[], SweptMark> icons, String outcome) {
 
         Result(String[] headers, java.util.List<String[]> rows, String note) {
             this(headers, rows, note, -1);
@@ -6567,6 +6654,24 @@ public final class KbsCliUiApplication extends Application {
 
         Result(String[] headers, java.util.List<String[]> rows, String note, int verdictColumn) {
             this(headers, rows, note, verdictColumn, -1, java.util.Map.of());
+        }
+
+        Result(String[] headers, java.util.List<String[]> rows, String note, int verdictColumn,
+               int iconColumn, java.util.Map<String[], SweptMark> icons) {
+            this(headers, rows, note, verdictColumn, iconColumn, icons, null);
+        }
+
+        /**
+         * A result whose tab title is NOT a row count.
+         *
+         * <p>"1 row" over a write that changed eleven thousand is the plausible-number-from-the-wrong-
+         * place failure in its own small way: the one row is the receipt, not the work. So a write, a
+         * buffer and a transaction command each name their own outcome, and everything else -- every
+         * read, which is every other result in this window -- leaves it null and is counted as before.
+         */
+        static Result outcome(String[] headers, java.util.List<String[]> rows, String note,
+                              String outcome) {
+            return new Result(headers, rows, note, -1, -1, java.util.Map.of(), outcome);
         }
     }
 
@@ -6769,9 +6874,120 @@ public final class KbsCliUiApplication extends Application {
      * One statement, through exactly the path the terminal takes: the cached session restored into client
      * state, a connection to that session's own server, and the entity table where the statement allows it.
      */
-    private Result execute(String statement, Object[] parameters, String[] names) throws Exception {
-        if (anonymousCaller)
-            return executeAnonymously(statement, parameters, names);
+    /**
+     * The one place a bound statement is routed, and the only place that decides which door it takes.
+     *
+     * <p>A METHOD and not three lines inside the worker's lambda, because routing a write down the read
+     * path is the defect this whole arc has to not have, and a decision buried in a thread body cannot
+     * be asked a question. Here it can: a check sets the window anonymous with no server named and gets
+     * three different refusals — one naming an anonymous READ, one naming a WRITE with no session, and a
+     * {@code begin} that needs no server at all and simply works.
+     */
+    private Result executeBound(Bound one) throws Exception {
+        if (one.command() != null)
+            return executeTransactionCommand(one);
+        if (one.writes())
+            return executeWrite(one);
+        return execute(one.sent(), one.parameters(), one.names());
+    }
+
+    // -----------------------------------------------------------------------------------------------
+    // Writes: what a statement would change, asked before it changes it
+    // -----------------------------------------------------------------------------------------------
+
+    /**
+     * Asks the FX thread a question from a worker thread, and waits for the answer.
+     *
+     * <p>The write path needs this because its halves belong to different threads and neither can do
+     * the other's work: a preview is a network read and must not run on the FX thread, and a
+     * confirmation is a dialog and must not run anywhere else. So the worker runs the read, posts the
+     * question and parks until it is answered.
+     *
+     * <p>It cannot deadlock, for the reason the batch's one-ahead latch already relies on: the FX thread
+     * is either idle or inside the nested event loop of a dialog, and both go on running what is posted.
+     *
+     * <p>A RuntimeException the question throws is re-thrown HERE, on the worker, rather than escaping
+     * on the FX thread where nothing is catching anything. That is how {@link WriteBatch}'s refusals —
+     * "a transaction is already open", "there is nothing to commit" — reach the tab that asked for them
+     * instead of vanishing into an uncaught-exception handler.
+     */
+    private <T> T askOnFxThread(java.util.function.Supplier<T> question) {
+        if (Platform.isFxApplicationThread())
+            return question.get();
+        java.util.concurrent.atomic.AtomicReference<T> answer =
+            new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicReference<RuntimeException> failure =
+            new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.CountDownLatch answered = new java.util.concurrent.CountDownLatch(1);
+        Platform.runLater(() -> {
+            try {
+                answer.set(question.get());
+            } catch (RuntimeException refused) {
+                failure.set(refused);
+            } finally {
+                answered.countDown();
+            }
+        });
+        try {
+            answered.await();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("The window closed before this was answered.");
+        }
+        if (failure.get() != null)
+            throw failure.get();
+        return answer.get();
+    }
+
+    /**
+     * Says what an open transaction is holding, takes no room at all while none is open — and HOLDS the
+     * caller for as long as one is.
+     *
+     * <p>The hold is not tidiness. A buffered write is confirmed on one run and sent on another, so the
+     * identity it goes out as is whatever the picker says at commit time; a picker left live between the
+     * two is a transaction that can change hands between being approved and being sent. The commit
+     * refuses a caller that has moved anyway — this is the half that stops it moving.
+     */
+    private void syncTransactionLabel() {
+        boolean open = writeBatch.isOpen();
+        transactionLabel.setText(open ? "⏸ transaction open · " + writeBatch.describeSize()
+                                        + " waiting, as " + writeBatch.caller() : "");
+        transactionLabel.setVisible(open);
+        // MANAGED as well as visible: an invisible label still reserves its width, and a gap that
+        // appears for no reason reads as a layout fault rather than as nothing to say.
+        transactionLabel.setManaged(open);
+        // COMPOSED with the session-wide hold rather than overwriting it, the same way setRunning
+        // composes with it: a transaction opened during a scenario must not re-enable the picker when
+        // it closes.
+        slotPicker.setDisable(sessionBusy || open);
+        showCaller();
+    }
+
+    /**
+     * Who this window would run as right now, as one string — the slot and the server it names.
+     *
+     * <p>Both halves, because a slot name alone is not an identity: two hosts can offer a slot of the
+     * same name, and the thing being guarded against is a write going out as somebody other than the
+     * caller whose rows were shown.
+     */
+    private String identityNow() {
+        ServerEndpoint endpoint = windowServer();
+        return callerLabel() + " · " + (endpoint == null ? "no server named" : endpoint.host());
+    }
+
+    /** Refuses when the caller has moved since the transaction was opened, naming both. */
+    private void requireSameCaller(String doing) {
+        String opened = writeBatch.caller();
+        String now = identityNow();
+        if (opened != null && !opened.equals(now))
+            throw new IllegalStateException(
+                "This transaction was opened as " + opened + " and the window is now " + now + ", so "
+                + doing + " would send it as somebody other than the caller its writes were confirmed"
+                + " for. Switch back to " + opened + " and try again, or roll it back.");
+    }
+
+    /** The cached session this window runs as, or the refusal that says why there is none. */
+    private SessionCache.Entry callerEntry() throws java.io.IOException {
         SessionCache cache = new SessionCache(Path.of("conf"));
         String slot = selectedSlot;
         SessionCache.Entry entry = slot == null
@@ -6781,6 +6997,318 @@ public final class KbsCliUiApplication extends Application {
             throw new IllegalStateException(slot == null
                 ? "No usable cached session. Sign in with scripts/kbs signin."
                 : "Slot '" + slot + "' holds no live session any more — pick another, or sign in again.");
+        return entry;
+    }
+
+    /** Work that runs on a connection held open as the caller the picker names. */
+    private interface OnConnection<T> {
+        T run() throws Exception;
+    }
+
+    /**
+     * Opens one connection as the selected caller, runs the work on it, and closes it.
+     *
+     * <p>ONE connection for the whole of a write, preview included, and that is the point of the method
+     * rather than tidiness: the ids a confirmation shows and the statement that then goes out must be
+     * the same session's, or the window is showing one caller's rows and sending another caller's write.
+     *
+     * <p>The anonymous arm forgets the inherited session for the reason
+     * {@link #executeAnonymously} gives at length — a process that has run as somebody holds that
+     * session in its client state, and a call issued without clearing it is answered AS THAT PERSON
+     * while the screen says "anonymous". A write answered that way would not merely report the wrong
+     * number; it would change somebody's rows under a name the operator never chose.
+     */
+    private <T> T asCaller(OnConnection<T> work) throws Exception {
+        if (anonymousCaller) {
+            ServerEndpoint endpoint = windowServer();
+            if (endpoint == null)
+                throw new IllegalStateException("A write with NO session still needs a server to send it"
+                    + " to. Name one in the header: a signed-out visitor carries no session, so there is"
+                    + " nothing else to read it from.");
+            try (ClientRuntime runtime = KbsCliUiVariablesResolver.connect(endpoint, timeoutMillis)) {
+                CallerSession.forgetInheritedSession();
+                return work.run();
+            }
+        }
+        SessionCache.Entry entry = callerEntry();
+        ServerEndpoint endpoint = ServerEndpoint.parse(entry.server());
+        if (endpoint == null)
+            throw new IllegalStateException("The cached session records no usable server.");
+        try (ClientRuntime runtime = KbsCliUiVariablesResolver.connect(endpoint, timeoutMillis)) {
+            CallerSession.restore(entry, timeoutMillis);
+            return work.run();
+        }
+    }
+
+    /**
+     * What the preview found, and the two different ways it can come up short.
+     *
+     * <p>{@code couldNotLook} and {@code cannotRewrite} are separate fields because they are separate
+     * answers and the dialog says different things about them: one means the rows are unknown, the other
+     * means the rows are KNOWN and the write still cannot be re-aimed at them. One field holding both
+     * would read correctly today and be misread by whoever touches it next.
+     */
+    private record Preview(List<String> ids, String bounded, String couldNotLook, String cannotRewrite) {
+    }
+
+    /**
+     * The ids of the rows a write would change, read as an ordinary query by the caller sending it.
+     *
+     * <p>Column ZERO, because Modality DQL prepends the entity's own id to every select list — so the
+     * id is column zero of {@code select id from Document} whatever else is asked for.
+     */
+    private Preview previewOf(Bound one) {
+        StatementShape.Shape shape = one.shape();
+        WritePreview.Probe probe = WritePreview.probeFor(shape, one.parameters(), one.names());
+        if (!probe.isRunnable())
+            return new Preview(null, null, probe.refusal(), null);
+        List<String> ids;
+        try {
+            DqlResult rows = new DqlRunner(KbsDataSource.ID, timeoutMillis)
+                .run(probe.statement(), probe.parameters(), probe.names());
+            ids = new java.util.ArrayList<>(rows.rowCount());
+            for (int r = 0; r < rows.rowCount(); r++) {
+                Object id = rows.value(r, 0);
+                if (id != null)
+                    ids.add(String.valueOf(id));
+            }
+        } catch (Exception refused) {
+            // THE PREVIEW BEING REFUSED IS ITSELF A FINDING, and not a reason to stop. The read rules
+            // and the write rules are different rules: a caller that may change a row it may not select
+            // is exactly the sort of thing this tool exists to find, and it is found by sending the
+            // write anyway and seeing what the server does with it.
+            return new Preview(null, null, "the rows could not be listed — " + refused.getMessage(),
+                               null);
+        }
+        String cannotRewrite = WritePreview.rewriteRefusal(shape, one.parameters(), one.names());
+        String bounded = cannotRewrite != null ? null : WritePreview.boundTo(shape, ids);
+        // THE CAP IS NOT A SAFETY LIMIT and must not look like one. A write that would change forty
+        // thousand rows is refused by nothing here and may still be sent exactly as written; what is
+        // refused is writing forty thousand ids into one statement nobody can read. Said out loud,
+        // because an option that silently disappears reads as a tool that has decided something.
+        if (bounded == null && cannotRewrite == null && !ids.isEmpty())
+            cannotRewrite = "there are " + ids.size() + " of them, more than the "
+                            + WritePreview.MOST_IDS_WORTH_LISTING + " this tool will write into one"
+                            + " statement — so it can only be sent as you wrote it.";
+        return new Preview(ids, bounded, null, cannotRewrite);
+    }
+
+    /** What the operator chose to do with a write they have been shown. */
+    private enum WriteChoice { CANCELLED, SEND_BOUNDED, SEND_AS_WRITTEN }
+
+    /**
+     * Shows a write, what it would change, and what will actually be sent — then asks.
+     *
+     * <h3>Two ways to send, and both are wanted</h3>
+     *
+     * <p><b>Bound to the rows just listed</b> is the ordinary one: what was approved is what runs, and a
+     * range or a subquery re-evaluated at send time cannot have picked up a row that was not on screen.
+     *
+     * <p><b>As written</b> is not a fallback. Sending the unbounded statement is how the server's own
+     * write rules get measured — whether an unbounded update is refused, whether a subquery crosses a
+     * scope — and a tool that quietly re-aimed every write at an id list could never ask that question.
+     *
+     * <p>CANCEL is the default button, so Enter and Escape both do the same harmless thing. The two send
+     * buttons have to be pressed on purpose.
+     */
+    private WriteChoice confirmWrite(Bound one, Preview preview) {
+        StatementShape.Shape shape = one.shape();
+        boolean buffering = writeBatch.isOpen();
+        int rowCount = preview.ids() == null ? -1 : preview.ids().size();
+        StringBuilder said = new StringBuilder();
+        said.append("As: ").append(buffering ? writeBatch.caller() : identityNow()).append('\n');
+        said.append("\nWhat you typed:\n  ").append(one.statement().strip().replace("\n", "\n  "));
+        said.append("\n\n");
+        if (rowCount < 0) {
+            said.append("The rows it would change could NOT be listed first: ")
+                .append(preview.couldNotLook()).append('\n');
+        } else if (rowCount == 0) {
+            said.append("It matches NO rows. Sending it changes nothing — which is worth knowing, and"
+                        + " is sometimes the answer being looked for.\n");
+        } else {
+            said.append("It would change ").append(rowCount)
+                .append(rowCount == 1 ? " row:\n  " : " rows:\n  ");
+            said.append(String.join(", ", preview.ids().subList(0, Math.min(rowCount, 40))));
+            if (rowCount > 40)
+                said.append(", and ").append(rowCount - 40).append(" more");
+            said.append('\n');
+            if (preview.cannotRewrite() != null)
+                said.append('\n').append(preview.cannotRewrite()).append('\n');
+        }
+        if (preview.bounded() != null)
+            said.append("\nBound to exactly those rows, this is what goes out:\n  ")
+                .append(preview.bounded());
+        else
+            said.append("\nWhat goes out is the statement as you wrote it.");
+        said.append('\n');
+        if (buffering)
+            said.append("\nA transaction is open with ").append(writeBatch.describeSize())
+                .append(" already waiting. This is ADDED to it and nothing is sent until you commit — so"
+                        + " a read between now and then will not see it.\n");
+        javafx.scene.control.TextArea detail = new javafx.scene.control.TextArea(said.toString());
+        detail.setEditable(false);
+        detail.setWrapText(true);
+        detail.setPrefRowCount(Math.min(22, 10 + said.toString().split("\n").length / 3));
+        detail.setPrefColumnCount(72);
+        detail.setStyle("-fx-font-family: 'monospace';");
+        Alert alert = themedAlert(Alert.AlertType.CONFIRMATION);
+        alert.initOwner(stage);
+        alert.setTitle(buffering ? "Add this write to the transaction?" : "Send this write?");
+        alert.setHeaderText(shape.verb().name().toLowerCase() + " " + shape.entity()
+                            + (rowCount < 0 ? " — rows unknown"
+                               : rowCount == 1 ? " — 1 row" : " — " + rowCount + " rows"));
+        alert.getDialogPane().setContent(detail);
+        ButtonType bounded = preview.bounded() == null ? null
+            : new ButtonType((buffering ? "Add, bound to " : "Send, bound to ")
+                             + (rowCount == 1 ? "this row" : "these " + rowCount),
+                             javafx.scene.control.ButtonBar.ButtonData.OTHER);
+        ButtonType asWritten = new ButtonType(buffering ? "Add as written" : "Send as written",
+                                              javafx.scene.control.ButtonBar.ButtonData.OTHER);
+        ButtonType cancel = new ButtonType("Cancel",
+                                           javafx.scene.control.ButtonBar.ButtonData.CANCEL_CLOSE);
+        alert.getButtonTypes().setAll(bounded == null
+                                      ? List.of(asWritten, cancel)
+                                      : List.of(bounded, asWritten, cancel));
+        // Cancel is the DEFAULT, so Enter and Escape agree and both do the harmless thing. Everything
+        // else on this dialog changes rows in a real database and is meant to be pressed on purpose.
+        ((Button) alert.getDialogPane().lookupButton(cancel)).setDefaultButton(true);
+        ButtonType answered = alert.showAndWait().orElse(cancel);
+        if (answered == bounded)
+            return WriteChoice.SEND_BOUNDED;
+        return answered == asWritten ? WriteChoice.SEND_AS_WRITTEN : WriteChoice.CANCELLED;
+    }
+
+    /**
+     * A write: the rows it would change asked first, then the operator's answer, then the send.
+     *
+     * <p>All three on ONE connection — see {@link #asCaller}. The preview is an ordinary query, run by
+     * the same caller, so it is subject to the same read rules as everything else this window asks.
+     */
+    private Result executeWrite(Bound one) throws Exception {
+        return asCaller(() -> {
+            Preview preview = previewOf(one);
+            WriteChoice choice = askOnFxThread(() -> confirmWrite(one, preview));
+            if (choice == WriteChoice.CANCELLED)
+                return Result.outcome(new String[]{"not sent"},
+                                      List.<String[]>of(new String[]{one.statement().strip()}),
+                                      "Cancelled. Nothing was sent.", "not sent");
+            boolean rewritten = choice == WriteChoice.SEND_BOUNDED;
+            String statement = rewritten ? preview.bounded() : one.sent();
+            // The bounded rewrite carries its rows as literal ids, so it binds NOTHING -- which is the
+            // whole reason WritePreview refuses to offer it while any value is still bound outside the
+            // where. Sent as written, the values are the ones the operator typed.
+            Object[] values = rewritten ? new Object[0] : one.parameters();
+            String note = rewritten ? " (bound to the rows listed)" : " (as written)";
+            if (writeBatch.isOpen()) {
+                int waiting = askOnFxThread(() -> {
+                    requireSameCaller("buffering this write");
+                    writeBatch.add(new WriteBatch.Pending(statement, one.statement(), values, -1));
+                    syncTransactionLabel();
+                    return writeBatch.size();
+                });
+                return Result.outcome(new String[]{"waiting to be sent"},
+                                      List.<String[]>of(new String[]{statement}),
+                                      "Buffered" + note + ": " + waiting
+                                      + (waiting == 1 ? " write" : " writes") + " waiting. Nothing has"
+                                      + " been sent — commit to send them as one transaction.",
+                                      "buffered");
+            }
+            int changed = new DqlSubmitRunner(KbsDataSource.ID, timeoutMillis).run(statement, values);
+            return Result.outcome(new String[]{"rows changed", "sent"},
+                                  List.<String[]>of(new String[]{String.valueOf(changed), statement}),
+                                  changed + (changed == 1 ? " row changed" : " rows changed") + note
+                                  + ". The server ran it in a transaction of its own; it is committed.",
+                                  changed + (changed == 1 ? " row changed" : " rows changed"));
+        });
+    }
+
+    /**
+     * {@code begin}, {@code commit} and {@code rollback} — the only three words this window answers
+     * itself rather than sending.
+     *
+     * <h3>What they are, and the two things they are not</h3>
+     *
+     * <p>A commit sends everything buffered as ONE submit batch, which the server runs in one database
+     * transaction and rolls back whole if any statement in it fails. That part is real.
+     *
+     * <p>A READ between a begin and a commit does not see the pending writes, because nothing has been
+     * sent. And a ROLLBACK undoes nothing: it discards statements that never left this window. Both
+     * follow from a bus call being stateless, and both are said on screen rather than left to be
+     * discovered — each looks exactly like the familiar thing until the moment it matters.
+     *
+     * <p>Nothing else is recognised. {@code savepoint x} goes to the server as a statement and is
+     * refused there, which is the only honest outcome available: a savepoint quietly treated as a no-op
+     * would leave the operator believing there is a point to return to.
+     */
+    private Result executeTransactionCommand(Bound one) throws Exception {
+        switch (one.command()) {
+            case BEGIN:
+                askOnFxThread(() -> {
+                    writeBatch.begin(identityNow());
+                    syncTransactionLabel();
+                    return Boolean.TRUE;
+                });
+                return Result.outcome(new String[]{"transaction"},
+                                      List.<String[]>of(new String[]{"open"}),
+                                      "Open. Writes are held here until you commit — and a READ before"
+                                      + " then will not see them, because nothing has been sent.",
+                                      "transaction open");
+            case ROLLBACK: {
+                List<WriteBatch.Pending> discarded = askOnFxThread(() -> {
+                    List<WriteBatch.Pending> going = writeBatch.rollback();
+                    syncTransactionLabel();
+                    return going;
+                });
+                List<String[]> rows = new java.util.ArrayList<>();
+                for (WriteBatch.Pending write : discarded)
+                    rows.add(new String[]{write.statement()});
+                return Result.outcome(new String[]{"discarded, never sent"}, rows,
+                                      discarded.size() + (discarded.size() == 1 ? " write" : " writes")
+                                      + " discarded. Nothing was undone: nothing had been sent.",
+                                      "rolled back");
+            }
+            default:
+                return commitTransaction();
+        }
+    }
+
+    /** Sends what the transaction buffered, as one batch the server runs as one transaction. */
+    private Result commitTransaction() throws Exception {
+        List<WriteBatch.Pending> sending = askOnFxThread(() -> {
+            // BEFORE the drain, so a refused commit leaves the transaction intact and the operator can
+            // switch back to the caller it was opened as. Draining first would discard the buffer to
+            // punish a mistake the window itself allowed.
+            requireSameCaller("committing it");
+            List<WriteBatch.Pending> going = writeBatch.commit();
+            syncTransactionLabel();
+            return going;
+        });
+        return asCaller(() -> {
+            int[] changed = new DqlSubmitRunner(KbsDataSource.ID, timeoutMillis).runBatch(sending);
+            List<String[]> rows = new java.util.ArrayList<>();
+            int total = 0;
+            for (int i = 0; i < sending.size(); i++) {
+                int count = i < changed.length ? changed[i] : 0;
+                total += count;
+                rows.add(new String[]{String.valueOf(i + 1), String.valueOf(count),
+                                      sending.get(i).statement()});
+            }
+            return Result.outcome(new String[]{"#", "rows changed", "statement"}, rows,
+                                  "Committed: " + sending.size()
+                                  + (sending.size() == 1 ? " statement, " : " statements, ") + total
+                                  + (total == 1 ? " row changed" : " rows changed")
+                                  + " — one transaction, all of it or none of it.",
+                                  total + (total == 1 ? " row changed" : " rows changed"));
+        });
+    }
+
+    private Result execute(String statement, Object[] parameters, String[] names) throws Exception {
+        if (anonymousCaller)
+            return executeAnonymously(statement, parameters, names);
+        // ONE place the session is loaded, shared with the write path: a read and a write that disagreed
+        // about which slot they run as would be this window's one unforgivable bug, in a form where the
+        // rows on screen were read as one caller and the change was made by another.
+        SessionCache.Entry entry = callerEntry();
         ServerEndpoint endpoint = ServerEndpoint.parse(entry.server());
         if (endpoint == null)
             throw new IllegalStateException("The cached session records no usable server.");
