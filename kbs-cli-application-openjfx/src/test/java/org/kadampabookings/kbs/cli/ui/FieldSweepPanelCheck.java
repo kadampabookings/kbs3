@@ -136,6 +136,66 @@ public final class FieldSweepPanelCheck {
         WindowCheckSupport.set(app, "sweepRunning", false);
         invoke(app, "syncSweep");
 
+        section("A sweep in flight holds the Run button too, not only the sweep's own");
+        // WHAT THIS IS ABOUT is a connection, not a disabled look. A statement pressed during a sweep
+        // goes down the same connection the sweep is switching callers on, and both call
+        // CallerSession.restore -- so a count can be answered as the statement's caller and written
+        // into the census as somebody else's. The run that found it reported "1 step broke in this
+        // tool" and left the sweep's own result tab carrying the statement's description, which is the
+        // visible half of a hazard whose other half makes no sound at all.
+        Button run = (Button) field(app, "run");
+        javafx.scene.control.ComboBox<?> callers =
+            WindowCheckSupport.callerCombo(stage.getScene().getRoot());
+        javafx.scene.control.ComboBox<?> serverBox =
+            WindowCheckSupport.serverCombo(stage.getScene().getRoot(), callers);
+        check("the check can reach the server box", serverBox != null);
+        // THE FIXTURE HAS TO BE ABLE TO EXHIBIT IT, and the first version of this section could not:
+        // with no server named and no session in this check's conf, EVERY exit of showCaller refuses
+        // Run for its own reasons, so all four mutations of the fix passed. A server plus the
+        // signed-out caller is the one state reachable here where showCaller would OFFER Run.
+        boolean anonymousWas = Boolean.TRUE.equals(field(app, "anonymousCaller"));
+        serverBox.getEditor().setText(HOST);
+        setValue(serverBox, HOST);
+        WindowCheckSupport.set(app, "anonymousCaller", true);
+        invoke(app, "showCaller");
+        check("the fixture exhibits it: with a server named and the signed-out caller selected,"
+              + " showCaller offers Run", !run.isDisable());
+
+        call(app, "setBusy", new Class<?>[]{boolean.class}, true);
+        check("taking the session-wide hold refuses Run", run.isDisable());
+        invoke(app, "showCaller");
+        check("and showCaller leaves it refused — setBusy calls showCaller LAST, and showCaller used"
+              + " to decide Run from the caller alone, so the hold was taken and handed straight back"
+              + " inside one call and every sweep ran with Run live", run.isDisable());
+        call(app, "setBusy", new Class<?>[]{boolean.class}, false);
+        check("and releasing the hold gives Run back, rather than leaving it stuck shut",
+              !run.isDisable());
+
+        // THE COMPOSITION ITSELF, asked of the one place it lives. Only the SIGNED-OUT exit of
+        // showCaller is reachable here: no check seeds a session cache, and one that did would leave
+        // it behind for every later check in this suite's shared conf. So a regression putting
+        // run.setDisable(false) back at the signed-in exit alone would not be caught above, and these
+        // two ask offerRun directly instead, which is where the rule actually is.
+        WindowCheckSupport.set(app, "sessionBusy", true);
+        call(app, "offerRun", new Class<?>[]{boolean.class}, false);
+        check("offerRun refuses Run while the hold is taken, whatever the caller's own reasons say",
+              run.isDisable());
+        WindowCheckSupport.set(app, "sessionBusy", false);
+        call(app, "offerRun", new Class<?>[]{boolean.class}, false);
+        check("and offers it once the hold is released", !run.isDisable());
+        call(app, "offerRun", new Class<?>[]{boolean.class}, true);
+        check("while a reason of the caller's own refuses it with no hold taken at all",
+              run.isDisable());
+
+        // PUT BACK, because the section below asks what a run that CANNOT START does, and a server in
+        // the box is most of what stops one.
+        serverBox.getEditor().setText("");
+        setValue(serverBox, null);
+        WindowCheckSupport.set(app, "anonymousCaller", anonymousWas);
+        invoke(app, "showCaller");
+        check("and the fixture is put back, so the section below still has a run that cannot start",
+              call(app, "windowServer", new Class<?>[0]) == null);
+
         section("A run that cannot START changes nothing");
         // It bails on a missing server, which is the state a freshly opened window is in. If the flag
         // and the Record button had already been thrown away by then, pressing Record would have lost
@@ -298,6 +358,22 @@ public final class FieldSweepPanelCheck {
         java.lang.reflect.Method method = on.getClass().getDeclaredMethod(name);
         method.setAccessible(true);
         method.invoke(on);
+    }
+
+    /** A server this window could be pointed at, never connected to. */
+    private static final String HOST = "wss://staging.kadampabookings.org:443";
+
+    @SuppressWarnings("unchecked")
+    private static void setValue(javafx.scene.control.ComboBox<?> box, Object value) {
+        ((javafx.scene.control.ComboBox<Object>) box).setValue(value);
+    }
+
+    /** The same, for a method that takes arguments. */
+    private static Object call(Object on, String name, Class<?>[] types, Object... args)
+            throws Exception {
+        java.lang.reflect.Method method = on.getClass().getDeclaredMethod(name, types);
+        method.setAccessible(true);
+        return method.invoke(on, args);
     }
 
     private FieldSweepPanelCheck() {

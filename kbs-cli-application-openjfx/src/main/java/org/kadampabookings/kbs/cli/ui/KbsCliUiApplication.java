@@ -5364,6 +5364,28 @@ public final class KbsCliUiApplication extends Application {
     }
 
     /**
+     * Run's state from a reason of {@link #showCaller}'s, composed with the session-wide hold.
+     *
+     * <p>EVERY exit of showCaller goes through this, and that is the whole of it. {@code setBusy(true)}
+     * disables Run and then calls showCaller LAST, whose own closing line said
+     * {@code run.setDisable(false)} — so a sweep started with Run live, and a statement pressed during
+     * one went down the connection the sweep was switching callers on. Both call
+     * {@code CallerSession.restore}: a count can be answered as the statement's caller and written into
+     * the census as somebody else's, which is a wrong number in an audit file. The run that found this
+     * reported "1 step broke in this tool" and left the sweep's result tab showing the statement's
+     * description — the visible half of a hazard whose other half is silent.
+     *
+     * <p>{@link #setRunning} composes the same flag and its comment records the same bug being fixed on
+     * that path: "a statement finishing used to re-enable it anyway". This is the path that was missed,
+     * and Sign out two lines above composes it correctly, which is how it survived a reading. Composed
+     * in ONE place rather than at each of showCaller's six exits, because six is six chances to forget
+     * and this is the second time one was forgotten.
+     */
+    private void offerRun(boolean refuse) {
+        run.setDisable(refuse || sessionBusy);
+    }
+
+    /**
      * Who the next statement will be asked as — read from the cache the terminal shares, on every refresh.
      *
      * <p>Named here for the same reason the prompt names it: an answer that looks right is indistinguishable
@@ -5399,7 +5421,7 @@ public final class KbsCliUiApplication extends Application {
                 callerText.set(named == null
                     ? "anonymous — name a server above and this reads as a signed-out visitor."
                     : "anonymous — a signed-out visitor · " + named.describe());
-                run.setDisable(named == null);
+                offerRun(named == null);
                 return;
             }
             SessionCache cache = new SessionCache(Path.of("conf"));
@@ -5415,7 +5437,7 @@ public final class KbsCliUiApplication extends Application {
                 callerText.set(slot == null
                     ? "No session — pick a caller above, or sign in with: scripts/kbs signin"
                     : "'" + slot + "' has no session now — pick it in the picker above to sign back in.");
-                run.setDisable(true);
+                offerRun(true);
                 return;
             }
             // Refused HERE rather than on the next query. The bus is a process-wide singleton, so once this
@@ -5427,7 +5449,7 @@ public final class KbsCliUiApplication extends Application {
                 callerText.set(entry.username() + " · " + entry.server()
                                + " — this window is connected to " + held.describe()
                                + ". One window, one server: open a second window for the other.");
-                run.setDisable(true);
+                offerRun(true);
                 return;
             }
             // The slot's session was minted on ITS server and is worthless anywhere else, so a header
@@ -5437,16 +5459,16 @@ public final class KbsCliUiApplication extends Application {
             if (named != null && slotServer != null && !named.equals(slotServer)) {
                 callerText.set(entry.username() + " · " + entry.server()
                                + " — that session belongs to this server, not the one named above.");
-                run.setDisable(true);
+                offerRun(true);
                 return;
             }
             callerText.set(entry.username() + " · "
                            + (entry.audience() == null ? "unknown arm" : entry.audience().optionValue())
                            + " · " + entry.server());
-            run.setDisable(false);
+            offerRun(false);
         } catch (Exception e) {
             callerText.set("The session cache could not be read: " + e.getMessage());
-            run.setDisable(true);
+            offerRun(true);
         }
     }
 
