@@ -2,6 +2,7 @@ package org.kadampabookings.kbs.cli.ui;
 
 import javafx.scene.control.Button;
 import javafx.scene.control.CheckBox;
+import javafx.scene.control.Label;
 import javafx.scene.layout.Pane;
 import javafx.stage.Stage;
 
@@ -54,23 +55,65 @@ public final class FieldSweepPanelCheck {
 
         Button classes = (Button) field(app, "sweepRun");
         Button fields = (Button) field(app, "fieldsRun");
+        Button both = (Button) field(app, "sweepBoth");
         Button record = (Button) field(app, "sweepRecord");
         CheckBox staffOnly = (CheckBox) field(app, "fieldsStaffOnly");
 
-        section("Two runs, named for what each one asks about");
+        section("Two sweeps, named for what each asks about, and a button for both");
         check("the classes button says so — " + classes.getText(),
               "Run classes sweep".equals(classes.getText()));
         check("and the fields one — " + fields.getText(),
               "Run fields sweep".equals(fields.getText()));
+        check("and the third does not name a third sweep, because there is not one — " + both.getText(),
+              "Run both".equals(both.getText()));
+        check("whose hover says it runs them one after the other, which is the mutex and not a"
+              + " preference: two legs on one connection could answer a count as the other's caller",
+              both.getTooltip() != null
+              && both.getTooltip().getText().contains("one after the")
+              && both.getTooltip().getText().contains("never at once"));
         Pane actions = (Pane) classes.getParent();
         check("they sit side by side, classes first", actions == fields.getParent()
               && actions.getChildren().indexOf(classes) < actions.getChildren().indexOf(fields));
-        check("with ONE Record button after them, not one each — two buttons whose difference is"
+        check("with ONE Record button LAST, not one each — two buttons whose difference is"
               + " which file they write would be a row of controls where the dangerous one is told"
               + " apart by its label",
               actions == record.getParent()
-              && actions.getChildren().indexOf(fields) < actions.getChildren().indexOf(record)
-              && actions.getChildren().stream().filter(Button.class::isInstance).count() == 3);
+              && actions == both.getParent()
+              && actions.getChildren().indexOf(fields) < actions.getChildren().indexOf(both)
+              && actions.getChildren().indexOf(both) < actions.getChildren().indexOf(record)
+              && actions.getChildren().stream().filter(Button.class::isInstance).count() == 4);
+        // AND THEY FIT, which is a separate question from whether they are there — the row held three
+        // and now holds four, in a panel that is one pane of a split. A fourth button that pushed
+        // Record off the end, or made the row wrap, would move the one control that writes a file to
+        // somewhere the eye has not learned yet, and every assertion above would still pass.
+        // The panel has to be ON SCREEN to have a layout at all: unselected it measures 0 x 0, and an
+        // assertion about a row 0 wide passes whatever is in it. That is the same failure the bar had.
+        stage.setWidth(1200);
+        stage.setHeight(730);
+        // SELECTED, NOT FIRED. The fourteen checks share ONE working directory (run.sh makes a single
+        // mktemp), and the window persists which tool was open into conf/kbs-cli-window.properties — so
+        // whether this panel is already open when a check starts depends on the checks that ran before
+        // it, alphabetically. fire() means TOGGLE: on a run where an earlier check left the sweep panel
+        // open, firing it CLOSES it, and every measurement after that is taken on a panel with no
+        // layout — zero width, zero height, and assertions about pixels passing over nothing.
+        javafx.scene.control.ToggleButton sweepTool =
+            (javafx.scene.control.ToggleButton) field(app, "sweepTool");
+        if (!sweepTool.isSelected())
+            sweepTool.fire();
+        stage.getScene().getRoot().snapshot(null, null);   // forces CSS and a layout pass
+        check("the sweep panel is on screen, so there is a row to measure", actions.getWidth() > 0);
+        check("and none of them hangs off the end of the panel — the row flows onto a second line"
+              + " rather than overflowing: Record ends at "
+              + Math.round(record.getBoundsInParent().getMaxX()) + " in a panel "
+              + Math.round(actions.getWidth()) + " wide",
+              actions.getWidth() > 0 && record.getBoundsInParent().getMaxX() <= actions.getWidth() + 0.5);
+        // NOT MERELY INSIDE THE ROW — an HBox short of space shrinks its children towards their
+        // minimum, and a Button's minimum is its text with an ellipsis. "Run classes sweep" would
+        // become "Run c…" and still satisfy every assertion above.
+        for (Button button : List.of(classes, fields, both, record))
+            check("and " + button.getText() + " is drawn at its full width, not shrunk to an ellipsis:"
+                  + " " + Math.round(button.getWidth()) + " of " + Math.round(button.prefWidth(-1)),
+                  button.getWidth() >= button.prefWidth(-1) - 0.5);
 
         section("The staff-only box is OFF, because ticking it costs something on production");
         check("unticked when the window opens", !staffOnly.isSelected());
@@ -88,6 +131,8 @@ public final class FieldSweepPanelCheck {
         check("and so is the fields one — a second button left live under the reason the first was"
               + " disabled is the one-run-at-a-time mutex reopened in the UI",
               fields.isDisable());
+        check("and so is Run both, which is two runs and not an exception to one at a time",
+              both.isDisable());
         WindowCheckSupport.set(app, "sweepRunning", false);
         invoke(app, "syncSweep");
 
@@ -102,6 +147,36 @@ public final class FieldSweepPanelCheck {
         check("the flag is still NONE after a run that could not start",
               "NONE".equals(String.valueOf(field(app, "lastRun"))));
         check("and Record was not disarmed under a result that is still showing", !record.isDisable());
+        // THE SECOND LEG IS QUEUED, so a Run both that never started must un-queue it. Left set, the
+        // flag outlives the press: the next classes run to finish -- started days later from the
+        // classes button, by somebody who asked for one sweep -- would be followed by a fields run
+        // nobody pressed, against whatever caller was selected by then.
+        invoke(app, "runBothSweeps");
+        check("a Run both that could not start queues no second leg",
+              Boolean.FALSE.equals(field(app, "bothQueued")));
+        check("and it leaves the flag where a classes run that could not start leaves it",
+              "NONE".equals(String.valueOf(field(app, "lastRun"))));
+
+        section("Run both owes BOTH censuses, and Record is what knows it");
+        // The flag names the PRESS, not the file: one press made two runs, each the newest of its own
+        // kind. Recording half of it under today's date, silently, is the failure the button's own
+        // comment is about -- it just could not happen until one press could start both.
+        Label against = (Label) field(app, "sweepAgainst");
+        Object lastRun = field(app, "lastRun");
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        Object both2 = Enum.valueOf((Class<Enum>) lastRun.getClass(), "BOTH");
+        against.setText("a sentence from before");
+        WindowCheckSupport.set(app, "lastRun", both2);
+        invoke(app, "recordSweep");
+        check("Record after Run both goes through the pair — with nothing to write, it says nothing,"
+              + " where recording one census would have left the other's line standing: "
+              + "\"" + against.getText() + "\"",
+              against.getText().isEmpty());
+        against.setText("a sentence from before");
+        WindowCheckSupport.set(app, "lastRun", lastRun);
+        invoke(app, "recordSweep");
+        check("and a single-sweep press does not take that path", 
+              "a sentence from before".equals(against.getText()));
 
         section("What one measured column says, and the one case that is not a verdict");
         FieldSweep.Column password =

@@ -66,6 +66,7 @@ import javafx.scene.control.Tooltip;
 import javafx.scene.control.SplitPane;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.Region;
+import javafx.scene.layout.FlowPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
@@ -2861,6 +2862,7 @@ public final class KbsCliUiApplication extends Application {
     private final CheckBox sweepSignedIn = new CheckBox("each signed-in caller");
 
     private final Button sweepRun = new Button("Run classes sweep");
+    private final Button sweepBoth = new Button("Run both");
     private final Button sweepRecord = new Button("Record this run");
     private Label sweepNote, sweepProgress, sweepAgainst;
 
@@ -3007,6 +3009,8 @@ public final class KbsCliUiApplication extends Application {
     }
 
     private boolean sweepRunning;
+    /** Set while a "Run both" waits for the classes leg to finish, so it can start the fields leg. */
+    private boolean bothQueued;
 
     /**
      * Every root in the model, asked and compared — the panel the diff lives in.
@@ -3042,7 +3046,8 @@ public final class KbsCliUiApplication extends Application {
             + " comparison and not an assertion.\n\nThe FIELDS sweep asks every COLUMN of every class"
             + " this caller can read, and that one has a verdict on its first run — the column rules"
             + " say exactly which columns are refused and to whom. Nothing it sends can return a row."
-            + " They write different censuses; Record writes whichever ran last.");
+            + " They write different censuses; Record writes whichever ran last — or both of them,"
+            + " after Run both.");
         sweepNote.setWrapText(true);
         sweepNote.setStyle("-fx-text-fill: " + Theme.muted() + ";");
         sweepNote.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
@@ -3081,6 +3086,15 @@ public final class KbsCliUiApplication extends Application {
         showSweepBar(false);
         sweepRun.setOnAction(event -> runSweep());
         fieldsRun.setOnAction(event -> runFieldSweep());
+        sweepBoth.setOnAction(event -> runBothSweeps());
+        sweepBoth.setTooltip(new Tooltip(
+            "Runs the classes sweep, then the fields sweep on the same connection, one after the"
+            + " other — never at once: two runs share one session, and a count answered as the other"
+            + " run's caller would be written into a census as that caller's answer."
+            + "\n\nThe fields leg only starts if the classes leg finished. A run that was refused or"
+            + " stopped part way leaves nothing to follow, and starting the second half over a broken"
+            + " first half would produce one tab that looks like a result beside one that is not."
+            + "\n\nAfter it, Record writes BOTH censuses, because both are this run's."));
         sweepRecord.setOnAction(event -> recordSweep());
         sweepRecord.setDisable(true);
         fieldsStaffOnly.setTooltip(new Tooltip(
@@ -3146,7 +3160,13 @@ public final class KbsCliUiApplication extends Application {
         });
         VBox.setVgrow(sweepDeclared, Priority.ALWAYS);
 
-        HBox actions = new HBox(6, sweepRun, fieldsRun, sweepRecord);
+        // A FLOW, NOT A ROW, and the fourth button is what forced the question rather than what broke
+        // it: three buttons already wanted 343 pixels in a panel that is 324 when the split is dragged
+        // narrow, and an HBox short of space shrinks its children towards their minimum — which for a
+        // Button is its text with an ellipsis. "Run classes sweep" became "Run c…" and nothing said so.
+        // A FlowPane puts the overflow on a second line instead, where the labels stay readable; at the
+        // widths this panel usually has, it lays out identically to the HBox it replaces.
+        FlowPane actions = new FlowPane(6, 6, sweepRun, fieldsRun, sweepBoth, sweepRecord);
         // The bar ABOVE the line it counts, and directly under the button that starts it: the eye goes to
         // where it pressed, and the sentence underneath then qualifies the picture rather than the
         // picture arriving as an afterthought below the prose.
@@ -3232,6 +3252,9 @@ public final class KbsCliUiApplication extends Application {
         // button left live under a reason the first one was disabled for is the gap the mutex exists
         // to close, reopened in the UI.
         fieldsRun.setDisable(sweepRunning || blocked != null);
+        // AND THE SAME AGAIN for the button that runs both, which is two runs and not a third kind of
+        // one: anything that stops either leg stops it.
+        sweepBoth.setDisable(sweepRunning || blocked != null);
         // NEITHER BRANCH WRITES OVER A RUN. The prediction already stood aside; the refusal did not, so
         // clearing the server box while 548 counts were in flight replaced the countdown with "Name a
         // server above" — over a run that was still going, against the host it froze when it started.
@@ -3451,6 +3474,28 @@ public final class KbsCliUiApplication extends Application {
      * the statement's caller while the table reported the sweep's, which is the identity leak this window
      * is arranged against.
      */
+    /**
+     * Both sweeps from one press: the classes run, then the fields run once it has finished.
+     *
+     * <p>ONE AFTER THE OTHER, never at once, and that is not tidiness. Both legs sign in on the same
+     * connection and {@code sweepRunning} is the mutex that keeps two runs off it — two threads calling
+     * {@code CallerSession.restore} on one session can have a count answered as the OTHER run's caller
+     * and then written into a census as that caller's answer, which is a wrong number in an audit file
+     * that outlives the window. So this queues; it does not fork.
+     *
+     * <p>It starts nothing itself. {@code runSweep} refuses on its own terms — another run in flight,
+     * no caller, no model, a precondition missing — and says why in the line under the buttons. If it
+     * did not start, nothing is queued and the press did exactly what the classes button would have.
+     * Reading {@code sweepRunning} back is how that is known, because those refusals are early returns
+     * rather than a result.
+     */
+    private void runBothSweeps() {
+        bothQueued = true;
+        runSweep();
+        if (!sweepRunning)
+            bothQueued = false;
+    }
+
     private void runSweep() {
         // NOT LEFT TO THE BUTTON. A disabled button is a statement about the last time something
         // called syncSweep, and this mutex is what keeps two runs off one connection -- where both
@@ -3489,6 +3534,7 @@ public final class KbsCliUiApplication extends Application {
         takeRunMutex(true);
         sweepRun.setDisable(true);
         fieldsRun.setDisable(true);
+        sweepBoth.setDisable(true);
         // Cleared before the run and not after it: what is on screen must never be a mixture of this
         // run's rows and the last one's, and a run that breaks part way leaves the half it reached.
         sweptAnswers.clear();
@@ -3537,7 +3583,7 @@ public final class KbsCliUiApplication extends Application {
         view.origin = ResultOrigin.NONE;
         view.originLive = false;
         view.showStatement(showStatement.isSelected());
-        running(view, "sweep", "running…", "Counting every root in the model…");
+        running(view, "classes", "running…", "Counting every root in the model…");
 
         long now = System.currentTimeMillis();
         List<String[]> rows = new java.util.ArrayList<>();
@@ -3682,13 +3728,13 @@ public final class KbsCliUiApplication extends Application {
         boolean nothingRan = refusal != null && rows.isEmpty();
         if (nothingRan) {
             view.clearRows();
-            settled(view, "sweep", "refused");
+            settled(view, "classes", "refused");
             describe(view, PROBLEM_MARK + " " + refusal);
         } else {
             show(view, new Result(SWEEP_COLUMNS, rows, rows.size() + " step"
                  + (rows.size() == 1 ? "" : "s") + " — " + tally, SWEEP_VERDICT_COLUMN,
                  SWEEP_ICON_COLUMN, java.util.Map.copyOf(marks)));
-            settled(view, "sweep", refusal == null ? tally : "stopped at " + rows.size());
+            settled(view, "classes", refusal == null ? tally : "stopped at " + rows.size());
         }
         // READ BEFORE THE BAR IS WRITTEN, which is the order this used to be in backwards. These two
         // panels are what work out whether anything is WRONG; a bar written before them could only
@@ -3705,6 +3751,35 @@ public final class KbsCliUiApplication extends Application {
         setBusy(false);
         syncRerun();
         takeRunMutex(false);
+        // THE SECOND LEG, after the mutex is released rather than before: runFieldSweep takes the same
+        // mutex and would refuse itself. And only when this leg actually produced a run — a refusal, or
+        // a run that stopped before it sent anything, leaves nothing worth following, and the fields leg
+        // would put a tab that looks like a result beside one that is not.
+        if (bothQueued) {
+            bothQueued = false;
+            if (refusal == null && !nothingRan) {
+                // PIN WHAT THIS LEG JUST PRODUCED, or the next one lands on top of it: targetView
+                // reuses the tab in front unless it is pinned, so one press would make two results and
+                // show one. Pin is already the window's word for "do not reuse this tab" — taking it
+                // here is one rule doing two jobs rather than a second rule that happens to agree.
+                // It is also visibly undone: the toggle is on screen, saying Pinned.
+                boolean wasPinned = view.pinned;
+                view.pinned = true;
+                syncPin(view);
+                runFieldSweep();
+                // BOTH censuses are this run's now. runFieldSweep has just said FIELDS, which is true of
+                // the leg and wrong about the press.
+                if (sweepRunning)
+                    lastRun = LastRun.BOTH;
+                else {
+                    // The second leg never started, so nothing is coming for this tab. A pin the press
+                    // did not need is a pin the next ordinary run would trip over, having never been
+                    // asked for.
+                    view.pinned = wasPinned;
+                    syncPin(view);
+                }
+            }
+        }
     }
 
     /**
@@ -4179,11 +4254,37 @@ public final class KbsCliUiApplication extends Application {
         // WHICH CENSUS. The two sweeps share this button and write different files; a button that
         // recorded "the last run" by looking at whichever set of answers was non-empty would, after a
         // fields run that found nothing, write the PREVIOUS classes run into the entity census under
-        // today's date. The flag is set when a run starts, so there is no state where both are current.
-        if (lastRun == LastRun.FIELDS) {
-            recordFieldSweep();
-            return;
+        // today's date. The flag is set when a run starts, so it names the press rather than the files.
+        switch (lastRun) {
+            case FIELDS -> recordFieldSweep();
+            case BOTH -> recordBothSweeps();
+            default -> recordClassesSweep();
         }
+    }
+
+    /**
+     * Writes both censuses, because a "Run both" press owns both and recording half of it silently is
+     * the failure this button already has a comment about.
+     *
+     * <p>Each recorder either writes a sentence or returns having touched nothing — a host that never
+     * answered, a run with no rows. Blanking the line first is what turns "did it write?" into "is it
+     * empty?", which is the whole reason for doing it that way rather than comparing against whatever
+     * the line happened to hold. Both sentences are kept: one of them can be a refusal (a first census
+     * from an incomplete run) while the other is a clean write, and that pair is the honest report.
+     */
+    private void recordBothSweeps() {
+        sweepAgainst.setText("");
+        recordClassesSweep();
+        String classes = sweepAgainst.getText();
+        sweepAgainst.setText("");
+        recordFieldSweep();
+        String fields = sweepAgainst.getText();
+        sweepAgainst.setText(java.util.stream.Stream.of(classes, fields)
+            .filter(said -> said != null && !said.isEmpty())
+            .collect(java.util.stream.Collectors.joining("  ")));
+    }
+
+    private void recordClassesSweep() {
         if (sweptHost == null || sweptAnswers.isEmpty())
             return;
         try {
@@ -4231,7 +4332,14 @@ public final class KbsCliUiApplication extends Application {
      * controls where the dangerous one is distinguished by its label alone. One button that knows what
      * ran is checkable, and {@code WindowLayoutCheck} checks it.
      */
-    private enum LastRun { NONE, CLASSES, FIELDS }
+    /**
+     * Which sweep's answers are current, and therefore which census Record writes.
+     *
+     * <p>{@code BOTH} is the state the comment on {@code recordSweep} used to say could not exist —
+     * and could not, until one press could start both. It is not a third kind of run: it says that two
+     * runs of this press are each the newest of their own kind, so Record owes both files.
+     */
+    private enum LastRun { NONE, CLASSES, FIELDS, BOTH }
 
     private LastRun lastRun = LastRun.NONE;
 
@@ -4322,6 +4430,7 @@ public final class KbsCliUiApplication extends Application {
         takeRunMutex(true);
         sweepRun.setDisable(true);
         fieldsRun.setDisable(true);
+        sweepBoth.setDisable(true);
         sweepRecord.setDisable(true);
         // Cleared before the run, like the classes sweep: what is on screen must never be a mixture of
         // this run's rows and the last one's.
