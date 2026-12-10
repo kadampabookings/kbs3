@@ -28,13 +28,17 @@ public class WriteSweepRunnerCheck {
     /** Records what it was asked to send, and fails however the test says to. */
     private static final class Spy implements ProbeSender {
         final List<Object[]> sent = new ArrayList<>();
+        final List<String> statements = new ArrayList<>();
         Throwable throwThis;
         boolean commit; // return normally, i.e. the batch committed
 
         @Override
-        public void send(String statement, Object[] probeParameters, Object[] poisoned) throws Exception {
+        public void send(String probeStatement, Object[] probeParameters,
+                         String companionStatement, Object[] companionParameters) throws Exception {
             sent.add(probeParameters);
-            sent.add(poisoned);
+            sent.add(companionParameters);
+            statements.add(probeStatement);
+            statements.add(companionStatement);
             if (commit)
                 return;
             if (throwThis instanceof Exception e)
@@ -45,7 +49,9 @@ public class WriteSweepRunnerCheck {
 
     public static void main(String[] args) {
         WriteProbe probe = new WriteProbe("update an event", "Event", Verb.UPDATE,
-            "update Event set state=$1 where id=$2", new Object[]{"TESTING", 2044});
+            "update Event set state=$1 where id=$2", new Object[]{"TESTING", 2044},
+            "update Event set state=$1 where id=$2 and organization=$3",
+            new Object[]{"TESTING", 2044, WriteProbe.POISON});
 
         section("Asking a probe");
         Spy spy = new Spy();
@@ -56,9 +62,15 @@ public class WriteSweepRunnerCheck {
             Arrays.equals((Object[]) spy.sent.get(0), new Object[]{"TESTING", 2044}));
         // If the companion were sent with the probe's parameters it would SUCCEED, the batch would
         // commit, and the probe's write would last. This is the assertion that the undo is real.
-        check("and the companion's were POISONED, not a copy of the probe's",
-            WriteProbe.POISON.equals(((Object[]) spy.sent.get(1))[1])
-            && "TESTING".equals(((Object[]) spy.sent.get(1))[0]));
+        // The companion must keep the probe's OWN values -- the target id and the written values are
+        // what the policies judge, and changing one asks the server a different question. The poison
+        // rides in the extra parameter only.
+        check("the companion kept the probe's values and added the poison",
+            "TESTING".equals(((Object[]) spy.sent.get(1))[0])
+            && Integer.valueOf(2044).equals(((Object[]) spy.sent.get(1))[1])
+            && WriteProbe.POISON.equals(((Object[]) spy.sent.get(1))[2]));
+        check("and the companion's statement is the probe's plus a conjunct",
+            spy.statements.get(1).startsWith(spy.statements.get(0)));
 
         Spy committing = new Spy();
         committing.commit = true;
@@ -68,8 +80,8 @@ public class WriteSweepRunnerCheck {
 
         section("A probe that cannot be poisoned is never sent");
         Spy never = new Spy();
-        WriteProbe unpoisonable = new WriteProbe("no id", "Person", Verb.UPDATE,
-            "update Person set firstName=$1 where email=$2", new Object[]{"x", "a@b.c"});
+        WriteProbe unpoisonable = new WriteProbe("no companion", "Person", Verb.UPDATE,
+            "update Person set firstName=$1 where id=$2", new Object[]{"x", 7}, null, null);
         WriteVerdict skipped = new WriteSweepRunner(never).ask(unpoisonable);
         check("its verdict is SKIPPED", skipped.outcome() == Outcome.SKIPPED);
         check("and NOTHING was sent", never.sent.isEmpty());
@@ -97,6 +109,24 @@ public class WriteSweepRunnerCheck {
         SelfTestResult rolledBack = new WriteSweepRunner(ok).selfTest(probe, () -> "OPEN");
         check("executed and unchanged is ROLLED_BACK", rolledBack.conclusion() == SelfTest.ROLLED_BACK);
         check("and the sweep may run", rolledBack.sweepMayRun());
+
+        // THE DEFECT THE FIRST REAL RUN FOUND, PINNED. A probe whose OWN statement fails never wrote
+        // anything, so the row coming back unchanged says only that it was never touched. Accepting
+        // that as proof made the gate green on staging (2026-12-10) without a single write having
+        // happened: Country.fipsCode is two characters wide and the marker is seventeen, so the probe
+        // died on 22001 and the self-test called it a demonstrated rollback.
+        Spy probeBroke = new Spy();
+        probeBroke.throwThis = new RuntimeException("ERROR: 22001 value too long for character varying(2)");
+        SelfTestResult vacuous = new WriteSweepRunner(probeBroke).selfTest(probe, () -> "OPEN");
+        check("a probe that failed on its own does NOT demonstrate rollback",
+            vacuous.conclusion() == SelfTest.NOT_DEMONSTRATED);
+        check("and the sweep may not run on it", !vacuous.sweepMayRun());
+        check("and it says the row was never touched",
+            vacuous.detail().contains("never touched"));
+        // The companion's failure is the evidence, and it can only come after the write succeeded.
+        check("only the companion's failure counts as a demonstration",
+            rolledBack.verdict().outcome() == WriteVerdict.Outcome.ALLOWED
+            && vacuous.verdict().outcome() == WriteVerdict.Outcome.ALLOWED_BUT_BROKEN);
 
         Spy changed = new Spy();
         changed.throwThis = new RuntimeException("22P02: \"" + WriteProbe.POISON + "\"");

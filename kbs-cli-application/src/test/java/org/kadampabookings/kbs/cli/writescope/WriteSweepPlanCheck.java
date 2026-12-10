@@ -63,18 +63,21 @@ public class WriteSweepPlanCheck {
             WriteSweep.SELF_TEST_PREFERENCE.size()
                 == new java.util.LinkedHashSet<>(WriteSweep.SELF_TEST_PREFERENCE).size());
 
-        section("The sweep refuses to run while it measures wrongly");
-        // The companion is NOT authorized identically -- the server reads a statement's target id from
-        // the parameter row. Until that is fixed the instrument is wrong on the thirteen classes the
-        // question is really about, so it declines rather than producing a census somebody would trust.
-        check("there is a reason it will not run", WriteSweep.notReadyToRun() != null);
-        check("it names the cause, not just the refusal",
-            WriteSweep.notReadyToRun().contains("target id"));
-        check("and says both directions it is wrong in",
-            WriteSweep.notReadyToRun().contains("REFUSED")
-            && WriteSweep.notReadyToRun().contains("ALLOWED"));
-        check("and points at what still works",
-            WriteSweep.notReadyToRun().contains("--dry-run"));
+        section("Nothing the policies read is poisoned");
+        // The gate that stopped this command running is gone, because its cause is fixed: the poison
+        // no longer lands on the target id. What replaces it is this invariant, enforced by
+        // WriteProbe.refusal() -- the companion is the probe PLUS something, so every value the
+        // policies judge is identical in both. A probe that breaks it is never sent.
+        WriteProbe additive = new WriteProbe("p", "Event", Verb.UPDATE,
+            "update Event set a=$1 where id=$2", new Object[]{"x", 1},
+            "update Event set a=$1 where id=$2 and b=$3", new Object[]{"x", 1, WriteProbe.POISON});
+        check("a probe whose companion only adds is asked", additive.refusal() == null);
+        WriteProbe altered = new WriteProbe("p", "Event", Verb.UPDATE,
+            "update Event set a=$1 where id=$2", new Object[]{"x", 1},
+            "update Event set a=$1 where id=$2", new Object[]{"x", WriteProbe.POISON});
+        check("one that changes the target id is not", altered.refusal() != null);
+        check("and the sweep reports that as SKIPPED, never as a verdict",
+            WriteVerdict.skipped(altered.refusal()).outcome() == WriteVerdict.Outcome.SKIPPED);
 
         section("Statements per step");
         // Two per step is not an implementation detail: it is the companion that undoes the write, and
@@ -109,7 +112,8 @@ public class WriteSweepPlanCheck {
         check("a committed one keeps its own name",
             new Answer(step, WriteVerdict.committed(
                 new WriteProbe("p", "Event", Verb.UPDATE, "update Event set a=$1 where id=$2",
-                               new Object[]{"x", 1})), null).outcome() == Outcome.COMMITTED);
+                               new Object[]{"x", 1}, "update Event set a=$1 where id=$2 and b=$3",
+                               new Object[]{"x", 1, WriteProbe.POISON})), null).outcome() == Outcome.COMMITTED);
 
         section("The summary names what did not happen");
         List<Answer> clean = new ArrayList<>();
@@ -132,7 +136,8 @@ public class WriteSweepPlanCheck {
         List<Answer> committed = new ArrayList<>(clean);
         committed.add(new Answer(step, WriteVerdict.committed(
             new WriteProbe("p", "Event", Verb.UPDATE, "update Event set a=$1 where id=$2",
-                           new Object[]{"x", 1})), null));
+                           new Object[]{"x", 1}, "update Event set a=$1 where id=$2 and b=$3",
+                           new Object[]{"x", 1, WriteProbe.POISON})), null));
         check("one committed step stops the run", WriteSweep.mustStop(committed));
         check("a null list does not", !WriteSweep.mustStop(null));
 

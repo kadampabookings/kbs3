@@ -58,53 +58,6 @@ public final class WriteSweep {
     private WriteSweep() {}
 
     /**
-     * Why the sweep will not run yet, however it is invoked.
-     *
-     * <h3>The companion is not judged identically after all</h3>
-     *
-     * <p>The design assumed that a copy of the probe carrying one unreadable parameter would be
-     * AUTHORIZED identically, because "no write policy judges a parameter value". A security review on
-     * 2026-12-10 showed that is false, and the code says so plainly:
-     *
-     * <ul>
-     * <li>{@code DqlSubmitInterceptorInitializer.targetIdOf} resolves {@code where id=$n} from the
-     *     actual parameter row, so the policies judge the companion on a target id of the poison
-     *     string.</li>
-     * <li>Five row policies recover a failed owner lookup as
-     *     {@code "could not check it: " + failure.getMessage()}, and the driver's message QUOTES the
-     *     offending value. So a genuine REFUSAL comes back carrying the poison -- and is read as
-     *     ALLOWED, the one direction that matters.</li>
-     * <li>For the eight entities with operation-code checks, {@code primaryKeyOf} passes a non-numeric
-     *     id through unchanged so the lookup fails closed. The companion is therefore refused on every
-     *     one of them, and a fully authorized caller is reported REFUSED.</li>
-     * </ul>
-     *
-     * <p>So the instrument is right for most classes and wrong for the thirteen that matter most, in
-     * both directions, and non-deterministically where two refusals race. A census like that is worse
-     * than none: it would be believed.
-     *
-     * <p>Poisoning a written value instead does not fix it -- several policies read written values by
-     * field name and look them up too. The fix under consideration is a companion that is byte-identical
-     * in everything the policies read and carries one EXTRA trailing parameter the statement never
-     * references, so it fails when the driver binds it. That needs checking against a real server
-     * before anything rests on it.
-     *
-     * <p>Until then this returns a reason and the command refuses. {@code --dry-run} still works: the
-     * plan is built entirely from the model and asks the server nothing.
-     */
-    public static String notReadyToRun() {
-        return "The write sweep does not yet measure reliably, so it will not run. Its companion"
-             + " statement -- the copy that undoes the write -- was assumed to be authorized identically"
-             + " to the probe, and it is not: the server resolves a statement's target id from the"
-             + " parameter row, so the companion is judged on the poisoned id. On the eight entities"
-             + " with operation-code checks that makes an authorized caller read as REFUSED, and on the"
-             + " five with row policies a genuine refusal comes back quoting the poison and reads as"
-             + " ALLOWED. Wrong in both directions, on the thirteen classes the question is really"
-             + " about. '--dry-run' still works and asks the server nothing. See"
-             + " WriteSweep.notReadyToRun for what the fix looks like.";
-    }
-
-    /**
      * The classes to try the rollback self-test on first, in order.
      *
      * <h3>Why the self-test does not simply take the first class alphabetically</h3>

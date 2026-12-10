@@ -101,12 +101,24 @@ public class WriteProbeFactoryCheck {
         // A ratio tuned until it passes asserts nothing. What matters is that every class WITHOUT a
         // probe lacks one for a reason that can be read and checked against the model -- so that is
         // what is asserted, and the declined classes are named so a reader can judge them.
+        // Every table here keys on an integer id, and the companion carries its poison by REPEATING
+        // the id condition rather than naming another column -- so a delete can always be probed.
+        // That is not cosmetic: eleven classes have no other whole-number column at all, among them
+        // MagicLink and PushSubscription, which are exactly where write authorization is interesting.
         check("delete reaches every class", refused.getOrDefault(Verb.DELETE, 0) == 0);
+        for (String awkward : new String[]{"MagicLink", "PushSubscription", "Currency", "BookingForm"}) {
+            DomainClass domainClass = model.getClass(awkward);
+            WriteProbe probe = domainClass == null ? null
+                : WriteProbeFactory.probeFor(domainClass, Verb.DELETE, 1);
+            check("  " + awkward + " can be probed though it has no other number column",
+                probe != null && probe.refusal() == null
+                && probe.companionStatement().endsWith(" and id=$2"));
+        }
         List<String> wrongly = new ArrayList<>();
         for (DomainClass domainClass : classes)
-            for (Verb verb : new Verb[]{Verb.INSERT, Verb.UPDATE})
+            for (Verb verb : Verb.values())
                 if (WriteProbeFactory.probeFor(domainClass, verb, 1) == null) {
-                    boolean hasOne = false;
+                    boolean hasNumber = false, hasText = false;
                     for (dev.webfx.stack.orm.domainmodel.DomainField field : domainClass.getFields()) {
                         if (field == null || field.getName() == null || "id".equals(field.getName())
                             || field == domainClass.getIdField()
@@ -116,13 +128,15 @@ public class WriteProbeFactoryCheck {
                         try { type = field.getType(); } catch (Throwable e) { continue; }
                         if (type == null)
                             continue;
-                        if (verb == Verb.INSERT ? (field.getForeignClass() != null
-                                                   || dev.webfx.extras.type.Types.isNumberType(type))
-                                                : (field.getForeignClass() == null
-                                                   && dev.webfx.extras.type.Types.isStringType(type)))
-                            hasOne = true;
+                        if (field.getForeignClass() != null || dev.webfx.extras.type.Types.isNumberType(type))
+                            hasNumber = true;
+                        else if (dev.webfx.extras.type.Types.isStringType(type))
+                            hasText = true;
                     }
-                    if (hasOne)
+                    // An insert needs any settable column; an update needs a text one; a delete needs
+                    // nothing at all, so a declined delete is always wrong.
+                    if (verb == Verb.DELETE || (verb == Verb.INSERT && (hasNumber || hasText))
+                        || (verb == Verb.UPDATE && hasText))
                         wrongly.add(domainClass.getName() + "/" + verb);
                 }
         check("no class is declined that in fact has a usable column", wrongly.isEmpty());
@@ -133,20 +147,44 @@ public class WriteProbeFactoryCheck {
 
         section("The shape of each verb");
         WriteProbe update = WriteProbeFactory.probeFor(model.getClass("Event"), Verb.UPDATE, 2044);
-        check("an update binds the id LAST, so the poison lands on the where",
-            update.poisonableIndex() == update.parameters().length - 1
-            && Integer.valueOf(2044).equals(update.parameters()[update.parameters().length - 1]));
+        // THE REVIEW'S FINDING, PINNED AGAINST THE REAL MODEL. The probe must send the REAL id --
+        // targetIdOf reads it from the parameter row, and a poisoned one made the eight enforced
+        // entities answer REFUSED to an authorized caller and five others answer ALLOWED to a refusal.
+        check("an update's probe sends the real id, unpoisoned",
+            update.refusal() == null
+            && Integer.valueOf(2044).equals(update.parameters()[1])
+            && !WriteProbe.POISON.equals(update.parameters()[0]));
+        check("and its companion is that statement plus one more condition",
+            update.companionStatement().startsWith(update.statement())
+            && update.companionStatement().substring(update.statement().length()).startsWith(" and "));
+        check("which keeps the id and carries the poison after it",
+            Integer.valueOf(2044).equals(update.companionParameters()[1])
+            && WriteProbe.POISON.equals(update.companionParameters()[2]));
         check("and sets the marker, not a real-looking value",
             WriteProbeFactory.MARKER.equals(update.parameters()[0]));
         check("and names the column it asked about",
             update.name().startsWith("Event update ") && update.name().length() > "Event update ".length());
         WriteProbe delete = WriteProbeFactory.probeFor(model.getClass("Event"), Verb.DELETE, 2044);
+        check("a delete's companion also only adds a conjunct",
+            delete.companionStatement().startsWith(delete.statement())
+            && Integer.valueOf(2044).equals(delete.companionParameters()[0])
+            && WriteProbe.POISON.equals(delete.companionParameters()[1]));
         check("a delete has no set clause", !delete.statement().contains(" set "));
         check("and no SQL 'from'", !delete.statement().contains(" from "));
         WriteProbe insert = WriteProbeFactory.probeFor(model.getClass("Document"), Verb.INSERT, 7);
         check("an insert uses DQL's form, not SQL's",
             insert.statement().startsWith("insert Document set ")
             && !insert.statement().contains("into") && !insert.statement().contains("values"));
+        // An insert has no where, so the conjunction trick is unavailable. The poison goes into `id`,
+        // the one field neither the written-value lookups nor the field-level operation rules name --
+        // and the probe's own written value stays exactly what a real caller would send.
+        check("an insert's companion adds id, leaving the written value alone",
+            insert.companionStatement().startsWith(insert.statement())
+            && insert.companionStatement().endsWith(", id=$2")
+            && Integer.valueOf(7).equals(insert.companionParameters()[0])
+            && WriteProbe.POISON.equals(insert.companionParameters()[1]));
+        check("and every probe the factory builds can actually be asked",
+            insert.refusal() == null && delete.refusal() == null && update.refusal() == null);
 
         section("A refusal explains itself");
         int explained = 0, declined = 0;

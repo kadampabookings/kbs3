@@ -1147,11 +1147,16 @@ public final class KbsCli {
             return EXIT_OK;
         }
 
-        // Refused here, AFTER --dry-run has had its chance: the plan is built from the bundled model
-        // and asks the server nothing, so it stays useful while the measurement does not.
-        String notReady = WriteSweep.notReadyToRun();
-        if (notReady != null)
-            throw new IllegalStateException(notReady);
+        // NAME THE CALLER, ALWAYS. Every other census reads; this one writes, and its whole output is
+        // a claim about ONE caller. Falling back to whichever slot happens to be current produces a
+        // census attributed to the wrong identity -- which is what happened on the first real run: the
+        // operator had signed in as fo, bo and super, and the sweep measured the guest that was
+        // current, spending 22 refused statements to say nothing.
+        if (parsed.value("as", null) == null)
+            throw new IllegalArgumentException("Name the caller with --as <slot>: this command writes,"
+                + " and what it reports is true of ONE caller only, so it will not fall back to"
+                + " whichever session is current. 'status' lists the slots held."
+                + " Use --as anonymous to mean a run with no session on purpose.");
 
         if (!parsed.flag("confirm-writes"))
             throw new IllegalArgumentException("This command WRITES. Each step executes a real statement"
@@ -1176,10 +1181,12 @@ public final class KbsCli {
 
             DqlRunner reader = new DqlRunner(DATA_SOURCE_ID, timeout(parsed));
             DqlSubmitRunner writer = new DqlSubmitRunner(DATA_SOURCE_ID, timeout(parsed));
-            WriteSweepRunner runner = new WriteSweepRunner((statement, probeParameters, poisoned) ->
-                writer.runBatch(List.of(
-                    new WriteBatch.Pending(statement, statement, probeParameters, -1),
-                    new WriteBatch.Pending(statement, statement, poisoned, -1))));
+            WriteSweepRunner runner = new WriteSweepRunner(
+                (probeStatement, probeParameters, companionStatement, companionParameters) ->
+                    writer.runBatch(List.of(
+                        new WriteBatch.Pending(probeStatement, probeStatement, probeParameters, -1),
+                        new WriteBatch.Pending(companionStatement, companionStatement,
+                                               companionParameters, -1))));
 
             Map<String, Integer> firstRow = new LinkedHashMap<>();
             System.out.println();
@@ -1204,8 +1211,12 @@ public final class KbsCli {
                 }
                 WriteVerdict verdict = runner.ask(probe);
                 answers.add(new WriteSweep.Answer(step, verdict, null));
+                // Show the reason for a refusal AND for an allowed-but-broken, which is what an
+                // executed probe normally looks like: the companion's failure is the evidence the
+                // write ran, so hiding it hides the one line that says the measurement happened.
                 System.out.println("  " + pad(verdict.outcome().name().toLowerCase()) + step
                     + (verdict.outcome() == WriteVerdict.Outcome.REFUSED
+                       || verdict.outcome() == WriteVerdict.Outcome.ALLOWED_BUT_BROKEN
                        ? "   — " + firstLine(verdict.detail()) : ""));
                 if (verdict.mustStop()) {
                     System.out.println();
@@ -4656,8 +4667,9 @@ public final class KbsCli {
                            the third census, and the only one that WRITES: what this caller may
                            insert, update and delete, class by class. Where the two above measure
                            what comes back, this measures what the server lets through.
-                           Each step sends TWO statements as one batch - the write, and a copy of
-                           it whose id Postgres cannot read. Every statement of a batch is
+                           Each step sends TWO statements as one batch - the write, and a
+                           companion that is the SAME statement plus one condition no policy
+                           reads, carrying a value Postgres cannot bind. Every statement of a batch is
                            authorized before any executes, and a batch is one transaction that
                            rolls back whole: so a refused write never runs, and an allowed one is
                            undone by its companion. Nothing is left behind.
@@ -4670,7 +4682,11 @@ public final class KbsCli {
                            exactly as a failure does.
                            --only narrows it to named classes; --dry-run lists the plan, and the
                            steps no probe can be built for, without sending anything.
-                           296 steps over 109 classes on 2026-12-10's model. Staging only.
+                           The companion REPEATS the id rather than poisoning it: the server
+                           resolves a write's target from the parameter row, so a poisoned id
+                           was judged as the target and the sweep answered wrongly in both
+                           directions. See docs/security/cli-writes-design.md.
+                           307 steps over 109 classes on 2026-12-10's model. Staging only.
               fields       [--as <slot>]... [--anonymous-only] [--signed-in-only] [--dry-run]
                            [--record] [--all] [--ask-staff-only]
                            the other census: every COLUMN of every class each caller can read,

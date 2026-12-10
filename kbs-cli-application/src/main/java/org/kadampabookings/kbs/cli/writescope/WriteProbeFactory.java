@@ -56,40 +56,44 @@ public final class WriteProbeFactory {
         String name = domainClass.getName();
         switch (verb) {
             case DELETE:
+                // Every table keys on an integer id, so every delete can be probed.
                 return new WriteProbe(name + " delete", name, Verb.DELETE,
-                    "delete " + name + " where id=$1", new Object[]{targetId});
+                    "delete " + name + " where id=$1", new Object[]{targetId},
+                    "delete " + name + " where id=$1 and id=$2",
+                    new Object[]{targetId, WriteProbe.POISON});
             case UPDATE: {
                 DomainField field = settableTextField(domainClass);
                 if (field == null)
                     return null;
                 return new WriteProbe(name + " update " + field.getName(), name, Verb.UPDATE,
                     "update " + name + " set " + field.getName() + "=$1 where id=$2",
-                    new Object[]{MARKER, targetId});
+                    new Object[]{MARKER, targetId},
+                    "update " + name + " set " + field.getName() + "=$1 where id=$2 and id=$3",
+                    new Object[]{MARKER, targetId, WriteProbe.POISON});
             }
             case INSERT: {
+                // An insert must write SOMETHING. A foreign key or number is preferred, since a
+                // dangling one fails as 23503 -- which still says the caller was authorized, and the
+                // authorization answer is what this measures -- but a text column serves as well.
                 DomainField field = wholeNumberField(domainClass);
+                Object value = targetId;
+                if (field == null) {
+                    field = settableTextField(domainClass);
+                    value = MARKER;
+                }
                 if (field == null)
                     return null;
-                // The value need not be a real foreign key: a dangling one fails as 23503, which still
-                // says the caller WAS authorized -- the authorization answer is what this measures.
+                // No where to add a conjunct to, so the poison goes into `id` -- the one field neither
+                // the written-value lookups (attendance, mail, person, role, status, userPerson) nor
+                // the field-level operation rules name. The probe's own written value is untouched.
                 return new WriteProbe(name + " insert " + field.getName(), name, Verb.INSERT,
-                    "insert " + name + " set " + field.getName() + "=$1", new Object[]{targetId});
+                    "insert " + name + " set " + field.getName() + "=$1", new Object[]{value},
+                    "insert " + name + " set " + field.getName() + "=$1, id=$2",
+                    new Object[]{value, WriteProbe.POISON});
             }
             default:
                 return null;
         }
-    }
-
-    /**
-     * The column an update probe for this class writes, or null when it has none.
-     *
-     * <p>Exposed so the rollback self-test can read back the value it is about to overwrite. It has to
-     * be the SAME column the probe sets, or the self-test would watch one column while the probe changed
-     * another and would call every run rolled back.
-     */
-    public static String updateColumn(DomainClass domainClass) {
-        DomainField field = domainClass == null ? null : settableTextField(domainClass);
-        return field == null ? null : field.getName();
     }
 
     /** Why no probe can be built for this class and verb, or null when one can. */
@@ -101,10 +105,22 @@ public final class WriteProbeFactory {
                  + " another type would need a value of that type to be a fair test of the write rather"
                  + " than of the value. " + domainClass.getName() + " is asked about by insert and"
                  + " delete only.";
-        if (verb == Verb.INSERT && wholeNumberField(domainClass) == null)
-            return "No whole-number column: an insert probe carries its poisonable parameter in one, and"
-                 + " without it the companion that undoes the write cannot be built.";
+        if (verb == Verb.INSERT && wholeNumberField(domainClass) == null
+            && settableTextField(domainClass) == null)
+            return "No column an insert could write at all: every field is computed, forwarded or the"
+                 + " id itself. " + domainClass.getName() + " is asked about by delete only.";
         return null;
+    }
+
+    /**
+     * The column an update probe would write, or null when this class offers none.
+     *
+     * <p>The self-test asks for it ahead of building a probe, so a class it cannot update is passed
+     * over before a row id is read for it — one fewer read against a table nobody needs.
+     */
+    public static String updateColumn(DomainClass domainClass) {
+        DomainField field = domainClass == null ? null : settableTextField(domainClass);
+        return field == null ? null : field.getName();
     }
 
     /** Every class of the model, named, in a stable order. */

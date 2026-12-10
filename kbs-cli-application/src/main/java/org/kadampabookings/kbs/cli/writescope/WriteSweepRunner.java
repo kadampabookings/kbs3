@@ -32,13 +32,18 @@ public final class WriteSweepRunner {
     /**
      * Sends a probe and its companion as ONE batch.
      *
+     * <p>The two statements differ in text — the companion carries an extra bound condition, or an
+     * extra set field — but are judged alike by everything that authorizes a write. See
+     * {@link WriteProbe} for why that is what matters and the id is not where the poison may go.
+     *
      * <p>Returns normally ONLY if the batch committed — which must not happen, and is why this returns
      * void rather than row counts. Everything else arrives as the exception, whose message is the
      * verdict.
      */
     @FunctionalInterface
     public interface ProbeSender {
-        void send(String statement, Object[] probeParameters, Object[] poisonedParameters) throws Exception;
+        void send(String probeStatement, Object[] probeParameters,
+                  String companionStatement, Object[] companionParameters) throws Exception;
     }
 
     /** What the rollback self-test concluded, and whether the sweep may run. */
@@ -82,7 +87,8 @@ public final class WriteSweepRunner {
         if (refusal != null)
             return WriteVerdict.skipped(refusal);
         try {
-            sender.send(probe.statement(), probe.parameters(), probe.poisoned());
+            sender.send(probe.statement(), probe.parameters(),
+                        probe.companionStatement(), probe.companionParameters());
         } catch (Throwable e) {
             return WriteVerdict.of(messageOf(e));
         }
@@ -107,6 +113,20 @@ public final class WriteSweepRunner {
                 + messageOf(e));
         }
         WriteVerdict verdict = ask(probe);
+        // ONLY A PLAIN ALLOWED PROVES ANYTHING HERE, and the distinction is the whole self-test.
+        // ALLOWED_BUT_BROKEN means the PROBE's own statement failed before the companion ran: nothing
+        // was written, so nothing was undone, and the row coming back unchanged says only that it was
+        // never touched. Accepting it made the self-test pass while demonstrating nothing -- measured
+        // against staging on 2026-12-10, where Country.fipsCode is two characters wide and the
+        // seventeen-character marker overflowed it, so the gate licensing ~600 real writes was green
+        // without a single write having happened. A plain ALLOWED is the companion's failure quoting
+        // the poison, which can only happen once the probe's own statement has succeeded.
+        if (verdict.outcome() == WriteVerdict.Outcome.ALLOWED_BUT_BROKEN)
+            return new SelfTestResult(SelfTest.NOT_DEMONSTRATED, verdict,
+                "The probe was authorized but its own statement failed before the companion ran, so"
+                + " nothing was written and nothing was rolled back. The row is unchanged because it"
+                + " was never touched. Trying another class."
+                + (verdict.detail() == null ? "" : " The server said: " + verdict.detail()));
         if (!verdict.allowed())
             // Nothing executed, so nothing was rolled back and nothing was shown. Running the sweep on
             // the strength of this would be running it on an assumption that was never tested.
@@ -129,8 +149,9 @@ public final class WriteSweepRunner {
                 + " this self-test made is still there and nothing here undid it. Every assumption the"
                 + " sweep rests on has just been shown false, so it will not run.");
         return new SelfTestResult(SelfTest.ROLLED_BACK, verdict,
-            "The probe executed and the row came back unchanged: a probe leaves nothing behind on this"
-            + " server.");
+            "The probe's write EXECUTED -- the companion failed on the value Postgres could not bind,"
+            + " which only happens after the write itself succeeded -- and the row came back unchanged:"
+            + " a probe leaves nothing behind on this server.");
     }
 
     private static boolean equal(String a, String b) {
