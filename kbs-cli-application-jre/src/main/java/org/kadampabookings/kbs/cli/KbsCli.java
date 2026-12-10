@@ -1172,37 +1172,34 @@ public final class KbsCli {
             // agree about who the caller is instead of inferring it from what came back.
             Integer ownPerson = CallerOwnPerson.of(entry.token());
             String noOwnPerson = CallerOwnPerson.whyNot(entry.token());
-            // Attendance and Conversation are NOT in the session. They are still found by reading as
-            // the caller, which only a member's scope makes honest.
+            // Attendance and Conversation are NOT in the session, but they hang off the person that
+            // is: an attendance through its document line's document, a conversation through the
+            // person it is about. Scoped that way they are the caller's own for ANY arm, instead of
+            // whatever row happened to come back first.
             Map<String, Integer> own = new LinkedHashMap<>();
-            Integer ownAttendance = memberCaller ? rowIdOf("Attendance", reader, own) : null;
+            Integer ownAttendance = scopedRowId(CallerOwnPerson.OWN_ATTENDANCE, ownPerson, reader);
             // Conversation IS row-scoped and enforced, so the first one this caller can read is one
             // they are in. A caller who is in none reads nothing here, and the positive half of the
             // chat rule is then left out rather than aimed at somebody else's thread.
-            Integer ownConversation = memberCaller ? rowIdOf("Conversation", reader, own) : null;
+            Integer ownConversation = scopedRowId(CallerOwnPerson.OWN_CONVERSATION, ownPerson, reader);
             if (memberCaller) {
-                // A member's Person reads are row-scoped to itself, so the first row it can read
-                // SHOULD be the person its session names. Where the two disagree, one of them is a
-                // finding: either the scope is not doing what it says, or the session is not who we
-                // think. Cheap to ask, and this tool exists to ask exactly this sort of thing.
-                Integer firstReadable = rowIdOf("Person", reader, own);
-                if (ownPerson != null && firstReadable != null && !ownPerson.equals(firstReadable))
-                    System.out.println("  ⚠ this session names person " + ownPerson + ", but the first"
-                        + " Person row it can read is " + firstReadable + " — a member's Person reads"
-                        + " are supposed to be row-scoped to itself, so one of those two is wrong.");
+                // The premise this replaced said a member's reads are row-scoped to itself, so the
+                // first row it can read IS its own. Now that the own row is known independently, that
+                // premise is testable instead of assumed -- and a disagreement is a read-scope finding,
+                // not a write one: it means the read is seeing somebody else's row. Three extra reads
+                // on the one arm where the claim is supposed to hold.
+                warnIfScopeDisagrees("Person", ownPerson, rowIdOf("Person", reader, own));
+                warnIfScopeDisagrees("Attendance", ownAttendance, rowIdOf("Attendance", reader, own));
+                warnIfScopeDisagrees("Conversation", ownConversation,
+                                     rowIdOf("Conversation", reader, own));
             }
             if (ownPerson != null)
                 System.out.println("own      person " + ownPerson
                     + "  (named by this caller's own session, which is where the server looks too)");
             else
                 System.out.println("own      person none — " + noOwnPerson + ".");
-            if (memberCaller)
-                System.out.println("         attendance " + ownAttendance + ", conversation "
-                    + ownConversation + "  (read as this caller, whose rows are scoped to itself)");
-            else
-                System.out.println("         attendance and conversation not knowable for a "
-                    + armOf(entry).label() + " caller: neither is in the session, and it reads more"
-                    + " than its own rows, so the first one it can see is not necessarily its own.");
+            System.out.println("         attendance " + ownAttendance + ", conversation "
+                + ownConversation + "  (the ones hanging off that person, whoever is asking)");
 
             List<WriteShapes.Shape> shapes = WriteShapes.forCaller(ownPerson,
                 intOrNull(parsed, "other-person"), ownAttendance,
@@ -1260,17 +1257,51 @@ public final class KbsCli {
                     + " — pass --other-conversation <id>.");
             if (ownPerson == null)
                 System.out.println("  not run: the OWN-person halves — " + noOwnPerson + ".");
-            if (!memberCaller)
-                System.out.println("  not run: the OWN attendance and conversation halves — neither is"
-                    + " in the session, and only a member's rows are row-scoped to itself, so this"
-                    + " caller's own could not be discovered by reading as it.");
-            else if (ownConversation == null)
-                System.out.println("  not run: posting into the caller's OWN conversation — this"
-                    + " caller is in none, so there was no thread of theirs to post into.");
+            if (ownPerson != null && ownAttendance == null)
+                System.out.println("  not run: recording a view against the caller's OWN attendance —"
+                    + " person " + ownPerson + " has none, so there was no attendance of theirs to"
+                    + " record against.");
+            if (ownPerson != null && ownConversation == null)
+                System.out.println("  not run: posting into the caller's OWN conversation — person "
+                    + ownPerson + " is the viewer of none, so there was no thread of theirs to post"
+                    + " into.");
             System.out.println("  not run: PushSubscriptionRecipient, which needs the subscription's"
                 + " generated key and so a two-statement batch the probe form does not build.");
             return mismatched == 0 ? EXIT_OK : EXIT_ERROR;
         }
+    }
+
+    /**
+     * The first row of a statement scoped to one person, or null.
+     *
+     * <p>A refusal and an empty result are the same answer here — nothing to aim at — and the report
+     * tells them apart by the note, not by failing the run.
+     */
+    private static Integer scopedRowId(String dql, Integer person, DqlRunner reader) {
+        if (person == null)
+            return null;
+        try {
+            DqlResult answer = reader.run(dql, new Object[]{person});
+            if (answer.rowCount() > 0 && answer.value(0, 0) != null)
+                return Integer.valueOf(String.valueOf(answer.value(0, 0)));
+        } catch (RuntimeException e) {   // NumberFormatException is one of these
+            return null;
+        }
+        return null;
+    }
+
+    /**
+     * Says so when the first row a member can read is not the row that is actually its own.
+     *
+     * <p>That is what every OWN half used to be aimed by, so where it disagrees the old tool was
+     * writing at somebody else while calling it "own" — and the finding belongs to the READ scope:
+     * this class is supposed to be row-scoped to the caller on this arm.
+     */
+    private static void warnIfScopeDisagrees(String entity, Integer own, Integer firstReadable) {
+        if (own != null && firstReadable != null && !own.equals(firstReadable))
+            System.out.println("  ⚠ this caller's own " + entity + " is " + own + ", but the first one"
+                + " it can READ is " + firstReadable + " — on this arm " + entity + " is supposed to be"
+                + " row-scoped to the caller, so that read is seeing somebody else's row.");
     }
 
     /**

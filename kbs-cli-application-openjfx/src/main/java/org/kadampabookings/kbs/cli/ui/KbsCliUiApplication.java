@@ -3330,8 +3330,8 @@ public final class KbsCliUiApplication extends Application {
      * half is dropped for that caller, and the row says which of the two reasons it was.
      */
     static String writeMissingReason(String shapeName, boolean person, boolean attendance,
-                                     boolean conversation, boolean ownRowsUnknowable,
-                                     String noOwnPerson) {
+                                     boolean conversation, String noOwnPerson,
+                                     String noOwnAttendance, String noOwnConversation) {
         // Said before the collisions, because where ownership could not be established there is no
         // collision to report -- and "no id was given" would be a lie about a box that was filled in.
         //
@@ -3341,10 +3341,10 @@ public final class KbsCliUiApplication extends Application {
         // would send a reader looking for something that does not exist.
         if (noOwnPerson != null && shapeName.contains("own person"))
             return noOwnPerson;
-        if (ownRowsUnknowable && shapeName.contains("own "))
-            return "neither this caller's own attendance nor its own conversation is named by its"
-                 + " session, and it reads more than its own rows, so the first one it can see is not"
-                 + " necessarily its own — only a front-office caller's are row-scoped to itself";
+        if (noOwnAttendance != null && shapeName.contains("own attendance"))
+            return noOwnAttendance;
+        if (noOwnConversation != null && shapeName.contains("own conversation"))
+            return noOwnConversation;
         if (person && shapeName.contains("ANOTHER person"))
             return "the id given is this caller's own person";
         if (attendance && shapeName.contains("ANOTHER attendance"))
@@ -3352,6 +3352,35 @@ public final class KbsCliUiApplication extends Application {
         if (conversation && shapeName.contains("ANOTHER conversation"))
             return "the conversation given is one this caller is in";
         return "no id was given for it";
+    }
+
+    /** The first row of a statement scoped to one person, or null — a refusal and none are the same here. */
+    private static Integer writeScopedId(String dql, Integer person, DqlRunner reader) {
+        if (person == null)
+            return null;
+        try {
+            DqlResult answer = reader.run(dql, new Object[]{person});
+            if (answer.rowCount() > 0 && answer.value(0, 0) != null)
+                return Integer.valueOf(String.valueOf(answer.value(0, 0)));
+        } catch (RuntimeException e) {   // NumberFormatException is one of these
+            return null;
+        }
+        return null;
+    }
+
+    /**
+     * A line saying the first row this caller can read is not the row that is actually its own, or null.
+     *
+     * <p>Every OWN half used to be aimed by that first row, so a disagreement means the old tool was
+     * writing at somebody else and calling it "own". The finding belongs to the READ scope: on this arm
+     * the class is supposed to be row-scoped to the caller.
+     */
+    static String writeScopeDrift(String entity, Integer own, Integer firstReadable) {
+        return own != null && firstReadable != null && !own.equals(firstReadable)
+            ? PROBLEM_MARK + " this caller's own " + entity + " is " + own + ", but the first one it"
+              + " can READ is " + firstReadable + " — on this arm " + entity + " is supposed to be"
+              + " row-scoped to the caller, so that read is seeing somebody else's row."
+            : null;
     }
 
     /**
@@ -3587,12 +3616,34 @@ public final class KbsCliUiApplication extends Application {
                 // person at all, which the reason says in those words.
                 Integer ownPerson = CallerOwnPerson.of(running.token());
                 String noOwnPerson = CallerOwnPerson.whyNot(running.token());
-                // Attendance and conversation are NOT in the session, so they are still read as the
-                // caller -- honest only where the scope makes it so.
+                // Attendance and conversation are NOT in the session, but they hang off the person
+                // that is: an attendance through its document line's document, a conversation through
+                // the person it is about. Scoped that way they are the caller's own for ANY arm.
                 java.util.Map<String, Integer> own = new java.util.LinkedHashMap<>();
-                Integer ownAttendance = memberCaller ? writeFirstId("Attendance", reader, own) : null;
-                Integer ownConversation = memberCaller
-                                          ? writeFirstId("Conversation", reader, own) : null;
+                Integer ownAttendance = writeScopedId(CallerOwnPerson.OWN_ATTENDANCE, ownPerson,
+                                                      reader);
+                Integer ownConversation = writeScopedId(CallerOwnPerson.OWN_CONVERSATION, ownPerson,
+                                                        reader);
+                if (memberCaller) {
+                    // The premise this replaced -- "the first row a member can read is its own" -- is
+                    // testable now that the own row is known independently. A disagreement is a READ
+                    // scope finding: the read is seeing somebody else's row.
+                    String drift = writeScopeDrift("Person", ownPerson,
+                                                   writeFirstId("Person", reader, own));
+                    String driftA = writeScopeDrift("Attendance", ownAttendance,
+                                                    writeFirstId("Attendance", reader, own));
+                    String driftC = writeScopeDrift("Conversation", ownConversation,
+                                                    writeFirstId("Conversation", reader, own));
+                    for (String each : java.util.Arrays.asList(drift, driftA, driftC))
+                        if (each != null)
+                            findings.add(each);
+                }
+                String noOwnAttendance = ownPerson == null ? noOwnPerson
+                    : ownAttendance == null ? "person " + ownPerson + " has no attendance, so there"
+                        + " was none of theirs to record a view against" : null;
+                String noOwnConversation = ownPerson == null ? noOwnPerson
+                    : ownConversation == null ? "person " + ownPerson + " is the viewer of no"
+                        + " conversation, so there was no thread of theirs to post into" : null;
                 // THE ID THAT IS NOT THIS CALLER'S. One typed id, several callers: what is somebody
                 // else's row for the first can be the second's own, and the shape then stops being
                 // the one its name claims. Dropped for that caller, and said so in its row.
@@ -3650,7 +3701,8 @@ public final class KbsCliUiApplication extends Application {
                 // a complete run however carefully the bar is worded.
                 for (String name : missing) {
                     String why = writeMissingReason(name, ownedPerson, ownedAttendance,
-                                                    ownedConversation, !memberCaller, noOwnPerson);
+                                                    ownedConversation, noOwnPerson, noOwnAttendance,
+                                                    noOwnConversation);
                     rows.add(new String[]{name, running.username(), "not run",
                         UNJUDGED_MARK + " not run — " + why + ", so the rule was never asked", ""});
                     findings.add(UNJUDGED_MARK + " not run   " + name + "   — " + why);

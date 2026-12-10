@@ -59,6 +59,35 @@ public final class CallerOwnPerson {
     private static final String GUEST_PRINCIPAL = "ModalityGuestPrincipal";
     private static final String PERSON_KEY = "userPersonId";
 
+    /**
+     * Where a caller's own attendance is, given the person its session names.
+     *
+     * <p>Three hops — and a dotted path has meant something far worse than a join before. {@code select
+     * documentLine.document.id from Attendance} once compiled to seventeen columns including Document's
+     * {@code special_needs}, {@code comment} and {@code request}: members' health and accessibility
+     * notes, read in order to count rows ({@code DqlForeignFieldsCheck}). So this one was compiled
+     * against the server's own model before being written down, and it gives
+     * {@code select t1.id from attendance as t1 join document_line j2 on j2.id=t1.document_line_id join
+     * document j3 on j3.id=j2.document_id where j3.person_id=$1} — one column, two joins, no display
+     * fields. Checked, not assumed.
+     *
+     * <p>Inner joins, which is right here: an attendance whose line or document is missing is not this
+     * person's attendance.
+     */
+    public static final String OWN_ATTENDANCE =
+        "select id from Attendance where documentLine.document.person=$1 order by id limit 1";
+
+    /**
+     * Where a caller's own conversation is.
+     *
+     * <p>{@code viewerPerson} is the member-sense owner — the person the conversation is ABOUT — which
+     * is what the shape means by "their own support conversation". A staff caller is the assignee of
+     * conversations that are emphatically not its own in that sense, and writing into one of those is
+     * the thing the ANOTHER half is for.
+     */
+    public static final String OWN_CONVERSATION =
+        "select id from Conversation where viewerPerson=$1 order by id limit 1";
+
     private CallerOwnPerson() {}
 
     /** The caller's own person id, or null when the token does not name one — {@link #whyNot} says why. */
