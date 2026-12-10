@@ -1281,8 +1281,19 @@ public final class KbsCli {
             // COMMITTED only in the summary once they had all landed.
             if (result.verdict() != null && result.verdict().mustStop())
                 return result;
+            // A CLASS THIS CALLER CANNOT READ CANNOT HOST THE SELF-TEST -- it is not an answer about
+            // rollback, so keep looking. Aborting here stopped the whole fo sweep dead: the front
+            // office is refused on the eighteen classes tried before it, then Document.comment could
+            // not be read, and a run that had measured nothing reported a read refusal as its result.
+            // Only when NOTHING was written, though: selfTest reports NOT_READ with a verdict attached
+            // when the probe ALREADY EXECUTED and the read-back failed, and then whether it rolled back
+            // is genuinely unknown, which must stop the run rather than move on.
+            if (result.conclusion() == WriteSweepRunner.SelfTest.NOT_READ && result.verdict() == null) {
+                last = result;
+                continue;
+            }
             if (result.conclusion() != WriteSweepRunner.SelfTest.NOT_DEMONSTRATED)
-                return result;   // it executed, or the read failed: either way this is the answer
+                return result;   // it executed, or the read-back failed after it: this is the answer
             last = result;
         }
         return last != null ? last : new WriteSweepRunner.SelfTestResult(

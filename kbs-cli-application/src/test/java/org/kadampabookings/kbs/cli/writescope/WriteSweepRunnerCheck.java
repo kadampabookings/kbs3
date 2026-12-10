@@ -156,6 +156,11 @@ public class WriteSweepRunnerCheck {
         check("and it passes the server's own words through",
             notShown.detail().contains("may not be written by this caller"));
 
+        // THE PROPERTY THE SWEEP'S SELF-TEST LOOP RELIES ON to tell those two apart: a read that
+        // failed BEFORE the probe carries no verdict (nothing ran, so another class may be tried),
+        // while one that failed AFTER carries the verdict of a probe that already executed (so
+        // whether it rolled back is unknown and the run must stop). Confusing them either aborts a
+        // sweep that could have run, or continues one that has left a write behind.
         section("A read that fails answers nothing");
         Spy unread = new Spy();
         SelfTestResult beforeFailed = new WriteSweepRunner(unread)
@@ -163,6 +168,10 @@ public class WriteSweepRunnerCheck {
         check("a failed read BEFORE the probe is NOT_READ", beforeFailed.conclusion() == SelfTest.NOT_READ);
         check("and the probe was never sent", unread.sent.isEmpty());
         check("and the sweep may not run", !beforeFailed.sweepMayRun());
+        // No verdict: nothing was sent, so the sweep's loop is free to try another class rather than
+        // report a read refusal as the run's result.
+        check("and it carries NO verdict, so another class may be tried",
+            beforeFailed.verdict() == null);
 
         Spy afterSpy = new Spy();
         afterSpy.throwThis = new RuntimeException("22P02: \"" + WriteProbe.POISON + "\"");
@@ -173,6 +182,10 @@ public class WriteSweepRunnerCheck {
         });
         check("a failed read AFTER the probe is NOT_READ too", afterFailed.conclusion() == SelfTest.NOT_READ);
         check("and it says the probe DID execute", afterFailed.detail().contains("probe executed"));
+        // A verdict IS attached: the probe ran, so moving on to another class would leave a write
+        // whose fate nobody established. This is what stops the loop.
+        check("and it CARRIES a verdict, so the run must stop",
+            afterFailed.verdict() != null && afterFailed.verdict().allowed());
         check("and the sweep may not run", !afterFailed.sweepMayRun());
 
         section("Only one conclusion lets a sweep run");
