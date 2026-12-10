@@ -1188,13 +1188,53 @@ public final class KbsCli {
                         new WriteBatch.Pending(companionStatement, companionStatement,
                                                companionParameters, -1))));
 
-            Map<String, Integer> firstRow = new LinkedHashMap<>();
+            // THE CALLER THAT DEMONSTRATES ROLLBACK NEED NOT BE THE ONE MEASURED. Rollback is a
+            // property of the SERVER's batch handling -- one batch is one transaction, and the poisoned
+            // companion forces the abort -- not of who is calling. A caller refused everywhere can never
+            // demonstrate it, and that is not hypothetical: the first ordinary-member run tried 42
+            // classes, was refused on all 42 including the member's OWN person row, and so measured
+            // nothing at all. Refusing to measure the least privileged caller in the system is the worst
+            // possible place for this instrument to be blind. So the demonstration may be delegated --
+            // and the census then says, in its own output, that it was.
+            String selfTestSlot = parsed.value("self-test-as", null);
+            boolean sameCaller = selfTestSlot == null || selfTestSlot.equals(slotOf(parsed));
+            Map<String, Integer> selfTestRows = new LinkedHashMap<>();
             System.out.println();
-            WriteSweepRunner.SelfTestResult selfTest =
-                demonstrateRollback(classes, allClasses, reader, runner, firstRow);
+            WriteSweepRunner.SelfTestResult selfTest;
+            if (sameCaller) {
+                selfTest = demonstrateRollback(classes, allClasses, reader, runner, selfTestRows);
+            } else {
+                SessionCache.Entry demonstrator =
+                    requireSession(new SessionCache(confDirectory(parsed)), selfTestSlot);
+                // Same server, or the demonstration says nothing about the server being measured.
+                if (!demonstrator.server().equals(entry.server()))
+                    throw new IllegalStateException("The self-test slot '" + selfTestSlot + "' is signed"
+                        + " in to " + demonstrator.server() + " but the census runs against "
+                        + entry.server() + ". A rollback shown on one server says nothing about"
+                        + " another.");
+                String demoRefusal = CallerSession.restore(demonstrator, timeout(parsed))
+                                                  .confirmAudience();
+                if (demoRefusal != null)
+                    throw new IllegalStateException(demoRefusal);
+                System.out.println("The rollback demonstration is DELEGATED to '" + selfTestSlot
+                    + "' (" + demonstrator.username() + "), because the measured caller is not entitled"
+                    + " to any write it could be shown with.");
+                selfTest = demonstrateRollback(classes, allClasses, reader, runner, selfTestRows);
+                // BACK TO THE MEASURED CALLER before a single census step. Everything after this point
+                // must run as the caller the census is about, or the census is about someone else.
+                String backRefusal = CallerSession.restore(entry, timeout(parsed)).confirmAudience();
+                if (backRefusal != null)
+                    throw new IllegalStateException(backRefusal);
+            }
             System.out.println((selfTest.sweepMayRun() ? "✔ " : "✖ ") + selfTest.detail());
             if (!selfTest.sweepMayRun())
                 return EXIT_ERROR;
+            if (!sameCaller)
+                System.out.println("  NOTE: rollback was shown under '" + selfTestSlot + "', not under "
+                    + entry.username() + ". The server rolls a poisoned batch back regardless of who"
+                    + " sends it, and any step that did commit would still be reported as committed --"
+                    + " but this run did not demonstrate it as the caller it measures.");
+            Map<String, Integer> firstRow = censusRowMemo(selfTestRows, sameCaller);
 
             System.out.println();
             List<WriteSweep.Answer> answers = new ArrayList<>();
@@ -1229,6 +1269,22 @@ public final class KbsCli {
             System.out.println("         " + WriteSweep.summarise(answers));
             return WriteSweep.mustStop(answers) ? EXIT_ERROR : EXIT_OK;
         }
+    }
+
+    /**
+     * The row-id memo the census starts from.
+     *
+     * <p>The self-test and the census both aim at "the first row THIS caller can see", and the sweep
+     * remembers those ids so it reads each table once. That memo is safe to share only while one caller
+     * does both. When the demonstration is delegated, the memo holds rows the DEMONSTRATOR could see --
+     * on a row-scoped table, somebody else's record. Reusing it would point every later probe of that
+     * table at a row the measured caller cannot see: a row-scope refusal would be recorded as a write
+     * refusal, the census would understate what the caller may write, and the sweep would be aiming
+     * writes at a stranger's row. So a delegated demonstration hands the census an empty memo and it
+     * reads its own rows, as itself.
+     */
+    static Map<String, Integer> censusRowMemo(Map<String, Integer> selfTestRows, boolean sameCaller) {
+        return sameCaller ? selfTestRows : new LinkedHashMap<>();
     }
 
     /**
@@ -4033,6 +4089,7 @@ public final class KbsCli {
             Map.entry("anonymous-only", Arity.FLAG), Map.entry("signed-in-only", Arity.FLAG)))),
         Map.entry("write-sweep", withoutCaller(Map.ofEntries(
             Map.entry("as", Arity.OPTION), Map.entry("dry-run", Arity.FLAG),
+            Map.entry("self-test-as", Arity.OPTION),
             Map.entry("confirm-writes", Arity.FLAG), Map.entry("only", Arity.REPEATABLE)))),
         Map.entry("fields", withoutCaller(Map.ofEntries(
             Map.entry("as", Arity.REPEATABLE), Map.entry("dry-run", Arity.FLAG),
@@ -4699,6 +4756,8 @@ public final class KbsCli {
                            Exit 3 when nothing is recorded for this host yet: that is not a pass
                            either, it means there was nothing to compare with.
               write-sweep  [--as <slot>] [--only <Class>]... [--dry-run] [--confirm-writes]
+                           [--self-test-as <slot>]  demonstrate rollback as another caller,
+                                                    for a caller entitled to no write at all
                            the third census, and the only one that WRITES: what this caller may
                            insert, update and delete, class by class. Where the two above measure
                            what comes back, this measures what the server lets through.
