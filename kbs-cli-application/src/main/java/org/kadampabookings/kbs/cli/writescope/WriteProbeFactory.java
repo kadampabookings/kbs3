@@ -1,0 +1,199 @@
+package org.kadampabookings.kbs.cli.writescope;
+
+import dev.webfx.extras.type.Types;
+import dev.webfx.stack.orm.domainmodel.DomainClass;
+import dev.webfx.stack.orm.domainmodel.DomainField;
+import org.kadampabookings.kbs.cli.writescope.WriteProbe.Verb;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+
+/**
+ * Builds one probe per domain class and verb, from the model the server itself compiles against.
+ *
+ * <h3>Why the statements are generated and not written out</h3>
+ *
+ * <p>A hand-written list would cover the tables somebody thought of. The question the sweep exists to
+ * answer — "what can this caller write?" — is about the tables nobody thought of, which is where an
+ * unguarded write has been sitting unnoticed. So the list comes from {@code DomainModelSnapshot.json},
+ * the same model the server resolves DQL against: a class that is missing here does not resolve there
+ * either.
+ *
+ * <h3>DQL's insert is not SQL's</h3>
+ *
+ * <p>{@code insert <Class> set field=value} — no {@code into}, no {@code values (...)}, read from the
+ * grammar ({@code ExpressionParser.cup}, {@code insert_class ::= insert_start IDENTIFIER}) rather than
+ * assumed from SQL. Delete likewise has no {@code from}. The check parses every statement this class
+ * generates with the real parser, so a syntax mistake here fails a check rather than a whole sweep run.
+ *
+ * <h3>The verdict belongs to the field, not only to the entity</h3>
+ *
+ * <p>An update probe has to set SOMETHING, and the server has field-level rules as well as entity-level
+ * ones ({@code REQUIRED_OPERATIONS_BY_FIELD}). So a refusal may be about the column this picked rather
+ * than about the table. The field is therefore part of the probe's name, so a report says which column
+ * was asked about instead of implying the answer covers them all. The choice is alphabetical so that two
+ * runs ask the same question and can be compared.
+ *
+ * @author Claude Code
+ */
+public final class WriteProbeFactory {
+
+    /** The value an update probe writes. Never committed; recognisable if it ever is. */
+    public static final String MARKER = "write-sweep-probe";
+
+    private WriteProbeFactory() {}
+
+    /**
+     * The probe for this class and verb, or null when one cannot be built honestly.
+     *
+     * @param targetId a REAL row of this class for update and delete; for insert, any integer, since
+     *                 the row is never kept
+     */
+    public static WriteProbe probeFor(DomainClass domainClass, Verb verb, int targetId) {
+        if (domainClass == null)
+            return null;
+        String name = domainClass.getName();
+        switch (verb) {
+            case DELETE:
+                // Every table keys on an integer id, so every delete can be probed.
+                return new WriteProbe(name + " delete", name, Verb.DELETE,
+                    "delete " + name + " where id=$1", new Object[]{targetId},
+                    "delete " + name + " where id=$1 and id=$2",
+                    new Object[]{targetId, WriteProbe.POISON});
+            case UPDATE: {
+                DomainField field = settableTextField(domainClass);
+                if (field == null)
+                    return null;
+                return new WriteProbe(name + " update " + field.getName(), name, Verb.UPDATE,
+                    "update " + name + " set " + field.getName() + "=$1 where id=$2",
+                    new Object[]{MARKER, targetId},
+                    "update " + name + " set " + field.getName() + "=$1 where id=$2 and id=$3",
+                    new Object[]{MARKER, targetId, WriteProbe.POISON});
+            }
+            case INSERT: {
+                // An insert must write SOMETHING. A foreign key or number is preferred, since a
+                // dangling one fails as 23503 -- which still says the caller was authorized, and the
+                // authorization answer is what this measures -- but a text column serves as well.
+                DomainField field = wholeNumberField(domainClass);
+                Object value = targetId;
+                if (field == null) {
+                    field = settableTextField(domainClass);
+                    value = MARKER;
+                }
+                if (field == null)
+                    return null;
+                // No where to add a conjunct to, so the poison goes into `id` -- the one field neither
+                // the written-value lookups (attendance, mail, person, role, status, userPerson) nor
+                // the field-level operation rules name. The probe's own written value is untouched.
+                return new WriteProbe(name + " insert " + field.getName(), name, Verb.INSERT,
+                    "insert " + name + " set " + field.getName() + "=$1", new Object[]{value},
+                    "insert " + name + " set " + field.getName() + "=$1, id=$2",
+                    new Object[]{value, WriteProbe.POISON});
+            }
+            default:
+                return null;
+        }
+    }
+
+    /** Why no probe can be built for this class and verb, or null when one can. */
+    public static String refusalFor(DomainClass domainClass, Verb verb) {
+        if (domainClass == null)
+            return "No such class in the domain model.";
+        if (verb == Verb.UPDATE && settableTextField(domainClass) == null)
+            return "No text column to set: an update probe has to write something, and a column of"
+                 + " another type would need a value of that type to be a fair test of the write rather"
+                 + " than of the value. " + domainClass.getName() + " is asked about by insert and"
+                 + " delete only.";
+        if (verb == Verb.INSERT && wholeNumberField(domainClass) == null
+            && settableTextField(domainClass) == null)
+            return "No column an insert could write at all: every field is computed, forwarded or the"
+                 + " id itself. " + domainClass.getName() + " is asked about by delete only.";
+        return null;
+    }
+
+    /**
+     * The column an update probe would write, or null when this class offers none.
+     *
+     * <p>The self-test asks for it ahead of building a probe, so a class it cannot update is passed
+     * over before a row id is read for it — one fewer read against a table nobody needs.
+     */
+    public static String updateColumn(DomainClass domainClass) {
+        DomainField field = domainClass == null ? null : settableTextField(domainClass);
+        return field == null ? null : field.getName();
+    }
+
+    /** Every class of the model, named, in a stable order. */
+    public static List<DomainClass> classesOf(dev.webfx.stack.orm.domainmodel.DomainModel model) {
+        List<DomainClass> classes = new ArrayList<>();
+        if (model != null)
+            for (DomainClass domainClass : model.getAllClasses())
+                if (domainClass != null && domainClass.getName() != null)
+                    classes.add(domainClass);
+        classes.sort(Comparator.comparing(DomainClass::getName));
+        return classes;
+    }
+
+    /**
+     * The text column an update probe sets: alphabetically first, never the id, never a foreign key.
+     *
+     * <p>A foreign key is excluded even when it reads as text, because writing one is a different act
+     * from writing a value -- it re-parents a row, and a rule may well treat it differently.
+     */
+    private static DomainField settableTextField(DomainClass domainClass) {
+        return firstField(domainClass, field ->
+            field.getForeignClass() == null && Types.isStringType(typeOf(field)));
+    }
+
+    /** A whole-number column, preferring a foreign key, since nearly every class has one. */
+    private static DomainField wholeNumberField(DomainClass domainClass) {
+        DomainField foreignKey = firstField(domainClass, field -> field.getForeignClass() != null);
+        if (foreignKey != null)
+            return foreignKey;
+        return firstField(domainClass, field -> Types.isNumberType(typeOf(field)));
+    }
+
+    private static DomainField firstField(DomainClass domainClass,
+                                          java.util.function.Predicate<DomainField> wanted) {
+        DomainField idField = domainClass.getIdField();
+        DomainField best = null;
+        for (DomainField field : domainClass.getFields()) {
+            if (field == null || field == idField || field.getName() == null)
+                continue;
+            if ("id".equals(field.getName()))
+                continue;
+            // A field that is not persistent is not a column: it is an expression the model computes,
+            // and no write can land on it. Tested FIRST because asking such a field for its type is
+            // what used to throw -- see typeOf.
+            if (!field.isPersistent() || field.getSqlColumnName() == null)
+                continue;
+            if (typeOf(field) == null || !wanted.test(field))
+                continue;
+            if (best == null || field.getName().compareTo(best.getName()) < 0)
+                best = field;
+        }
+        return best;
+    }
+
+    /**
+     * A field's type, or null when the model cannot work it out.
+     *
+     * <p>{@code DomainField.getType()} is not a getter for every field: a forwarding field derives its
+     * type by PARSING its expression, and some of those expressions only resolve inside the query they
+     * were written for. {@code Attendance.?} forwards through an expression naming an alias {@code d}
+     * that exists in the enclosing select, so asking for its type throws {@code Unable to resolve
+     * reference 'd' on class DocumentLine} -- which took down a whole sweep catalogue the first time
+     * this walked all 109 classes.
+     *
+     * <p>Such a field is not a column and could never be written, so null here is the honest answer and
+     * the persistence test above already excludes it. The catch stays as well: it costs nothing, and the
+     * failure it prevents is the whole catalogue rather than one field.
+     */
+    private static dev.webfx.extras.type.Type typeOf(DomainField field) {
+        try {
+            return field.getType();
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+}

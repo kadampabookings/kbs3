@@ -1,5 +1,10 @@
 package org.kadampabookings.kbs.cli.ui;
 
+import org.kadampabookings.kbs.cli.writescope.WriteSweepRunner;
+import org.kadampabookings.kbs.cli.writescope.CallerOwnPerson;
+import org.kadampabookings.kbs.cli.writescope.WriteShapes;
+import org.kadampabookings.kbs.cli.writescope.WriteVerdict;
+import dev.webfx.stack.db.query.cli.Audience;
 import dev.webfx.stack.db.query.cli.CallerSession;
 import dev.webfx.stack.db.query.cli.ClientRuntime;
 import dev.webfx.stack.db.query.cli.DelimitedText;
@@ -242,6 +247,19 @@ public final class KbsCliUiApplication extends Application {
     /** The fourth view: the sweep, its diff and the census behind both. */
     private final ToggleButton sweepTool = new ToggleButton();
 
+    /** The write panel's own controls. The census is not here yet; the shapes are. */
+    private final ToggleButton writeTool = new ToggleButton();
+    private final ComboBox<String> writeCaller = new ComboBox<>();
+    private final TextField writeOtherPerson = new TextField();
+    private final TextField writeOtherAttendance = new TextField();
+    private final TextField writeOtherConversation = new TextField();
+    private final Button writeRunShapes = new Button();
+    private final Label writeRefusal = new Label();
+    private Label writeNote;
+    private String writeIdsLoadedFor;
+    private final Label writeProgress = new Label();
+    private final ListView<String> writeResults = new ListView<>();
+
     /** The panel's own way out, in its top bar. The tool button is how it comes back. */
     private final Button hideBrowser = new Button();
 
@@ -258,7 +276,7 @@ public final class KbsCliUiApplication extends Application {
     private final BorderPane panelHolder = new BorderPane();
 
     /** The two views, built once each and swapped in and out of the holder. */
-    private javafx.scene.Node domainPanel, settingsPanel, probesPanel, sweepPanel;
+    private javafx.scene.Node domainPanel, settingsPanel, probesPanel, sweepPanel, writePanel;
 
     /** Read once, written at several different moments — see {@link WindowLayout#saveDarkMode}. */
     private final WindowLayout layout = new WindowLayout(Path.of("conf"));
@@ -1122,6 +1140,7 @@ public final class KbsCliUiApplication extends Application {
         // every row and scrolls nothing, which on a run with a hundred quiet lines is a panel
         // that cannot be read at all. The list scrolls itself; the rest of the view is short.
         sweepPanel = buildSweepPanel();
+        writePanel = scrollable(buildWritePanel());
         hideBrowser.setGraphic(Icons.hidePanel(16));
         hideBrowser.setTooltip(new Tooltip("Hide the panel (the tool buttons on the left bring it back)"));
         // Flat: a full button here would read as an action on the content rather than on the furniture.
@@ -2071,6 +2090,7 @@ public final class KbsCliUiApplication extends Application {
         domainTool.setOnAction(event -> chooseTool(root, answerSplit, "domain"));
         probesTool.setOnAction(event -> chooseTool(root, answerSplit, PANEL_PROBES));
         sweepTool.setOnAction(event -> chooseTool(root, answerSplit, PANEL_SWEEP));
+        writeTool.setOnAction(event -> chooseTool(root, answerSplit, PANEL_WRITE));
         settingsTool.setOnAction(event -> chooseTool(root, answerSplit, PANEL_SETTINGS));
         hideBrowser.setOnAction(event ->
             setBrowserShowing(root, browser, answerSplit, layout, false));
@@ -2782,6 +2802,11 @@ public final class KbsCliUiApplication extends Application {
         scenarioRunning = running;
         syncScenarioTrigger();
         syncSweep();
+        // A WRITE RUN COUNTS TOO, and it is the one that signs in as somebody else on purpose. Left
+        // out, the Run button in the write panel would stay live under a sweep -- two threads calling
+        // CallerSession.restore on one connection, which is the identity leak this mutex exists to
+        // prevent, and a write answered as the other run's caller is worse than a count.
+        syncWritePanel();
     }
 
     private void syncScenarioTrigger() {
@@ -3120,6 +3145,695 @@ public final class KbsCliUiApplication extends Application {
      * panel's width. Adding the controls, the progress, the diff and the record action to it would be
      * four more things in the view that had run out of room first.
      */
+    /**
+     * The write panel: what this caller may write, measured by actually writing.
+     *
+     * <p>It runs the REAL SHAPES — the writes a member legitimately makes, each declaring in advance
+     * whether the rule should allow it, so the run has a verdict and not merely a tally. The census
+     * that walks every class and verb is not here yet; {@code kbs write-sweep} still runs that.
+     *
+     * <p>Nothing here is reversible by an undo button, so the panel does not pretend otherwise: every
+     * statement is sent for real, and what makes that safe is the companion that cannot succeed, not
+     * the window. {@link WriteRunConfirmation} is the gate, and it is asked before a single statement
+     * goes out.
+     */
+    private javafx.scene.Node buildWritePanel() {
+        Label title = new Label("What this caller may write — and what it must not");
+        title.setWrapText(true);
+        title.setStyle("-fx-font-weight: bold;");
+
+        writeNote = new Label("Each shape is a write a member legitimately makes, sent together with"
+            + " a companion that CANNOT succeed: the statement executes, the rule judges it, and the"
+            + " transaction is then rolled back, so nothing is left behind. Because each shape says in"
+            + " advance what the rule should answer, a mismatch is a finding — either a rule has"
+            + " changed or the probe is wrong.\n\nThe ids below are the ones that must NOT belong to"
+            + " this caller. They are typed, never guessed: the caller's own ids are read as the"
+            + " caller, but an id that should be somebody else's cannot be discovered that way, and an"
+            + " invented one would be a real person's row. Leave one empty and its half is left out"
+            + " and reported as not run — not as a pass.");
+        writeNote.setWrapText(true);
+        writeNote.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+        writeNote.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
+
+        writeCaller.setOnAction(event -> syncWritePanel());
+        writeCaller.setMaxWidth(Double.MAX_VALUE);
+        Label callerLabel = new Label("Run as");
+        HBox callerRow = new HBox(8, callerLabel, writeCaller);
+        callerRow.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
+        HBox.setHgrow(writeCaller, Priority.ALWAYS);
+
+        writeOtherPerson.setPromptText("another person's id");
+        writeOtherAttendance.setPromptText("another person's attendance id");
+        writeOtherConversation.setPromptText("a conversation this caller is NOT in");
+        for (TextField box : new TextField[]{writeOtherPerson, writeOtherAttendance,
+                                             writeOtherConversation})
+            box.textProperty().addListener((o, was, is) -> saveWriteIds(writeIdsLoadedFor));
+        javafx.scene.layout.GridPane ids = new javafx.scene.layout.GridPane();
+        ids.setHgap(8);
+        ids.setVgap(6);
+        ids.addRow(0, new Label("Other person"), writeOtherPerson);
+        ids.addRow(1, new Label("Other attendance"), writeOtherAttendance);
+        ids.addRow(2, new Label("Other conversation"), writeOtherConversation);
+
+        writeRunShapes.setText(WriteRunConfirmation.runLabel("the real shapes"));
+        writeRunShapes.setOnAction(event -> runWriteShapes());
+        writeRunShapes.setDefaultButton(false);
+
+        writeRefusal.setWrapText(true);
+        writeRefusal.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+        writeRefusal.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
+        writeProgress.setWrapText(true);
+        writeProgress.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
+        // The list scrolls itself; the panel around it is short. A ListView inside a ScrollPane is
+        // given unbounded height and then scrolls nothing, which the sweep panel's own note explains.
+        writeResults.setPrefHeight(260);
+        writeResults.setPlaceholder(new Label("Nothing to look at. The shapes themselves are in"
+            + " the result tab; what lands here is a mismatch, a half nobody ran, or a write that"
+            + " committed."));
+        ((Label) writeResults.getPlaceholder()).setWrapText(true);
+
+        refreshWriteCallers();
+        VBox box = new VBox(10, title, writeNote, callerRow, ids, writeRunShapes, writeRefusal,
+                            writeProgress, writeResults);
+        box.setPadding(new javafx.geometry.Insets(12));
+        return box;
+    }
+
+    /**
+     * The entry the picker names, or every live one.
+     *
+     * <p>The read sweep asks every connected session in one run and tells them apart by a column; the
+     * write side has the same column and the same reason to. What it does NOT share is the ids: see
+     * {@link #writeMissingReason} for the half that has to be dropped per caller.
+     */
+    static final String EVERY_CALLER = "every signed-in caller";
+
+    /** The sessions a run would be made as, in picker order. Empty when none is held. */
+    private List<SessionCache.Entry> writeCallersToRun() {
+        String chosen = writeCaller.getValue();
+        List<SessionCache.Entry> entries = new java.util.ArrayList<>();
+        try {
+            SessionCache cache = new SessionCache(Path.of("conf"));
+            long now = System.currentTimeMillis();
+            if (EVERY_CALLER.equals(chosen)) {
+                for (SessionCache.Slot slot : cache.allSlots(now))
+                    if (slot.live())
+                        entries.add(slot.entry());
+            } else if (chosen != null && !chosen.isBlank()) {
+                SessionCache.Entry one = cache.load(now, chosen);
+                if (one != null)
+                    entries.add(one);
+            }
+        } catch (Exception unreadable) {
+            // Reported by the refusal line rather than by an empty list that reads as "no sessions".
+        }
+        return entries;
+    }
+
+    /** The slots holding a live session, which are the only callers a write run can be made as. */
+    private void refreshWriteCallers() {
+        String chosen = writeCaller.getValue();
+        List<String> live = new java.util.ArrayList<>();
+        try {
+            for (SessionCache.Slot slot : new SessionCache(Path.of("conf"))
+                    .allSlots(System.currentTimeMillis()))
+                if (slot.live())
+                    live.add(slot.name());
+        } catch (Exception e) {
+            // A cache that cannot be read is reported by the refusal line, not by an empty list that
+            // looks like "no sessions".
+            writeRefusal.setText("The remembered sign-ins could not be read: " + e.getMessage());
+        }
+        // Offered only when there IS more than one: a one-slot "every" reads as a second mode that
+        // does the same thing.
+        if (live.size() > 1)
+            live.add(0, EVERY_CALLER);
+        String target = chosen != null && live.contains(chosen) ? chosen
+                      : live.isEmpty() ? null : live.get(0);
+        // THROUGH THE SELECTION MODEL, and cleared first. Replacing the items under a ComboBox leaves
+        // its button cell rendering a ROW while the value is still the old object -- so inserting
+        // "every signed-in caller" at the top when a second slot signed in made the picker SHOW
+        // "every signed-in caller" while getValue() went on answering "fo". The run then measured one
+        // caller, truthfully, under a control that said it was measuring all of them. A picker that
+        // can disagree with itself is worse here than in most windows: what it names is who the
+        // writes are attributed to.
+        writeCaller.getSelectionModel().clearSelection();
+        writeCaller.setValue(null);
+        writeCaller.getItems().setAll(live);
+        if (target != null)
+            writeCaller.getSelectionModel().select(target);
+        syncWritePanel();
+    }
+
+    /** The slot's own entry, or null — a write run reaches the server THAT SLOT signed in to. */
+    private SessionCache.Entry writeEntry() {
+        String slot = writeCaller.getValue();
+        if (slot == null)
+            return null;
+        try {
+            return new SessionCache(Path.of("conf")).load(System.currentTimeMillis(), slot);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** What the NEXT run would do — never what the last one did, which the rows beside it already say. */
+    private String writeReadyLine(List<SessionCache.Entry> callers) {
+        SessionCache.Entry first = callers.get(0);
+        StringBuilder line = new StringBuilder("Next run: ");
+        if (callers.size() == 1)
+            line.append("as ").append(first.username())
+                .append(" (").append(first.audience().optionValue()).append(")");
+        else {
+            line.append("as ").append(callers.size()).append(" callers — ");
+            for (int i = 0; i < callers.size(); i++)
+                line.append(i == 0 ? "" : ", ").append(callers.get(i).username())
+                    .append(" (").append(callers.get(i).audience().optionValue()).append(")");
+        }
+        line.append(", on ").append(writeServer(first)).append(".");
+        long outsiders = callers.stream().filter(each -> !VisibilityDeclaration.Arm.FRONT_OFFICE
+            .code().equals(VisibilityDeclaration.Arm.codeForSession(each.audience().tokenCode(),
+                                                                    each.username()))).count();
+        if (outsiders > 0)
+            line.append("  These shapes declare what a MEMBER may write, so for ")
+                .append(outsiders == callers.size() ? "this caller" : "the others")
+                .append(" they are readings, not verdicts.");
+        return line.toString();
+    }
+
+    /**
+     * Why a shape was not run for this caller — and the reason is not always "no id was given".
+     *
+     * <p>The id typed as ANOTHER person can be the next caller's OWN. Sent as them, the shape stops
+     * being the one its name claims: "error, ANOTHER person" becomes a write against the caller's own
+     * row, which the rule allows, and the run reports a member writing in somebody else's name. So the
+     * half is dropped for that caller, and the row says which of the two reasons it was.
+     */
+    static String writeMissingReason(String shapeName, boolean person, boolean attendance,
+                                     boolean conversation, String noOwnPerson,
+                                     String noOwnAttendance, String noOwnConversation) {
+        // Said before the collisions, because where ownership could not be established there is no
+        // collision to report -- and "no id was given" would be a lie about a box that was filled in.
+        //
+        // The person comes from the session now, so its absence has a reason of its own, and the two
+        // are not the same thing: a guest HAS no person, while a back-office caller's attendance
+        // merely cannot be found by reading. Saying "could not be discovered" about a guest's person
+        // would send a reader looking for something that does not exist.
+        if (noOwnPerson != null && shapeName.contains("own person"))
+            return noOwnPerson;
+        if (noOwnAttendance != null && shapeName.contains("own attendance"))
+            return noOwnAttendance;
+        if (noOwnConversation != null && shapeName.contains("own conversation"))
+            return noOwnConversation;
+        if (person && shapeName.contains("ANOTHER person"))
+            return "the id given is this caller's own person";
+        if (attendance && shapeName.contains("ANOTHER attendance"))
+            return "the attendance given is this caller's own";
+        if (conversation && shapeName.contains("ANOTHER conversation"))
+            return "the conversation given is one this caller is in";
+        return "no id was given for it";
+    }
+
+    /** The first row of a statement scoped to one person, or null — a refusal and none are the same here. */
+    private static Integer writeScopedId(String dql, Integer person, DqlRunner reader) {
+        if (person == null)
+            return null;
+        try {
+            DqlResult answer = reader.run(dql, new Object[]{person});
+            if (answer.rowCount() > 0 && answer.value(0, 0) != null)
+                return Integer.valueOf(String.valueOf(answer.value(0, 0)));
+        } catch (RuntimeException e) {   // NumberFormatException is one of these
+            return null;
+        }
+        return null;
+    }
+
+    /**
+     * A line saying the first row this caller can read is not the row that is actually its own, or null.
+     *
+     * <p>Every OWN half used to be aimed by that first row, so a disagreement means the old tool was
+     * writing at somebody else and calling it "own". The finding belongs to the READ scope: on this arm
+     * the class is supposed to be row-scoped to the caller.
+     */
+    static String writeScopeDrift(String entity, Integer own, Integer firstReadable) {
+        return own != null && firstReadable != null && !own.equals(firstReadable)
+            ? PROBLEM_MARK + " this caller's own " + entity + " is " + own + ", but the first one it"
+              + " can READ is " + firstReadable + " — on this arm " + entity + " is supposed to be"
+              + " row-scoped to the caller, so that read is seeing somebody else's row."
+            : null;
+    }
+
+    /**
+     * The ids typed into the write panel, remembered PER SERVER.
+     *
+     * <p>Per server, and not merely per window, because the whole meaning of these three numbers is
+     * "a row that is not this caller's". Carried to another host that is no longer true of them: id 6
+     * on staging and id 6 somewhere else are two different people, and the shape would go on calling
+     * itself "ANOTHER person" while writing wherever it landed. Remembered against the host they were
+     * read on, they are either right or absent.
+     *
+     * <p>Row ids, and nothing else — no names, no tokens. The file sits beside the window's other
+     * remembered state in {@code conf}.
+     */
+    private static java.nio.file.Path writeIdsFile() {
+        return Path.of("conf", "write-shapes-ids.properties");
+    }
+
+    /** What was last typed for this host, or an empty table. */
+    private static java.util.Properties writeIdsRemembered() {
+        java.util.Properties properties = new java.util.Properties();
+        try (java.io.InputStream in = java.nio.file.Files.newInputStream(writeIdsFile())) {
+            properties.load(in);
+        } catch (Exception none) {
+            // No file yet, or an unreadable one: nothing remembered is the same answer as no file,
+            // and a panel that refused to open over it would be worse than one that asks again.
+        }
+        return properties;
+    }
+
+    private void saveWriteIds(String server) {
+        if (server == null || server.isBlank())
+            return;
+        java.util.Properties properties = writeIdsRemembered();
+        putOrClear(properties, server + ".person", writeOtherPerson.getText());
+        putOrClear(properties, server + ".attendance", writeOtherAttendance.getText());
+        putOrClear(properties, server + ".conversation", writeOtherConversation.getText());
+        try {
+            java.nio.file.Files.createDirectories(writeIdsFile().getParent());
+            try (java.io.OutputStream out = java.nio.file.Files.newOutputStream(writeIdsFile())) {
+                properties.store(out, "Ids typed into the write panel, per server. Row ids only.");
+            }
+        } catch (Exception unwritable) {
+            // Remembering is a convenience; failing to remember is not worth stopping a run for.
+        }
+    }
+
+    /** An emptied box is forgotten rather than stored blank, so "nothing remembered" has one shape. */
+    private static void putOrClear(java.util.Properties properties, String key, String value) {
+        if (value == null || value.isBlank())
+            properties.remove(key);
+        else
+            properties.setProperty(key, value.trim());
+    }
+
+    private void loadWriteIds(String server) {
+        java.util.Properties properties = writeIdsRemembered();
+        writeOtherPerson.setText(properties.getProperty(server + ".person", ""));
+        writeOtherAttendance.setText(properties.getProperty(server + ".attendance", ""));
+        writeOtherConversation.setText(properties.getProperty(server + ".conversation", ""));
+    }
+
+    /**
+     * What to call an arm in a sentence — never the audience, which is the confusion itself.
+     *
+     * <p>A guest holds a FRONT-OFFICE token, so a bar reading "a front-office caller, so not a
+     * verdict" beside a member's judged rows would be describing two different things with one word.
+     * The names live on the arm itself, so the window and the terminal sweep cannot drift apart.
+     */
+    static String armLabel(String armCode) {
+        VisibilityDeclaration.Arm arm = VisibilityDeclaration.Arm.ofCode(armCode);
+        return arm != null ? arm.label() : armCode == null ? "unrecorded" : armCode;
+    }
+
+    /** What the slot would reach, as the user sees it. Not the window's box: the session's own host. */
+    private String writeServer(SessionCache.Entry entry) {
+        if (entry == null || entry.server() == null)
+            return null;
+        ServerEndpoint parsed = ServerEndpoint.parse(entry.server());
+        return parsed == null ? entry.server() : parsed.describe();
+    }
+
+    /** Why a run as these callers must not be offered, or null. */
+    private String writeRefusalFor(List<SessionCache.Entry> callers) {
+        String chosen = writeCaller.getValue();
+        SessionCache.Entry first = callers.isEmpty() ? null : callers.get(0);
+        String refusal = WriteRunConfirmation.refusal(chosen,
+            first == null ? null : first.username(), writeServer(first));
+        if (refusal != null)
+            return refusal;
+        // One connection, one host. Restoring a slot that signed in somewhere else would ask this
+        // server for a session it never issued, and the answer to THAT is not a measurement of
+        // anything -- the sweep works the host out from the slots for the same reason.
+        for (SessionCache.Entry each : callers)
+            if (!java.util.Objects.equals(writeServer(each), writeServer(first)))
+                return "These callers signed in to different servers (" + writeServer(first) + " and "
+                     + writeServer(each) + "). A run asks one host: pick a single caller.";
+        return null;
+    }
+
+    private void syncWritePanel() {
+        List<SessionCache.Entry> callers = writeCallersToRun();
+        SessionCache.Entry entry = callers.isEmpty() ? null : callers.get(0);
+        String refusal = writeRefusalFor(callers);
+        if (refusal == null && (scenarioRunning || sweepRunning))
+            refusal = "Another run is in flight. One at a time: they sign in on the same connection,"
+                    + " and a write answered as the other run's caller would be recorded as this"
+                    + " caller's.";
+        writeRunShapes.setDisable(refusal != null);
+        // "Next run", not "Ready": this line sat directly above the rows of a run that had already
+        // happened as somebody else, and read as a claim about them.
+        // The ids belong to the HOST, so they are fetched when it becomes known and again whenever
+        // it changes -- a panel that kept staging's ids pointed at another server would be offering
+        // somebody else's row under the same three labels.
+        String host = writeServer(entry);
+        if (host != null && !host.equals(writeIdsLoadedFor)) {
+            writeIdsLoadedFor = host;
+            loadWriteIds(host);
+        }
+        writeRefusal.setText(refusal != null ? refusal : writeReadyLine(callers));
+    }
+
+    private static Integer writeIdIn(TextField field) {
+        String text = field.getText() == null ? "" : field.getText().trim();
+        if (text.isEmpty())
+            return null;
+        try {
+            return Integer.valueOf(text);
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private void runWriteShapes() {
+        List<SessionCache.Entry> callers = writeCallersToRun();
+        String slot = writeCaller.getValue();
+        if (callers.isEmpty() || writeRefusalFor(callers) != null) {
+            syncWritePanel();            // the button is disabled, but the state can go stale
+            return;
+        }
+        SessionCache.Entry entry = callers.get(0);
+        String server = writeServer(entry);
+        Integer otherPerson = writeIdIn(writeOtherPerson);
+        Integer otherAttendance = writeIdIn(writeOtherAttendance);
+        Integer otherConversation = writeIdIn(writeOtherConversation);
+        // How many shapes WOULD build, counting the caller's own ids as present. The confirmation
+        // states the upper bound: a shape that then has no own id to aim at is dropped, so the run
+        // can send fewer than this, never more.
+        int planned = WriteShapes.forCaller(1, otherPerson, 1, otherAttendance, 1, otherConversation)
+                                 .size();
+        StringBuilder who = new StringBuilder();
+        for (SessionCache.Entry each : callers)
+            who.append(who.length() == 0 ? "" : ", ").append(each.username());
+        String question = WriteRunConfirmation.question(slot, who.toString(), server,
+            "the real shapes — " + planned + " writes a member legitimately makes, as "
+            + (callers.size() == 1 ? "one caller" : callers.size() + " callers"),
+            planned * 2 * callers.size());
+        javafx.scene.control.Alert ask = new javafx.scene.control.Alert(
+            javafx.scene.control.Alert.AlertType.CONFIRMATION, question,
+            javafx.scene.control.ButtonType.CANCEL, javafx.scene.control.ButtonType.OK);
+        ask.setHeaderText("This sends real statements to a real server");
+        ask.getDialogPane().setMinWidth(520);
+        ask.initOwner(writeRunShapes.getScene() == null ? null : writeRunShapes.getScene().getWindow());
+        if (ask.showAndWait().orElse(javafx.scene.control.ButtonType.CANCEL)
+                != javafx.scene.control.ButtonType.OK)
+            return;
+
+        if (scenarioRunning || sweepRunning) {   // the button is disabled, but state can go stale
+            syncWritePanel();
+            return;
+        }
+        takeRunMutex(true);
+        writeRunShapes.setDisable(true);
+        writeResults.getItems().clear();
+        writeProgress.setText("Connecting to " + server + "…");
+        // The measured rows go where every other measured thing in this window goes. The panel keeps
+        // only what needs looking at, which on a clean run is nothing at all.
+        ResultView view = targetView(false);
+        view.statement = "write-shapes — the writes a member legitimately makes, each one sent with a"
+            + " companion that cannot succeed, as " + who + "\n\n" + askedOn(server, null)
+            + "\n\nEvery shape executes for real and is then rolled back: nothing is left behind.";
+        view.statementIsExecutable = false;
+        view.origin = ResultOrigin.NONE;
+        view.originLive = false;
+        view.showStatement(showStatement.isSelected());
+        running(view, "write-shapes", "running…", "Sending the shapes…");
+        ServerEndpoint where = ServerEndpoint.parse(entry.server());
+        long timeout = timeoutMillis;
+        List<SessionCache.Entry> runningAs = List.copyOf(callers);
+        Thread worker = new Thread(() -> {
+            List<String[]> rows = new java.util.ArrayList<>();
+            List<String> findings = new java.util.ArrayList<>();
+            String verdict;
+            int judged = 0, mismatchedAll = 0, notRunAll = 0, readings = 0, committedAll = 0;
+            try (ClientRuntime runtime = KbsCliUiVariablesResolver.connect(where, timeout)) {
+              for (SessionCache.Entry running : runningAs) {
+                // Forgotten first, for the reason the impersonation path gives: a restore that lands
+                // on top of another caller's session is how one run gets answered as the other.
+                CallerSession.forgetInheritedSession();
+                String audience = CallerSession.restore(running, timeout).confirmAudience();
+                if (audience != null)
+                    throw new IllegalStateException(audience);
+                DqlRunner reader = new DqlRunner(KbsDataSource.ID, timeout);
+                DqlSubmitRunner writer = new DqlSubmitRunner(KbsDataSource.ID, timeout);
+                WriteSweepRunner runner = new WriteSweepRunner(
+                    (probeStatement, probeParameters, companionStatement, companionParameters) ->
+                        writer.runBatch(List.of(
+                            new WriteBatch.Pending(probeStatement, probeStatement, probeParameters, -1),
+                            new WriteBatch.Pending(companionStatement, companionStatement,
+                                                   companionParameters, -1))));
+                // THE FIRST ROW A CALLER CAN READ IS THEIR OWN ONLY WHERE THE SCOPE SAYS SO. A
+                // member's Person, Attendance and Conversation reads are row-scoped to themselves,
+                // which is the entire reason this works: the member run read person 28528 and it was
+                // theirs. A BACK-OFFICE caller reads everybody, so `order by id limit 1` returns the
+                // lowest id in the table -- person 6, a stranger -- and a real run duly labelled a
+                // write against that stranger "error, own person", then announced the id typed as
+                // "not this caller's" as a collision with an ownership that was never established.
+                //
+                // So ownership is claimed only where it is true. For any other caller the own halves
+                // are not run and say why, which is worth more than a number standing in for them.
+                // WHICH ARM THIS SLOT IS, by the rule the read sweep already uses -- whose javadoc
+                // says why it is shared: "so the two cannot disagree about who a slot is". A GUEST
+                // holds a front-office token, so asking the audience alone called a cart-link
+                // principal a member, judged three of its writes against a member's rules, and
+                // reported the refusals as failures. A guest is not a member, and the first person
+                // it can read is the cart's, not its own.
+                String arm = VisibilityDeclaration.Arm.codeForSession(
+                    running.audience().tokenCode(), running.username());
+                boolean memberCaller = VisibilityDeclaration.Arm.FRONT_OFFICE.code().equals(arm);
+                // WHO THIS CALLER IS comes from its own session, not from what it can read -- the
+                // same place the server looks. A back-office caller can now be measured on the
+                // own-person halves instead of skipped; a guest still cannot, because it has no
+                // person at all, which the reason says in those words.
+                Integer ownPerson = CallerOwnPerson.of(running.token());
+                String noOwnPerson = CallerOwnPerson.whyNot(running.token());
+                // Attendance and conversation are NOT in the session, but they hang off the person
+                // that is: an attendance through its document line's document, a conversation through
+                // the person it is about. Scoped that way they are the caller's own for ANY arm.
+                java.util.Map<String, Integer> own = new java.util.LinkedHashMap<>();
+                Integer ownAttendance = writeScopedId(CallerOwnPerson.OWN_ATTENDANCE, ownPerson,
+                                                      reader);
+                Integer ownConversation = writeScopedId(CallerOwnPerson.OWN_CONVERSATION, ownPerson,
+                                                        reader);
+                if (memberCaller) {
+                    // The premise this replaced -- "the first row a member can read is its own" -- is
+                    // testable now that the own row is known independently. A disagreement is a READ
+                    // scope finding: the read is seeing somebody else's row.
+                    String drift = writeScopeDrift("Person", ownPerson,
+                                                   writeFirstId("Person", reader, own));
+                    String driftA = writeScopeDrift("Attendance", ownAttendance,
+                                                    writeFirstId("Attendance", reader, own));
+                    String driftC = writeScopeDrift("Conversation", ownConversation,
+                                                    writeFirstId("Conversation", reader, own));
+                    for (String each : java.util.Arrays.asList(drift, driftA, driftC))
+                        if (each != null)
+                            findings.add(each);
+                }
+                String noOwnAttendance = ownPerson == null ? noOwnPerson
+                    : ownAttendance == null ? "person " + ownPerson + " has no attendance, so there"
+                        + " was none of theirs to record a view against" : null;
+                String noOwnConversation = ownPerson == null ? noOwnPerson
+                    : ownConversation == null ? "person " + ownPerson + " is the viewer of no"
+                        + " conversation, so there was no thread of theirs to post into" : null;
+                // THE ID THAT IS NOT THIS CALLER'S. One typed id, several callers: what is somebody
+                // else's row for the first can be the second's own, and the shape then stops being
+                // the one its name claims. Dropped for that caller, and said so in its row.
+                boolean ownedPerson = otherPerson != null && otherPerson.equals(ownPerson);
+                boolean ownedAttendance = otherAttendance != null
+                                          && otherAttendance.equals(ownAttendance);
+                boolean ownedConversation = otherConversation != null
+                                            && otherConversation.equals(ownConversation);
+                List<WriteShapes.Shape> shapes = WriteShapes.forCaller(ownPerson,
+                    ownedPerson ? null : otherPerson, ownAttendance,
+                    ownedAttendance ? null : otherAttendance, ownConversation,
+                    ownedConversation ? null : otherConversation);
+                // What the run WOULD cover with every id present. The baseline must NOT be built from
+                // the ids that are missing: do that and the halves nobody ran vanish from the
+                // arithmetic. The panel did exactly that on its first real outing -- six shapes
+                // planned, six run, bar green, and the sentence said "others refused" when not one
+                // "other" shape had been sent. Placeholder ids, never executed: only names are read.
+                List<WriteShapes.Shape> full = WriteShapes.forCaller(1, 2, 3, 4, 5, 6);
+                List<String> missing = writeShapesNotRun(full, shapes);
+                // These shapes judge a MEMBER. Asked as anything else they are still worth sending --
+                // what a back-office caller or a guest may write is a real question -- but the
+                // answers are readings, and the tally must not turn them into failures.
+                int matched = 0, mismatched = 0, committed = 0;
+                for (WriteShapes.Shape shape : shapes) {
+                    long startedAt = System.nanoTime();
+                    WriteVerdict answer = runner.ask(shape.probe());
+                    long tookMillis = (System.nanoTime() - startedAt) / 1_000_000L;
+                    boolean ok = shape.matched(answer);
+                    if (!memberCaller)
+                        matched++;              // counted as asked, judged as neither
+                    else if (ok)
+                        matched++;
+                    else
+                        mismatched++;
+                    if (answer.outcome() == WriteVerdict.Outcome.COMMITTED)
+                        committed++;
+                    rows.add(new String[]{shape.name(), running.username(),
+                        answer.outcome() == WriteVerdict.Outcome.COMMITTED ? "COMMITTED"
+                            : answer.allowed() ? "allowed" : "refused",
+                        writeVerdictOf(shape, answer, memberCaller), String.valueOf(tookMillis)});
+                    if ((!ok && memberCaller) || answer.outcome() == WriteVerdict.Outcome.COMMITTED)
+                        findings.add(writeVerdictOf(shape, answer, memberCaller) + "   " + shape.name()
+                                     + "   — " + firstLineOf(answer.detail()));
+                    int done = matched + mismatched;
+                    String asWhom = running.username();
+                    Platform.runLater(() -> writeProgress.setText(
+                        "Sent " + done + " of " + shapes.size() + " as " + asWhom + "…"));
+                    if (answer.mustStop()) {
+                        findings.add(PROBLEM_MARK + " the run stopped here: " + answer.detail());
+                        break;
+                    }
+                }
+                // Every half that was left out is a row of its own, for the reason the CLI prints
+                // them: a reader counts the rows, and six green ones with nothing after them reads as
+                // a complete run however carefully the bar is worded.
+                for (String name : missing) {
+                    String why = writeMissingReason(name, ownedPerson, ownedAttendance,
+                                                    ownedConversation, noOwnPerson, noOwnAttendance,
+                                                    noOwnConversation);
+                    rows.add(new String[]{name, running.username(), "not run",
+                        UNJUDGED_MARK + " not run — " + why + ", so the rule was never asked", ""});
+                    findings.add(UNJUDGED_MARK + " not run   " + name + "   — " + why);
+                }
+                if (memberCaller) {
+                    judged += matched;
+                    mismatchedAll += mismatched;
+                } else
+                    readings += matched;
+                notRunAll += missing.size();
+                committedAll += committed;
+              }
+              verdict = WriteRunVerdict.across(runningAs.size(), judged, mismatchedAll, notRunAll,
+                                               readings, committedAll);
+            } catch (Exception e) {
+                verdict = "✖ The run could not finish: " + e.getMessage();
+            }
+            String said = verdict;
+            String tally = rows.size() + (rows.size() == 1 ? " shape" : " shapes");
+            Platform.runLater(() -> {
+                show(view, new Result(WRITE_COLUMNS, rows, tally, WRITE_VERDICT_COLUMN));
+                settled(view, "write-shapes", tally);
+                // Only what needs looking at. A clean run leaves this empty on purpose: the ten rows
+                // are in the tab, and a panel that repeats them is a panel nobody reads the one time
+                // it has something of its own to say.
+                writeResults.getItems().setAll(findings);
+                writeProgress.setText("");
+                status.setText(said);
+                styleStatus();
+                takeRunMutex(false);     // releases it, and syncs this panel with the rest
+            });
+        });
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    /**
+     * The shapes a run did not cover, by name — the ones whose id was never given.
+     *
+     * <p>Its own method because the count it produces is what keeps the status bar out of green, and a
+     * number that decides a verdict is worth asking a check about.
+     */
+    static List<String> writeShapesNotRun(List<WriteShapes.Shape> full, List<WriteShapes.Shape> ran) {
+        List<String> names = new java.util.ArrayList<>();
+        java.util.Set<String> covered = new java.util.HashSet<>();
+        for (WriteShapes.Shape shape : ran)
+            covered.add(shape.name());
+        for (WriteShapes.Shape shape : full)
+            if (!covered.contains(shape.name()))
+                names.add(shape.name());
+        return names;
+    }
+
+    /**
+     * One measured shape per row, in the result tab, because that is where this window puts the thing
+     * it measured — with Copy, Pin and a real grid behind it. The panel beside it is for what needs
+     * looking at, which on a clean run is nothing.
+     */
+    static final String[] WRITE_COLUMNS = {"shape", "caller", "answer", "against the rule", "ms"};
+
+    /** Which of {@link #WRITE_COLUMNS} carries the mark, found by name so reordering cannot lie. */
+    static final int WRITE_VERDICT_COLUMN = List.of(WRITE_COLUMNS).indexOf("against the rule");
+
+    /**
+     * One shape's verdict, in the words the cell colours itself from.
+     *
+     * <p>A shape that was never sent is marked UNJUDGED and not green: the id it needed was not given,
+     * so the rule was never asked. That distinction is the whole reason this panel has a third mark —
+     * a half nobody ran reads exactly like a half that passed unless something says otherwise.
+     */
+    static String writeVerdictOf(WriteShapes.Shape shape, WriteVerdict answer) {
+        return writeVerdictOf(shape, answer, true);
+    }
+
+    /**
+     * The same, told whether the caller is the one these shapes were written about.
+     *
+     * @param memberCaller whether this is a front-office caller — the only one a MEMBER shape judges
+     */
+    static String writeVerdictOf(WriteShapes.Shape shape, WriteVerdict answer, boolean memberCaller) {
+        if (answer == null)
+            return UNJUDGED_MARK + " not run — no id was given for it, so the rule was never asked";
+        if (answer.outcome() == WriteVerdict.Outcome.COMMITTED)
+            return PROBLEM_MARK + " COMMITTED — the companion did not fail and the row is still there";
+        // A commit is a commit whoever ran it, which is why it is judged above this line. Everything
+        // else asked as the wrong kind of caller is a reading, not a verdict: the back office IS
+        // supposed to write in somebody else's name, and reporting that as a failure teaches the
+        // reader to scroll past red.
+        if (!memberCaller)
+            return UNJUDGED_MARK + " " + (answer.allowed() ? "allowed" : "refused")
+                 + " — not a verdict: this shape declares what a MEMBER may write";
+        if (shape.matched(answer))
+            return SUCCESS_MARK + " " + (shape.expectAllowed() ? "allowed" : "refused")
+                 + ", as the rule says: " + shape.why();
+        return PROBLEM_MARK + " expected " + (shape.expectAllowed() ? "allowed" : "refused")
+             + ", because " + shape.why();
+    }
+
+    /**
+     * A refusal's first sentence, for the panel's short list.
+     *
+     * <p>The whole reason is in the result tab's own cell, which can be read and copied; the panel is
+     * a pointer to it. The cut is at the first newline only — a refusal truncated mid-sentence is how
+     * a census once invented a finding out of a policy that was perfectly clear.
+     */
+    private static String firstLineOf(String detail) {
+        if (detail == null)
+            return "";
+        int newline = detail.indexOf('\n');
+        return newline < 0 ? detail : detail.substring(0, newline);
+    }
+
+    /** The first row id this caller can read, or null when it can read none — the CLI's own rule. */
+    private static Integer writeFirstId(String entity, DqlRunner reader,
+                                        java.util.Map<String, Integer> cache) {
+        if (cache.containsKey(entity))
+            return cache.get(entity);
+        Integer id = null;
+        try {
+            DqlResult answer = reader.run("select id from " + entity + " order by id limit 1",
+                                          new Object[0]);
+            if (answer.rowCount() > 0 && answer.value(0, 0) != null)
+                id = Integer.valueOf(String.valueOf(answer.value(0, 0)));
+        } catch (RuntimeException e) {
+            // A read this caller is refused and an empty table are the same answer: nothing to aim at.
+            id = null;
+        }
+        cache.put(entity, id);
+        return id;
+    }
+
     private javafx.scene.Node buildSweepPanel() {
         Label title = new Label("Every root, and every column, measured and compared");
         title.setWrapText(true);
@@ -5214,12 +5928,14 @@ public final class KbsCliUiApplication extends Application {
     }
 
     /** Re-applies every colour this window decides in Java rather than in CSS. */
-    private void restyleChrome() {
-        restyleResultBar();
-        restyleToolBar();
-        styleTools();
-        if (caveat != null)
-            caveat.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+    /**
+     * Every muted label, re-stated in the theme that is current now.
+     *
+     * <p>Its own method so a check can ask it without building the whole window — the list has been
+     * missed twice (the sweep's findings, then the write panel's note), and both times the only thing
+     * that would have caught it was asking every label at once.
+     */
+    private void restyleMutedLabels() {
         // EVERY muted label, including the sweep panel's and the census note's. A style string is baked
         // in at the moment it is built, so a label styled with Theme.muted() during a LIGHT startup kept
         // #555555 when the window went dark -- 1.42:1 on #3c3f41, measured off a screenshot, where the
@@ -5227,9 +5943,19 @@ public final class KbsCliUiApplication extends Application {
         for (Label quiet : new Label[]{settingsNote, anonymousRowsState, rememberedState, caretPosition,
                                        rerunNote, scenarioNotes, probeNotes,
                                        censusNote, censusLegend, censusMarksFor, sweepNote,
-                                       sweepAgainst, sweepDeclaredNote})
+                                       sweepAgainst, sweepDeclaredNote,
+                                       writeNote, writeRefusal})
             if (quiet != null)
                 quiet.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+    }
+
+    private void restyleChrome() {
+        restyleResultBar();
+        restyleToolBar();
+        styleTools();
+        if (caveat != null)
+            caveat.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+        restyleMutedLabels();
         // EVERY list whose cells read Theme at RENDER time, not just the class one. Their styles are
         // decided per cell, so rows already on screen keep the old theme's colours until something
         // re-renders them -- and the sweep panel's findings are the worst case, because a finding left
@@ -5274,6 +6000,11 @@ public final class KbsCliUiApplication extends Application {
         }
         openPanel = tool;
         layout.savePanel(tool);
+        // Opening the write panel re-asks which slots hold a session. The other way round -- sign in
+        // while it is already open -- is covered where the sign-in completes; between them, the list
+        // is never older than the moment it is looked at.
+        if (PANEL_WRITE.equals(tool))
+            refreshWriteCallers();
         panelHolder.setCenter(panelFor(tool));
         if (showing)
             syncTools(true);
@@ -5294,6 +6025,7 @@ public final class KbsCliUiApplication extends Application {
         domainTool.setSelected(showing && PANEL_DOMAIN.equals(openPanel));
         probesTool.setSelected(showing && PANEL_PROBES.equals(openPanel));
         sweepTool.setSelected(showing && PANEL_SWEEP.equals(openPanel));
+        writeTool.setSelected(showing && PANEL_WRITE.equals(openPanel));
         settingsTool.setSelected(showing && PANEL_SETTINGS.equals(openPanel));
         domainTool.setTooltip(new Tooltip(domainTool.isSelected()
             ? "Hide the Domain panel" : "Show the Domain panel"));
@@ -5307,7 +6039,7 @@ public final class KbsCliUiApplication extends Application {
     }
 
     private static final String PANEL_DOMAIN = "domain", PANEL_PROBES = "probes",
-                                PANEL_SETTINGS = "settings", PANEL_SWEEP = "sweep";
+                                PANEL_SETTINGS = "settings", PANEL_SWEEP = "sweep", PANEL_WRITE = "write";
 
     /** Which view a remembered panel name means — anything unrecognised falls back to the domain. */
     private javafx.scene.Node panelFor(String tool) {
@@ -5317,6 +6049,8 @@ public final class KbsCliUiApplication extends Application {
             return probesPanel;
         if (PANEL_SWEEP.equals(tool))
             return sweepPanel;
+        if (PANEL_WRITE.equals(tool))
+            return writePanel;
         return domainPanel;
     }
 
@@ -5327,6 +6061,8 @@ public final class KbsCliUiApplication extends Application {
             return "Read scope";
         if (PANEL_SWEEP.equals(tool))
             return "Sweep";
+        if (PANEL_WRITE.equals(tool))
+            return "Write scope";
         return domainTitle;
     }
 
@@ -5338,7 +6074,7 @@ public final class KbsCliUiApplication extends Application {
      * theme has, without either needing to know what the other knows.
      */
     private void styleTools() {
-        for (ToggleButton tool : new ToggleButton[]{domainTool, probesTool, sweepTool, settingsTool}) {
+        for (ToggleButton tool : new ToggleButton[]{domainTool, probesTool, sweepTool, writeTool, settingsTool}) {
             String fill = tool.isSelected()
                 ? "-fx-background-color: " + Theme.toolSelected() + "; -fx-background-radius: 5;"
                 : "-fx-background-color: transparent;";
@@ -5367,15 +6103,16 @@ public final class KbsCliUiApplication extends Application {
         domainTool.setGraphic(Icons.domain(18));
         probesTool.setGraphic(Icons.probes(18));
         sweepTool.setGraphic(Icons.sweep(18));
+        writeTool.setGraphic(Icons.flask(18));
         settingsTool.setGraphic(Icons.settings(18));
-        for (ToggleButton tool : new ToggleButton[]{domainTool, probesTool, sweepTool, settingsTool}) {
+        for (ToggleButton tool : new ToggleButton[]{domainTool, probesTool, sweepTool, writeTool, settingsTool}) {
             tool.setPrefSize(32, 32);
             tool.setMinSize(32, 32);
             tool.setMaxSize(32, 32);
             // Focus is painted by styleTools(), so it has to be told when focus moves.
             tool.focusedProperty().addListener((o, was, focused) -> styleTools());
         }
-        toolBar = new HBox(new VBox(4, domainTool, probesTool, sweepTool, settingsTool));
+        toolBar = new HBox(new VBox(4, domainTool, probesTool, sweepTool, writeTool, settingsTool));
         ((VBox) toolBar.getChildren().get(0)).setAlignment(Pos.TOP_CENTER);
         toolBar.setPadding(new Insets(6, 4, 6, 4));
         restyleToolBar();
@@ -5717,6 +6454,11 @@ public final class KbsCliUiApplication extends Application {
             anonymousCaller = false;
             refreshSlots();
             status.setText("Signed in; '" + slotName + "' is now this window's caller.");
+            // The write panel's callers are the slots holding a session, and one has just
+            // appeared. Built once at startup it would stay empty for the whole run -- which
+            // is what the sweep panel's own listeners were added to stop, and what this
+            // panel did on its first outing: signed in as 'fo', offered nothing.
+            refreshWriteCallers();
         }, this::openInBrowser);
         if (remembered != null)
             dialog.resume(remembered.name(), remembered.identity());
@@ -5769,6 +6511,11 @@ public final class KbsCliUiApplication extends Application {
                 Platform.runLater(() -> {
                     windowOperationRunning = false;
                     status.setText("Signed out of '" + slot + "'; its token is gone from the cache.");
+                    // The other half of the sign-in refresh: a slot that has just signed out must stop
+                    // being offered as something to write as. Pressing Run would refuse it anyway --
+                    // the gate re-reads the cache -- but a caller in the list that cannot be run as
+                    // reads as a broken panel rather than a signed-out slot.
+                    refreshWriteCallers();
                     syncStatusSpinner();
                     refreshSlots();
                 });

@@ -189,23 +189,37 @@ public final class VisibilityDeclaration {
          * does, from how the session was obtained. Judged as a member, every {@code fo} class the guest tier
          * correctly refuses read as a finding on every run.
          */
-        GUEST("g", Audience.GUEST),
+        GUEST("g", Audience.GUEST, "guest"),
         /** A signed-in front-office member. */
-        FRONT_OFFICE("fo", Audience.FRONT_OFFICE),
+        FRONT_OFFICE("fo", Audience.FRONT_OFFICE, "front-office member"),
         /** A back-office session, super administrator or not. */
-        BACK_OFFICE("bo", Audience.BACK_OFFICE);
+        BACK_OFFICE("bo", Audience.BACK_OFFICE, "back-office");
 
         private final String code;
         private final Audience reaches;
+        private final String label;
 
-        Arm(String code, Audience reaches) {
+        Arm(String code, Audience reaches, String label) {
             this.code = code;
             this.reaches = reaches;
+            this.label = label;
         }
 
         /** The code the server signs into a token and the census records. */
         public String code() {
             return code;
+        }
+
+        /**
+         * What to call this arm in a sentence: "a guest caller", "a back-office caller".
+         *
+         * <p>Never the audience. A GUEST holds a front-office token, so describing it by its audience
+         * puts one word on two different things -- which is how a guest came to be judged as a member
+         * on the write side as well as the read side. Shared with the window for the reason
+         * {@link #codeForSession} is shared: the two must not disagree about who a slot is.
+         */
+        public String label() {
+            return label;
         }
 
         /** The widest declared tier this arm is KNOWN to be inside. */

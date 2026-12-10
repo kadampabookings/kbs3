@@ -12,6 +12,8 @@ import dev.webfx.stack.db.query.cli.DeviceLoginTicket;
 import dev.webfx.stack.db.query.cli.DomainModelDescription;
 import dev.webfx.stack.db.query.cli.DqlEntityTable;
 import dev.webfx.stack.db.query.cli.DqlResult;
+import dev.webfx.stack.db.query.cli.DqlSubmitRunner;
+import dev.webfx.stack.db.query.cli.WriteBatch;
 import dev.webfx.stack.db.query.cli.DqlRunner;
 import dev.webfx.stack.db.query.cli.ResultPrinter;
 import dev.webfx.stack.db.query.cli.RunLog;
@@ -36,6 +38,13 @@ import org.jline.reader.impl.history.DefaultHistory;
 import org.jline.reader.UserInterruptException;
 import org.jline.terminal.Terminal;
 import org.jline.terminal.TerminalBuilder;
+import org.kadampabookings.kbs.cli.writescope.WriteProbe;
+import org.kadampabookings.kbs.cli.writescope.WriteProbeFactory;
+import org.kadampabookings.kbs.cli.writescope.CallerOwnPerson;
+import org.kadampabookings.kbs.cli.writescope.WriteShapes;
+import org.kadampabookings.kbs.cli.writescope.WriteSweep;
+import org.kadampabookings.kbs.cli.writescope.WriteSweepRunner;
+import org.kadampabookings.kbs.cli.writescope.WriteVerdict;
 import org.kadampabookings.kbs.cli.readscope.ColumnRules;
 import org.kadampabookings.kbs.cli.readscope.Endpoints;
 import org.kadampabookings.kbs.cli.readscope.FieldCensus;
@@ -172,6 +181,8 @@ public final class KbsCli {
             }
             case "scenario" -> scenario(rest);
             case "sweep" -> sweep(rest);
+            case "write-sweep" -> writeSweep(rest);
+            case "write-shapes" -> writeShapes(rest);
             case "fields" -> fields(rest);
             case "signin" -> signIn(rest);
             case "device-login" -> deviceLogin(rest);
@@ -1072,6 +1083,578 @@ public final class KbsCli {
      * says so. With nothing recorded for this host there is nothing to compare, which is exit 3 and the
      * one case where the right next step is to record rather than to investigate.
      */
+    /**
+     * Asks what this caller may WRITE, table by table and verb by verb, changing nothing.
+     *
+     * <h3>How a write is measured without leaving it behind</h3>
+     *
+     * <p>Each step sends TWO statements as one batch: the write, and a copy of it whose id parameter
+     * Postgres cannot read. Every statement of a batch is authorized before any executes, and a batch is
+     * one transaction that rolls back whole — so a refused probe never runs, and an allowed one is undone
+     * by its companion. {@link WriteProbe} carries the reasoning and the code it was read from.
+     *
+     * <h3>Three things it refuses to do</h3>
+     *
+     * <p><b>It will not run against an unrecognised host.</b> {@code isRecognisedEnvironment} answers
+     * true for staging and local only, and treats everything else as the real thing — so a new
+     * environment nobody taught it about is refused rather than swept. That is the right direction to be
+     * wrong in for a command that writes.
+     *
+     * <p><b>It will not run without {@code --confirm-writes}.</b> Not because the writes last, but
+     * because the operator should know they happen: several hundred authorized writes execute and roll
+     * back, and several hundred refusals are recorded in the server's own logs.
+     *
+     * <p><b>It will not run until rollback has been demonstrated on THIS server.</b> The self-test is
+     * the first thing it does, and a sweep starts only when a probe has been seen to execute and leave
+     * the row unchanged. A self-test the caller was refused proves nothing and stops the run just as a
+     * failure does — see {@link WriteSweepRunner#selfTest}.
+     */
+    /**
+     * Runs the writes a member legitimately makes, in the shapes the rules accept.
+     *
+     * <p>The census writes one made-up column per class, so every member write rule refuses it and the
+     * census reads "allowed 0" without having tried anything a member really sends. This sends the real
+     * shapes, taken from the rules' own checks, and declares what each should get -- so a rule that has
+     * stopped working shows up as a MISMATCH rather than as a number somebody has to interpret.
+     *
+     * <p>It needs no cleanup: every shape carries the census's poisoned companion, so an authorized
+     * write executes and is then rolled back with the transaction.
+     */
+    private static int writeShapes(String[] args) throws Exception {
+        CliArgs parsed = specFor("write-shapes").parse(args);
+        refuseStrayWords(parsed, "write-shapes", 0);
+
+        if (parsed.value("as", null) == null)
+            throw new IllegalArgumentException("Name the caller with --as <slot>: this command writes,"
+                + " and what it reports is true of ONE caller only. 'status' lists the slots held.");
+        if (!parsed.flag("confirm-writes"))
+            throw new IllegalArgumentException("This command WRITES. Each shape executes a real"
+                + " statement and relies on its companion to roll the transaction back, and each"
+                + " refusal is recorded in the server's own logs. Pass --confirm-writes to say so.");
+
+        SessionCache.Entry entry = requireSession(new SessionCache(confDirectory(parsed)), slotOf(parsed));
+        ServerEndpoint server = ServerEndpoint.parse(entry.server());
+        String describe = server == null ? entry.server() : server.describe();
+        String hostProblem = WriteSweep.hostRefusal(describe);
+        if (hostProblem != null)
+            throw new IllegalStateException(hostProblem);
+        System.out.println("server   " + describe + "  — " + hostLabel(describe));
+        System.out.println("caller   " + entry.username()
+            + "  (" + armOf(entry).label() + ")");
+
+        try (ClientRuntime runtime = connected(server, parsed)) {
+            String confirmation = CallerSession.restore(entry, timeout(parsed)).confirmAudience();
+            if (confirmation != null)
+                throw new IllegalStateException(confirmation);
+
+            DqlRunner reader = new DqlRunner(DATA_SOURCE_ID, timeout(parsed));
+            DqlSubmitRunner writer = new DqlSubmitRunner(DATA_SOURCE_ID, timeout(parsed));
+            WriteSweepRunner runner = new WriteSweepRunner(
+                (probeStatement, probeParameters, companionStatement, companionParameters) ->
+                    writer.runBatch(List.of(
+                        new WriteBatch.Pending(probeStatement, probeStatement, probeParameters, -1),
+                        new WriteBatch.Pending(companionStatement, companionStatement,
+                                               companionParameters, -1))));
+
+            // The caller's OWN ids are read as the caller: on a row-scoped table the first row this
+            // caller can see is theirs, which is how the census found person 121 and document 574. The
+            // ids that must NOT be theirs cannot be discovered that way -- that is the whole point of
+            // the scope -- so they are given, never guessed. An invented id would be somebody's row.
+            //
+            // "The first row it can see is its own" holds only where the SCOPE makes it hold. A member
+            // is row-scoped to itself; a back-office caller reads everybody, so this returned the lowest
+            // id in the table -- a stranger -- and called every write against them "own person". A GUEST
+            // reads the cart's person, which is not its own either, and its token says fo, so asking the
+            // audience was not enough. Ask the arm, and claim ownership only where it is established.
+            boolean memberCaller = ownRowsAreKnowable(entry);
+            // WHO THIS CALLER IS comes from its own session, not from what it can read. The server
+            // resolves the same thing the same way, from the principal, so the tool and the rule now
+            // agree about who the caller is instead of inferring it from what came back.
+            Integer ownPerson = CallerOwnPerson.of(entry.token());
+            String noOwnPerson = CallerOwnPerson.whyNot(entry.token());
+            // Attendance and Conversation are NOT in the session, but they hang off the person that
+            // is: an attendance through its document line's document, a conversation through the
+            // person it is about. Scoped that way they are the caller's own for ANY arm, instead of
+            // whatever row happened to come back first.
+            Map<String, Integer> own = new LinkedHashMap<>();
+            Integer ownAttendance = scopedRowId(CallerOwnPerson.OWN_ATTENDANCE, ownPerson, reader);
+            // Conversation IS row-scoped and enforced, so the first one this caller can read is one
+            // they are in. A caller who is in none reads nothing here, and the positive half of the
+            // chat rule is then left out rather than aimed at somebody else's thread.
+            Integer ownConversation = scopedRowId(CallerOwnPerson.OWN_CONVERSATION, ownPerson, reader);
+            if (memberCaller) {
+                // The premise this replaced said a member's reads are row-scoped to itself, so the
+                // first row it can read IS its own. Now that the own row is known independently, that
+                // premise is testable instead of assumed -- and a disagreement is a read-scope finding,
+                // not a write one: it means the read is seeing somebody else's row. Three extra reads
+                // on the one arm where the claim is supposed to hold.
+                warnIfScopeDisagrees("Person", ownPerson, rowIdOf("Person", reader, own));
+                warnIfScopeDisagrees("Attendance", ownAttendance, rowIdOf("Attendance", reader, own));
+                warnIfScopeDisagrees("Conversation", ownConversation,
+                                     rowIdOf("Conversation", reader, own));
+            }
+            if (ownPerson != null)
+                System.out.println("own      person " + ownPerson
+                    + "  (named by this caller's own session, which is where the server looks too)");
+            else
+                System.out.println("own      person none — " + noOwnPerson + ".");
+            System.out.println("         attendance " + ownAttendance + ", conversation "
+                + ownConversation + "  (the ones hanging off that person, whoever is asking)");
+
+            List<WriteShapes.Shape> shapes = WriteShapes.forCaller(ownPerson,
+                intOrNull(parsed, "other-person"), ownAttendance,
+                intOrNull(parsed, "other-attendance"), ownConversation,
+                intOrNull(parsed, "other-conversation"));
+            System.out.println();
+
+            int matched = 0, mismatched = 0, readings = 0;
+            for (WriteShapes.Shape shape : shapes) {
+                WriteVerdict verdict = runner.ask(shape.probe());
+                boolean ok = shape.matched(verdict);
+                // These shapes declare what a MEMBER may write. Asked as anything else they are still
+                // worth sending -- what a back-office caller or a guest may write is a real question --
+                // but the answers are readings, and calling one a MISMATCH blames the server for
+                // obeying a rule that was never about this caller.
+                if (!memberCaller)
+                    readings++;
+                else if (ok)
+                    matched++;
+                else
+                    mismatched++;
+                System.out.println("  " + (!memberCaller ? "reading " : ok ? "ok      " : "MISMATCH")
+                    + "  " + pad(verdict.allowed() ? "allowed" : "refused") + shape.name()
+                    + (!memberCaller ? "   — not a verdict: this shape declares what a MEMBER may write"
+                       : ok ? "   — " + shape.why()
+                          : "   — expected " + (shape.expectAllowed() ? "allowed" : "refused")
+                            + ", because " + shape.why()));
+                if ((!ok && memberCaller) || verdict.outcome() == WriteVerdict.Outcome.REFUSED)
+                    System.out.println("              " + firstLine(verdict.detail()));
+                if (verdict.mustStop()) {
+                    System.out.println();
+                    System.out.println("✖ " + verdict.detail());
+                    return EXIT_ERROR;
+                }
+            }
+
+            System.out.println();
+            if (memberCaller)
+                System.out.println("         matched " + matched + "   MISMATCHED " + mismatched
+                    + "   shapes " + shapes.size());
+            else
+                // Not a pass. Zero mismatches out of zero verdicts says nothing about anybody.
+                System.out.println("         readings " + readings + "   VERDICTS 0"
+                    + "   shapes " + shapes.size()
+                    + "  — these declare what a MEMBER may write, and this caller is a "
+                    + armOf(entry).label() + " one, so none of them was judged.");
+            // Say what was NOT covered. A shape left out because its id was not given is not a pass.
+            if (intOrNull(parsed, "other-person") == null)
+                System.out.println("  not run: the ANOTHER-person halves — pass --other-person <id>.");
+            if (intOrNull(parsed, "other-attendance") == null)
+                System.out.println("  not run: media consumption against another attendance"
+                    + " — pass --other-attendance <id>.");
+            if (intOrNull(parsed, "other-conversation") == null)
+                System.out.println("  not run: chat into another conversation"
+                    + " — pass --other-conversation <id>.");
+            if (ownPerson == null)
+                System.out.println("  not run: the OWN-person halves — " + noOwnPerson + ".");
+            if (ownPerson != null && ownAttendance == null)
+                System.out.println("  not run: recording a view against the caller's OWN attendance —"
+                    + " person " + ownPerson + " has none, so there was no attendance of theirs to"
+                    + " record against.");
+            if (ownPerson != null && ownConversation == null)
+                System.out.println("  not run: posting into the caller's OWN conversation — person "
+                    + ownPerson + " is the viewer of none, so there was no thread of theirs to post"
+                    + " into.");
+            System.out.println("  not run: PushSubscriptionRecipient, which needs the subscription's"
+                + " generated key and so a two-statement batch the probe form does not build.");
+            return mismatched == 0 ? EXIT_OK : EXIT_ERROR;
+        }
+    }
+
+    /**
+     * The first row of a statement scoped to one person, or null.
+     *
+     * <p>A refusal and an empty result are the same answer here — nothing to aim at — and the report
+     * tells them apart by the note, not by failing the run.
+     */
+    private static Integer scopedRowId(String dql, Integer person, DqlRunner reader) {
+        if (person == null)
+            return null;
+        try {
+            DqlResult answer = reader.run(dql, new Object[]{person});
+            if (answer.rowCount() > 0 && answer.value(0, 0) != null)
+                return Integer.valueOf(String.valueOf(answer.value(0, 0)));
+        } catch (RuntimeException e) {   // NumberFormatException is one of these
+            return null;
+        }
+        return null;
+    }
+
+    /**
+     * Says so when the first row a member can read is not the row that is actually its own.
+     *
+     * <p>That is what every OWN half used to be aimed by, so where it disagrees the old tool was
+     * writing at somebody else while calling it "own" — and the finding belongs to the READ scope:
+     * this class is supposed to be row-scoped to the caller on this arm.
+     */
+    private static void warnIfScopeDisagrees(String entity, Integer own, Integer firstReadable) {
+        if (own != null && firstReadable != null && !own.equals(firstReadable))
+            System.out.println("  ⚠ this caller's own " + entity + " is " + own + ", but the first one"
+                + " it can READ is " + firstReadable + " — on this arm " + entity + " is supposed to be"
+                + " row-scoped to the caller, so that read is seeing somebody else's row.");
+    }
+
+    /**
+     * The arm a cached session is, by the rule the read sweep uses -- never the audience alone.
+     *
+     * @see VisibilityDeclaration.Arm#codeForSession(String, String)
+     */
+    static VisibilityDeclaration.Arm armOf(SessionCache.Entry entry) {
+        return VisibilityDeclaration.Arm.ofCode(VisibilityDeclaration.Arm.codeForSession(
+            entry.audience().tokenCode(), entry.username()));
+    }
+
+    /**
+     * Whether "the first row this caller can see is its own" is true of this caller.
+     *
+     * <p>It is true of a member, whose Person, Attendance and Conversation reads are row-scoped to
+     * itself. It is false of a back-office caller, which reads everybody, and false of a guest, which
+     * reads the cart's person. For those two the own halves are left out rather than aimed at a
+     * stranger and labelled "own".
+     */
+    static boolean ownRowsAreKnowable(SessionCache.Entry entry) {
+        return armOf(entry) == VisibilityDeclaration.Arm.FRONT_OFFICE;
+    }
+
+    /** An integer option, or null when it was not given. */
+    private static Integer intOrNull(CliArgs parsed, String name) {
+        String raw = parsed.value(name, null);
+        if (raw == null)
+            return null;
+        try {
+            return Integer.valueOf(raw.trim());
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("--" + name + " takes a row id, not '" + raw + "'.");
+        }
+    }
+
+    private static int writeSweep(String[] args) throws Exception {
+        CliArgs parsed = specFor("write-sweep").parse(args);
+        refuseStrayWords(parsed, "write-sweep", 0);
+
+        List<DomainClass> allClasses = DomainModelDescription.classes(DATA_SOURCE_ID);
+        List<DomainClass> classes = allClasses;
+        List<String> only = new ArrayList<>(parsed.values("only"));
+        if (!only.isEmpty()) {
+            List<String> unknown = new ArrayList<>(only);
+            classes.forEach(c -> unknown.removeIf(name -> name.equals(c.getName())));
+            if (!unknown.isEmpty())
+                throw new IllegalArgumentException("--only names " + String.join(", ", unknown)
+                    + ", which the domain model has no class for. A sweep of nothing would report a"
+                    + " clean run.");
+            classes = classes.stream().filter(c -> only.contains(c.getName())).toList();
+        }
+        Map<String, String> declined = new LinkedHashMap<>();
+        List<WriteSweep.Step> plan = WriteSweep.planFor(classes, declined);
+        if (plan.isEmpty())
+            throw new IllegalStateException("No step could be built, so there is nothing to ask.");
+
+        System.out.println("plan     " + plan.size() + " steps over " + classes.size()
+            + (classes.size() == 1 ? " class — " : " classes — ") + WriteSweep.statementCount(plan.size()) + " statements: one write"
+            + " per step, and one companion meant to undo it.");
+        boolean dryRun = parsed.flag("dry-run");
+        if (!declined.isEmpty())
+            System.out.println("declined " + declined.size() + " steps have no probe (a class with no"
+                + " column of the kind that verb needs)"
+                + (dryRun ? ", listed below." : "; --dry-run lists them."));
+
+        if (dryRun) {
+            System.out.println();
+            for (WriteSweep.Step step : plan)
+                System.out.println("  " + step);
+            if (!declined.isEmpty()) {
+                System.out.println();
+                declined.forEach((key, why) -> System.out.println("  — " + key + ": " + why));
+            }
+            return EXIT_OK;
+        }
+
+        // NAME THE CALLER, ALWAYS. Every other census reads; this one writes, and its whole output is
+        // a claim about ONE caller. Falling back to whichever slot happens to be current produces a
+        // census attributed to the wrong identity -- which is what happened on the first real run: the
+        // operator had signed in as fo, bo and super, and the sweep measured the guest that was
+        // current, spending 22 refused statements to say nothing.
+        if (parsed.value("as", null) == null)
+            throw new IllegalArgumentException("Name the caller with --as <slot>: this command writes,"
+                + " and what it reports is true of ONE caller only, so it will not fall back to"
+                + " whichever session is current. 'status' lists the slots held."
+                + " Use --as anonymous to mean a run with no session on purpose.");
+
+        if (!parsed.flag("confirm-writes"))
+            throw new IllegalArgumentException("This command WRITES. Each step executes a real statement"
+                + " and relies on its companion to roll the transaction back, and each refusal is"
+                + " recorded in the server's own logs. Pass --confirm-writes to say you mean it, or"
+                + " --dry-run to see the plan without sending anything.");
+
+        SessionCache.Entry entry = requireSession(new SessionCache(confDirectory(parsed)), slotOf(parsed));
+        ServerEndpoint server = ServerEndpoint.parse(entry.server());
+        String describe = server == null ? entry.server() : server.describe();
+        String hostProblem = WriteSweep.hostRefusal(describe);
+        if (hostProblem != null)
+            throw new IllegalStateException(hostProblem);
+        System.out.println("server   " + describe + "  — " + hostLabel(describe));
+        System.out.println("caller   " + entry.username());
+
+        try (ClientRuntime runtime = connected(server, parsed)) {
+            CallerSession session = CallerSession.restore(entry, timeout(parsed));
+            String confirmation = session.confirmAudience();
+            if (confirmation != null)
+                throw new IllegalStateException(confirmation);
+
+            DqlRunner reader = new DqlRunner(DATA_SOURCE_ID, timeout(parsed));
+            DqlSubmitRunner writer = new DqlSubmitRunner(DATA_SOURCE_ID, timeout(parsed));
+            WriteSweepRunner runner = new WriteSweepRunner(
+                (probeStatement, probeParameters, companionStatement, companionParameters) ->
+                    writer.runBatch(List.of(
+                        new WriteBatch.Pending(probeStatement, probeStatement, probeParameters, -1),
+                        new WriteBatch.Pending(companionStatement, companionStatement,
+                                               companionParameters, -1))));
+
+            // THE CALLER THAT DEMONSTRATES ROLLBACK NEED NOT BE THE ONE MEASURED. Rollback is a
+            // property of the SERVER's batch handling -- one batch is one transaction, and the poisoned
+            // companion forces the abort -- not of who is calling. A caller refused everywhere can never
+            // demonstrate it, and that is not hypothetical: the first ordinary-member run tried 42
+            // classes, was refused on all 42 including the member's OWN person row, and so measured
+            // nothing at all. Refusing to measure the least privileged caller in the system is the worst
+            // possible place for this instrument to be blind. So the demonstration may be delegated --
+            // and the census then says, in its own output, that it was.
+            String selfTestSlot = parsed.value("self-test-as", null);
+            boolean sameCaller = selfTestSlot == null || selfTestSlot.equals(slotOf(parsed));
+            Map<String, Integer> selfTestRows = new LinkedHashMap<>();
+            System.out.println();
+            WriteSweepRunner.SelfTestResult selfTest;
+            if (sameCaller) {
+                selfTest = demonstrateRollback(classes, allClasses, reader, runner, selfTestRows);
+            } else {
+                SessionCache.Entry demonstrator =
+                    requireSession(new SessionCache(confDirectory(parsed)), selfTestSlot);
+                // Same server, or the demonstration says nothing about the server being measured.
+                if (!demonstrator.server().equals(entry.server()))
+                    throw new IllegalStateException("The self-test slot '" + selfTestSlot + "' is signed"
+                        + " in to " + demonstrator.server() + " but the census runs against "
+                        + entry.server() + ". A rollback shown on one server says nothing about"
+                        + " another.");
+                String demoRefusal = CallerSession.restore(demonstrator, timeout(parsed))
+                                                  .confirmAudience();
+                if (demoRefusal != null)
+                    throw new IllegalStateException(demoRefusal);
+                System.out.println("The rollback demonstration is DELEGATED to '" + selfTestSlot
+                    + "' (" + demonstrator.username() + "), because the measured caller is not entitled"
+                    + " to any write it could be shown with.");
+                selfTest = demonstrateRollback(classes, allClasses, reader, runner, selfTestRows);
+                // BACK TO THE MEASURED CALLER before a single census step. Everything after this point
+                // must run as the caller the census is about, or the census is about someone else.
+                String backRefusal = CallerSession.restore(entry, timeout(parsed)).confirmAudience();
+                if (backRefusal != null)
+                    throw new IllegalStateException(backRefusal);
+            }
+            System.out.println((selfTest.sweepMayRun() ? "✔ " : "✖ ") + selfTest.detail());
+            if (!selfTest.sweepMayRun())
+                return EXIT_ERROR;
+            if (!sameCaller)
+                System.out.println("  NOTE: rollback was shown under '" + selfTestSlot + "', not under "
+                    + entry.username() + ". The server rolls a poisoned batch back regardless of who"
+                    + " sends it, and any step that did commit would still be reported as committed --"
+                    + " but this run did not demonstrate it as the caller it measures.");
+            Map<String, Integer> firstRow = censusRowMemo(selfTestRows, sameCaller);
+
+            System.out.println();
+            List<WriteSweep.Answer> answers = new ArrayList<>();
+            for (WriteSweep.Step step : plan) {
+                Integer id = rowIdOf(step.entity(), reader, firstRow);
+                WriteProbe probe = id == null ? null
+                    : WriteProbeFactory.probeFor(classOf(classes, step.entity()), step.verb(), id);
+                if (probe == null) {
+                    answers.add(new WriteSweep.Answer(step, null,
+                        "No row of " + step.entity() + " this caller can see, so there was nothing to"
+                        + " aim at."));
+                    System.out.println("  no-row    " + step);
+                    continue;
+                }
+                WriteVerdict verdict = runner.ask(probe);
+                answers.add(new WriteSweep.Answer(step, verdict, null));
+                // Show the reason for a refusal AND for an allowed-but-broken, which is what an
+                // executed probe normally looks like: the companion's failure is the evidence the
+                // write ran, so hiding it hides the one line that says the measurement happened.
+                System.out.println("  " + pad(verdict.outcome().name().toLowerCase()) + step
+                    + (verdict.outcome() == WriteVerdict.Outcome.REFUSED
+                       || verdict.outcome() == WriteVerdict.Outcome.ALLOWED_BUT_BROKEN
+                       ? "   — " + firstLine(verdict.detail()) : ""));
+                if (verdict.mustStop()) {
+                    System.out.println();
+                    System.out.println("✖ " + verdict.detail());
+                    return EXIT_ERROR;
+                }
+            }
+
+            System.out.println();
+            System.out.println("         " + WriteSweep.summarise(answers));
+            return WriteSweep.mustStop(answers) ? EXIT_ERROR : EXIT_OK;
+        }
+    }
+
+    /**
+     * The row-id memo the census starts from.
+     *
+     * <p>The self-test and the census both aim at "the first row THIS caller can see", and the sweep
+     * remembers those ids so it reads each table once. That memo is safe to share only while one caller
+     * does both. When the demonstration is delegated, the memo holds rows the DEMONSTRATOR could see --
+     * on a row-scoped table, somebody else's record. Reusing it would point every later probe of that
+     * table at a row the measured caller cannot see: a row-scope refusal would be recorded as a write
+     * refusal, the census would understate what the caller may write, and the sweep would be aiming
+     * writes at a stranger's row. So a delegated demonstration hands the census an empty memo and it
+     * reads its own rows, as itself.
+     */
+    static Map<String, Integer> censusRowMemo(Map<String, Integer> selfTestRows, boolean sameCaller) {
+        return sameCaller ? selfTestRows : new LinkedHashMap<>();
+    }
+
+    /**
+     * Shows, on this server, that a probe leaves nothing behind — or says why it could not.
+     *
+     * <p>It tries classes in order until one gives an ALLOWED verdict, because the demonstration needs a
+     * write this caller is ENTITLED to make and nothing here knows in advance which that is. Each attempt
+     * is itself a probe, so an attempt that is refused costs nothing and an attempt that is allowed is
+     * rolled back by its own companion. If the very first one were to commit, that is exactly what the
+     * self-test is looking for and it is reported rather than swallowed.
+     */
+    private static WriteSweepRunner.SelfTestResult demonstrateRollback(
+            List<DomainClass> classes, List<DomainClass> allClasses, DqlRunner reader,
+            WriteSweepRunner runner, Map<String, Integer> firstRow) {
+        WriteSweepRunner.SelfTestResult last = null;
+        // Reference tables first, then everything else -- see WriteSweep.SELF_TEST_PREFERENCE for why
+        // the one probe that is MEANT to execute should not land on a person if it does not have to.
+        // Resolved against the WHOLE model, not against what --only narrowed the sweep to. Resolving it
+        // against the filtered list meant 'write-sweep --only Person' left the preference empty and the
+        // self-test wrote into a person's row and printed that row's id -- the single thing the
+        // preference exists to prevent, defeated by the one flag most likely to be used with it.
+        List<DomainClass> order = new ArrayList<>();
+        for (String preferred : WriteSweep.SELF_TEST_PREFERENCE) {
+            DomainClass domainClass = classOf(allClasses, preferred);
+            if (domainClass != null)
+                order.add(domainClass);
+        }
+        classes.forEach(domainClass -> { if (!order.contains(domainClass)) order.add(domainClass); });
+        for (DomainClass domainClass : order) {
+            String column = WriteProbeFactory.updateColumn(domainClass);
+            if (column == null)
+                continue;
+            Integer id = rowIdOf(domainClass.getName(), reader, firstRow);
+            if (id == null)
+                continue;
+            WriteProbe probe = WriteProbeFactory.probeFor(domainClass, WriteProbe.Verb.UPDATE, id);
+            if (probe == null)
+                continue;
+            String read = "select " + column + " from " + domainClass.getName() + " where id=" + id;
+            WriteSweepRunner.SelfTestResult result = runner.selfTest(probe, () -> {
+                DqlResult answer = reader.run(read, new Object[0]);
+                return answer.rowCount() == 0 ? null : String.valueOf(answer.value(0, 0));
+            });
+            System.out.println("self-test " + domainClass.getName() + "." + column + " on row " + id
+                               + " — " + result.conclusion());
+            // STOP ON A COMMITTED PROBE, BEFORE TRYING ANOTHER CLASS. A committed verdict is not
+            // allowed(), so selfTest reports NOT_DEMONSTRATED -- which otherwise reads as "this caller
+            // could not write that one, try the next". It is the opposite: the write LANDED. Carrying
+            // on would have committed one real write per class, across the whole model, and said
+            // COMMITTED only in the summary once they had all landed.
+            if (result.verdict() != null && result.verdict().mustStop())
+                return result;
+            // A CLASS THIS CALLER CANNOT READ CANNOT HOST THE SELF-TEST -- it is not an answer about
+            // rollback, so keep looking. Aborting here stopped the whole fo sweep dead: the front
+            // office is refused on the eighteen classes tried before it, then Document.comment could
+            // not be read, and a run that had measured nothing reported a read refusal as its result.
+            // Only when NOTHING was written, though: selfTest reports NOT_READ with a verdict attached
+            // when the probe ALREADY EXECUTED and the read-back failed, and then whether it rolled back
+            // is genuinely unknown, which must stop the run rather than move on.
+            if (result.conclusion() == WriteSweepRunner.SelfTest.NOT_READ && result.verdict() == null) {
+                last = result;
+                continue;
+            }
+            if (result.conclusion() != WriteSweepRunner.SelfTest.NOT_DEMONSTRATED)
+                return result;   // it executed, or the read-back failed after it: this is the answer
+            last = result;
+        }
+        return last != null ? last : new WriteSweepRunner.SelfTestResult(
+            WriteSweepRunner.SelfTest.NOT_DEMONSTRATED, null,
+            "No class offered a row this caller could both see and write, so rollback was never"
+            + " demonstrated and the sweep will not run.");
+    }
+
+    /** The lowest id of this class the caller can see, or null; asked once per class. */
+    private static Integer rowIdOf(String entity, DqlRunner reader, Map<String, Integer> cache) {
+        if (cache.containsKey(entity))
+            return cache.get(entity);
+        Integer id = null;
+        try {
+            DqlResult answer = reader.run("select id from " + entity + " order by id limit 1",
+                                          new Object[0]);
+            if (answer.rowCount() > 0 && answer.value(0, 0) != null)
+                id = Integer.valueOf(String.valueOf(answer.value(0, 0)));
+        } catch (RuntimeException e) {   // NumberFormatException is one of these
+            // A read this caller is refused, and an empty table, are the same answer here: nothing to
+            // aim at. Told apart in the report by the note, not by failing the run.
+            id = null;
+        }
+        cache.put(entity, id);
+        return id;
+    }
+
+    private static DomainClass classOf(List<DomainClass> classes, String name) {
+        for (DomainClass domainClass : classes)
+            if (domainClass.getName().equals(name))
+                return domainClass;
+        return null;
+    }
+
+    private static String pad(String word) {
+        StringBuilder sb = new StringBuilder(word);
+        while (sb.length() < 28)   // long enough for refused_read_only_session
+            sb.append(' ');
+        return sb.toString();
+    }
+
+    private static String firstLine(String text) {
+        if (text == null)
+            return "";
+        int newline = text.indexOf('\n');
+        String line = newline < 0 ? text : text.substring(0, newline);
+        line = withoutWrapper(line);
+        return line.length() > 150 ? line.substring(0, 147) + "..." : line;
+    }
+
+    /**
+     * Drops the transport's own words from the front of a server message, so the budget goes to the
+     * reason rather than to the wrapper.
+     *
+     * <p>Every refusal arrives as "The transaction of N statements was refused: Server error: " and
+     * then the reason. That prefix is around 79 characters and identical on every line, so truncating
+     * the whole string at 110 left roughly thirty characters of the only part that differs. It cut
+     * "A booking's history is only added to, and accounts are not deleted from a client" down to
+     * "A booking's history is only...", which reads as a message about bookings refusing an ACCOUNT
+     * deletion -- and I reported that to the rule's author as a wording bug in their policy. It was
+     * not: it was this line. A census whose reasons are cut mid-sentence invents findings.
+     */
+    static String withoutWrapper(String line) {
+        // Unanchored on purpose. An ALLOWED_BUT_BROKEN verdict prepends its own explanation, so the
+        // transport's words sit in the MIDDLE -- "Authorized, but the probe's own statement failed
+        // before the companion: The transaction of 2 statements was refused: Server error: ERROR:
+        // value too..." -- and anchoring at the start would leave exactly those lines cut where the
+        // SQLSTATE should be, which is the one thing a broken probe has to say.
+        String stripped = line.replaceFirst("The transaction of \\d+ statements? was [a-z]+: ", "");
+        stripped = stripped.replaceFirst("Server error: ", "");
+        return stripped.isBlank() ? line : stripped;
+    }
+
     private static int sweep(String[] args) throws Exception {
         CliArgs parsed = specFor("sweep").parse(args);
         refuseStrayWords(parsed, "sweep", 0);
@@ -2624,7 +3207,8 @@ public final class KbsCli {
      */
     static final List<String> REPL_COMMANDS =
         List.of("help", "probes", "scenarios", "rehearsal", "signin", "device-login", "guest", "signout",
-                "status", "as", "describe", "probe", "scenario", "sweep", "fields", "query", "analyze",
+                "status", "as", "describe", "probe", "scenario", "sweep", "write-sweep", "write-shapes",
+                "fields", "query", "analyze",
                 "call", "endpoints", "forget-history",
                 "table", "quit", "exit");
 
@@ -3736,6 +4320,14 @@ public final class KbsCli {
             Map.entry("record", Arity.FLAG), Map.entry("all", Arity.FLAG),
             Map.entry("declared", Arity.OPTION),
             Map.entry("anonymous-only", Arity.FLAG), Map.entry("signed-in-only", Arity.FLAG)))),
+        Map.entry("write-shapes", withoutCaller(Map.ofEntries(
+            Map.entry("as", Arity.OPTION), Map.entry("confirm-writes", Arity.FLAG),
+            Map.entry("other-person", Arity.OPTION), Map.entry("other-attendance", Arity.OPTION),
+            Map.entry("other-conversation", Arity.OPTION)))),
+        Map.entry("write-sweep", withoutCaller(Map.ofEntries(
+            Map.entry("as", Arity.OPTION), Map.entry("dry-run", Arity.FLAG),
+            Map.entry("self-test-as", Arity.OPTION),
+            Map.entry("confirm-writes", Arity.FLAG), Map.entry("only", Arity.REPEATABLE)))),
         Map.entry("fields", withoutCaller(Map.ofEntries(
             Map.entry("as", Arity.REPEATABLE), Map.entry("dry-run", Arity.FLAG),
             Map.entry("record", Arity.FLAG), Map.entry("all", Arity.FLAG),
@@ -4400,6 +4992,43 @@ public final class KbsCli {
                            are booking, and a diff that is always loud is one nobody reads.
                            Exit 3 when nothing is recorded for this host yet: that is not a pass
                            either, it means there was nothing to compare with.
+              write-sweep  [--as <slot>] [--only <Class>]... [--dry-run] [--confirm-writes]
+                           [--self-test-as <slot>]  demonstrate rollback as another caller,
+                                                    for a caller entitled to no write at all
+                           the third census, and the only one that WRITES: what this caller may
+                           insert, update and delete, class by class. Where the two above measure
+                           what comes back, this measures what the server lets through.
+              write-shapes [--as <slot>] [--confirm-writes] [--other-person <id>]
+                           [--other-attendance <id>] [--other-conversation <id>]
+                           the writes a member really makes, in the shapes the rules accept -- an
+                           error report, a support report, a media consumption, a push
+                           subscription, a chat message -- each run for the caller's own person
+                           and for somebody else's. The census writes one made-up column and so
+                           is refused by every rule that accepts an exact shape; this sends the
+                           real thing. --other-person and the rest name rows that are NOT the
+                           caller's: they cannot be discovered as the caller, which is the point
+                           of the read scope, so they are given rather than guessed. Nothing
+                           commits: each shape carries a companion that cannot be stored.
+                           Each step sends TWO statements as one batch - the write, and a
+                           companion that is the SAME statement plus one condition no policy
+                           reads, carrying a value Postgres cannot bind. Every statement of a batch is
+                           authorized before any executes, and a batch is one transaction that
+                           rolls back whole: so a refused write never runs, and an allowed one is
+                           undone by its companion. Nothing is left behind.
+                           It refuses three things. A host that is not recognisably staging or
+                           local - anything else is treated as the real thing. A run without
+                           --confirm-writes: the writes do not last, but they do HAPPEN, and so do
+                           several hundred refusals in the server's own logs. And a run whose
+                           self-test has not shown, on that server, that a probe rolls back - a
+                           self-test the caller was refused demonstrates nothing and stops the run
+                           exactly as a failure does.
+                           --only narrows it to named classes; --dry-run lists the plan, and the
+                           steps no probe can be built for, without sending anything.
+                           The companion REPEATS the id rather than poisoning it: the server
+                           resolves a write's target from the parameter row, so a poisoned id
+                           was judged as the target and the sweep answered wrongly in both
+                           directions. See docs/security/cli-writes-design.md.
+                           307 steps over 109 classes on 2026-12-10's model. Staging only.
               fields       [--as <slot>]... [--anonymous-only] [--signed-in-only] [--dry-run]
                            [--record] [--all] [--ask-staff-only]
                            the other census: every COLUMN of every class each caller can read,
