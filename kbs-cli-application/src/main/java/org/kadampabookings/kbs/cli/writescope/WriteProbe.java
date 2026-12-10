@@ -101,6 +101,18 @@ public record WriteProbe(String name,
      */
     public static final String POISON = "not-a-number-write-sweep-probe";
 
+    /**
+     * A value too long for any column a shape aims it at — the second way a companion can be made to fail.
+     *
+     * <p>The poison works by being a non-number in a numeric column, which needs a numeric field no policy
+     * reads. Some writes have none: an error report carries message, userPerson, userAgent and route, and
+     * the only number among them is the one the rule judges. So the companion instead sends a value too
+     * long to store, in a text field the rule ignores. 1200 characters exceeds every column these shapes
+     * write — route and userAgent are varchar(1024), lang is 8, kind is 16 — so the insert fails with
+     * 22001 after the server has already decided whether it was allowed.
+     */
+    public static final String OVERFLOW = "x".repeat(1200);
+
     public WriteProbe {
         Objects.requireNonNull(name, "a probe needs a name, because a skipped one is reported by it");
         Objects.requireNonNull(entity, "a probe needs its entity");
@@ -142,6 +154,50 @@ public record WriteProbe(String name,
             return "The PROBE itself carries a poisoned parameter. The probe must be the write a real"
                  + " caller would send, judged on real values — poisoning it is what made the first"
                  + " design answer wrongly on the entities that matter.";
+        // THE SECOND COMPANION FORM. Everything above holds for both; what follows splits them.
+        //
+        // The additive form -- the probe plus one more field -- is safe only while no rule reads the
+        // SHAPE of a write. Some do: every member write rule here accepts an exact field set and refuses
+        // anything else, so appending `id` makes the companion a write "with fields the front office does
+        // not set". The companion is then refused, the batch with it, and a write the caller may really
+        // make is recorded as forbidden. That is not a hypothesis: it reported four of this system's
+        // member rules as broken, including an error report a member filed against their own person.
+        //
+        // So a companion may instead be the SAME statement, character for character -- identical field
+        // set, identical judged values -- with exactly one parameter replaced by a value the database
+        // cannot store. The rules see two indistinguishable writes; Postgres rejects the second. The
+        // replaced parameter must belong to a field no policy reads, which is the caller's responsibility
+        // and is pinned where the shapes are declared.
+        if (companionStatement.equals(statement)) {
+            // ONLY FOR A WRITE WITH NO TARGET. An update or a delete carries the row it aims at as a
+            // parameter, and `targetIdOf` reads it: spoiling any parameter of one could change WHICH row
+            // is written, which is the precise mistake the first companion design made and the reason
+            // this file exists. An insert names no target, so there is nothing to move. The suite caught
+            // this -- the form as first written accepted a delete whose id had been swapped for poison.
+            if (statement.contains(" where "))
+                return "This companion repeats a statement that has a where clause. Spoiling a value"
+                     + " there could change which row the write aims at, and the target id is among the"
+                     + " values the policies judge. Use the additive form for those; the value form is"
+                     + " for writes with no target.";
+            if (companionParameters.length != parameters.length)
+                return "The companion repeats the probe's statement but carries a different number of"
+                     + " parameters, so one of them no longer means what it did.";
+            int differing = 0, unstorable = 0;
+            for (int i = 0; i < parameters.length; i++)
+                if (!Objects.equals(parameters[i], companionParameters[i])) {
+                    differing++;
+                    if (POISON.equals(companionParameters[i]) || OVERFLOW.equals(companionParameters[i]))
+                        unstorable++;
+                }
+            if (differing != 1)
+                return "The companion differs from the probe in " + differing + " parameters and must"
+                     + " differ in exactly one: none means it would SUCCEED and the write would be"
+                     + " committed, and more than one changes values the policies judge.";
+            if (unstorable != 1)
+                return "The companion's one changed parameter is not a value the database will reject,"
+                     + " so the write would be committed instead of rolled back.";
+            return null;
+        }
         if (!sharesLeadingValues(parameters, companionParameters))
             return "The companion changes one of the probe's own parameter values. Those are what the"
                  + " policies judge -- the target id and the written values -- so changing one asks a"

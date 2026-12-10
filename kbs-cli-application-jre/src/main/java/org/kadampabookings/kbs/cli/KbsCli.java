@@ -40,6 +40,7 @@ import org.jline.terminal.Terminal;
 import org.jline.terminal.TerminalBuilder;
 import org.kadampabookings.kbs.cli.writescope.WriteProbe;
 import org.kadampabookings.kbs.cli.writescope.WriteProbeFactory;
+import org.kadampabookings.kbs.cli.writescope.WriteShapes;
 import org.kadampabookings.kbs.cli.writescope.WriteSweep;
 import org.kadampabookings.kbs.cli.writescope.WriteSweepRunner;
 import org.kadampabookings.kbs.cli.writescope.WriteVerdict;
@@ -180,6 +181,7 @@ public final class KbsCli {
             case "scenario" -> scenario(rest);
             case "sweep" -> sweep(rest);
             case "write-sweep" -> writeSweep(rest);
+            case "write-shapes" -> writeShapes(rest);
             case "fields" -> fields(rest);
             case "signin" -> signIn(rest);
             case "device-login" -> deviceLogin(rest);
@@ -1106,6 +1108,119 @@ public final class KbsCli {
      * the row unchanged. A self-test the caller was refused proves nothing and stops the run just as a
      * failure does — see {@link WriteSweepRunner#selfTest}.
      */
+    /**
+     * Runs the writes a member legitimately makes, in the shapes the rules accept.
+     *
+     * <p>The census writes one made-up column per class, so every member write rule refuses it and the
+     * census reads "allowed 0" without having tried anything a member really sends. This sends the real
+     * shapes, taken from the rules' own checks, and declares what each should get -- so a rule that has
+     * stopped working shows up as a MISMATCH rather than as a number somebody has to interpret.
+     *
+     * <p>It needs no cleanup: every shape carries the census's poisoned companion, so an authorized
+     * write executes and is then rolled back with the transaction.
+     */
+    private static int writeShapes(String[] args) throws Exception {
+        CliArgs parsed = specFor("write-shapes").parse(args);
+        refuseStrayWords(parsed, "write-shapes", 0);
+
+        if (parsed.value("as", null) == null)
+            throw new IllegalArgumentException("Name the caller with --as <slot>: this command writes,"
+                + " and what it reports is true of ONE caller only. 'status' lists the slots held.");
+        if (!parsed.flag("confirm-writes"))
+            throw new IllegalArgumentException("This command WRITES. Each shape executes a real"
+                + " statement and relies on its companion to roll the transaction back, and each"
+                + " refusal is recorded in the server's own logs. Pass --confirm-writes to say so.");
+
+        SessionCache.Entry entry = requireSession(new SessionCache(confDirectory(parsed)), slotOf(parsed));
+        ServerEndpoint server = ServerEndpoint.parse(entry.server());
+        String describe = server == null ? entry.server() : server.describe();
+        String hostProblem = WriteSweep.hostRefusal(describe);
+        if (hostProblem != null)
+            throw new IllegalStateException(hostProblem);
+        System.out.println("server   " + describe + "  — " + hostLabel(describe));
+        System.out.println("caller   " + entry.username());
+
+        try (ClientRuntime runtime = connected(server, parsed)) {
+            String confirmation = CallerSession.restore(entry, timeout(parsed)).confirmAudience();
+            if (confirmation != null)
+                throw new IllegalStateException(confirmation);
+
+            DqlRunner reader = new DqlRunner(DATA_SOURCE_ID, timeout(parsed));
+            DqlSubmitRunner writer = new DqlSubmitRunner(DATA_SOURCE_ID, timeout(parsed));
+            WriteSweepRunner runner = new WriteSweepRunner(
+                (probeStatement, probeParameters, companionStatement, companionParameters) ->
+                    writer.runBatch(List.of(
+                        new WriteBatch.Pending(probeStatement, probeStatement, probeParameters, -1),
+                        new WriteBatch.Pending(companionStatement, companionStatement,
+                                               companionParameters, -1))));
+
+            // The caller's OWN ids are read as the caller: on a row-scoped table the first row this
+            // caller can see is theirs, which is how the census found person 121 and document 574. The
+            // ids that must NOT be theirs cannot be discovered that way -- that is the whole point of
+            // the scope -- so they are given, never guessed. An invented id would be somebody's row.
+            Map<String, Integer> own = new LinkedHashMap<>();
+            Integer ownPerson = rowIdOf("Person", reader, own);
+            Integer ownAttendance = rowIdOf("Attendance", reader, own);
+            System.out.println("own      person " + ownPerson + ", attendance " + ownAttendance
+                + "  (read as this caller, so these are the caller's own)");
+
+            List<WriteShapes.Shape> shapes = WriteShapes.forCaller(ownPerson,
+                intOrNull(parsed, "other-person"), ownAttendance,
+                intOrNull(parsed, "other-attendance"), intOrNull(parsed, "other-conversation"));
+            System.out.println();
+
+            int matched = 0, mismatched = 0;
+            for (WriteShapes.Shape shape : shapes) {
+                WriteVerdict verdict = runner.ask(shape.probe());
+                boolean ok = shape.matched(verdict);
+                if (ok)
+                    matched++;
+                else
+                    mismatched++;
+                System.out.println("  " + (ok ? "ok      " : "MISMATCH")
+                    + "  " + pad(verdict.allowed() ? "allowed" : "refused") + shape.name()
+                    + (ok ? "   — " + shape.why()
+                          : "   — expected " + (shape.expectAllowed() ? "allowed" : "refused")
+                            + ", because " + shape.why()));
+                if (!ok || verdict.outcome() == WriteVerdict.Outcome.REFUSED)
+                    System.out.println("              " + firstLine(verdict.detail()));
+                if (verdict.mustStop()) {
+                    System.out.println();
+                    System.out.println("✖ " + verdict.detail());
+                    return EXIT_ERROR;
+                }
+            }
+
+            System.out.println();
+            System.out.println("         matched " + matched + "   MISMATCHED " + mismatched
+                + "   shapes " + shapes.size());
+            // Say what was NOT covered. A shape left out because its id was not given is not a pass.
+            if (intOrNull(parsed, "other-person") == null)
+                System.out.println("  not run: the ANOTHER-person halves — pass --other-person <id>.");
+            if (intOrNull(parsed, "other-attendance") == null)
+                System.out.println("  not run: media consumption against another attendance"
+                    + " — pass --other-attendance <id>.");
+            if (intOrNull(parsed, "other-conversation") == null)
+                System.out.println("  not run: chat into another conversation"
+                    + " — pass --other-conversation <id>.");
+            System.out.println("  not run: posting into the caller's OWN conversation, and"
+                + " PushSubscriptionRecipient, which needs the subscription's generated key.");
+            return mismatched == 0 ? EXIT_OK : EXIT_ERROR;
+        }
+    }
+
+    /** An integer option, or null when it was not given. */
+    private static Integer intOrNull(CliArgs parsed, String name) {
+        String raw = parsed.value(name, null);
+        if (raw == null)
+            return null;
+        try {
+            return Integer.valueOf(raw.trim());
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("--" + name + " takes a row id, not '" + raw + "'.");
+        }
+    }
+
     private static int writeSweep(String[] args) throws Exception {
         CliArgs parsed = specFor("write-sweep").parse(args);
         refuseStrayWords(parsed, "write-sweep", 0);
@@ -2975,7 +3090,8 @@ public final class KbsCli {
      */
     static final List<String> REPL_COMMANDS =
         List.of("help", "probes", "scenarios", "rehearsal", "signin", "device-login", "guest", "signout",
-                "status", "as", "describe", "probe", "scenario", "sweep", "write-sweep", "fields", "query", "analyze",
+                "status", "as", "describe", "probe", "scenario", "sweep", "write-sweep", "write-shapes",
+                "fields", "query", "analyze",
                 "call", "endpoints", "forget-history",
                 "table", "quit", "exit");
 
@@ -4087,6 +4203,10 @@ public final class KbsCli {
             Map.entry("record", Arity.FLAG), Map.entry("all", Arity.FLAG),
             Map.entry("declared", Arity.OPTION),
             Map.entry("anonymous-only", Arity.FLAG), Map.entry("signed-in-only", Arity.FLAG)))),
+        Map.entry("write-shapes", withoutCaller(Map.ofEntries(
+            Map.entry("as", Arity.OPTION), Map.entry("confirm-writes", Arity.FLAG),
+            Map.entry("other-person", Arity.OPTION), Map.entry("other-attendance", Arity.OPTION),
+            Map.entry("other-conversation", Arity.OPTION)))),
         Map.entry("write-sweep", withoutCaller(Map.ofEntries(
             Map.entry("as", Arity.OPTION), Map.entry("dry-run", Arity.FLAG),
             Map.entry("self-test-as", Arity.OPTION),
@@ -4761,6 +4881,17 @@ public final class KbsCli {
                            the third census, and the only one that WRITES: what this caller may
                            insert, update and delete, class by class. Where the two above measure
                            what comes back, this measures what the server lets through.
+              write-shapes [--as <slot>] [--confirm-writes] [--other-person <id>]
+                           [--other-attendance <id>] [--other-conversation <id>]
+                           the writes a member really makes, in the shapes the rules accept -- an
+                           error report, a support report, a media consumption, a push
+                           subscription, a chat message -- each run for the caller's own person
+                           and for somebody else's. The census writes one made-up column and so
+                           is refused by every rule that accepts an exact shape; this sends the
+                           real thing. --other-person and the rest name rows that are NOT the
+                           caller's: they cannot be discovered as the caller, which is the point
+                           of the read scope, so they are given rather than guessed. Nothing
+                           commits: each shape carries a companion that cannot be stored.
                            Each step sends TWO statements as one batch - the write, and a
                            companion that is the SAME statement plus one condition no policy
                            reads, carrying a value Postgres cannot bind. Every statement of a batch is
