@@ -12,6 +12,8 @@ import dev.webfx.stack.db.query.cli.DeviceLoginTicket;
 import dev.webfx.stack.db.query.cli.DomainModelDescription;
 import dev.webfx.stack.db.query.cli.DqlEntityTable;
 import dev.webfx.stack.db.query.cli.DqlResult;
+import dev.webfx.stack.db.query.cli.DqlSubmitRunner;
+import dev.webfx.stack.db.query.cli.WriteBatch;
 import dev.webfx.stack.db.query.cli.DqlRunner;
 import dev.webfx.stack.db.query.cli.ResultPrinter;
 import dev.webfx.stack.db.query.cli.RunLog;
@@ -36,6 +38,11 @@ import org.jline.reader.impl.history.DefaultHistory;
 import org.jline.reader.UserInterruptException;
 import org.jline.terminal.Terminal;
 import org.jline.terminal.TerminalBuilder;
+import org.kadampabookings.kbs.cli.writescope.WriteProbe;
+import org.kadampabookings.kbs.cli.writescope.WriteProbeFactory;
+import org.kadampabookings.kbs.cli.writescope.WriteSweep;
+import org.kadampabookings.kbs.cli.writescope.WriteSweepRunner;
+import org.kadampabookings.kbs.cli.writescope.WriteVerdict;
 import org.kadampabookings.kbs.cli.readscope.ColumnRules;
 import org.kadampabookings.kbs.cli.readscope.Endpoints;
 import org.kadampabookings.kbs.cli.readscope.FieldCensus;
@@ -172,6 +179,7 @@ public final class KbsCli {
             }
             case "scenario" -> scenario(rest);
             case "sweep" -> sweep(rest);
+            case "write-sweep" -> writeSweep(rest);
             case "fields" -> fields(rest);
             case "signin" -> signIn(rest);
             case "device-login" -> deviceLogin(rest);
@@ -1072,6 +1080,247 @@ public final class KbsCli {
      * says so. With nothing recorded for this host there is nothing to compare, which is exit 3 and the
      * one case where the right next step is to record rather than to investigate.
      */
+    /**
+     * Asks what this caller may WRITE, table by table and verb by verb, changing nothing.
+     *
+     * <h3>How a write is measured without leaving it behind</h3>
+     *
+     * <p>Each step sends TWO statements as one batch: the write, and a copy of it whose id parameter
+     * Postgres cannot read. Every statement of a batch is authorized before any executes, and a batch is
+     * one transaction that rolls back whole — so a refused probe never runs, and an allowed one is undone
+     * by its companion. {@link WriteProbe} carries the reasoning and the code it was read from.
+     *
+     * <h3>Three things it refuses to do</h3>
+     *
+     * <p><b>It will not run against an unrecognised host.</b> {@code isRecognisedEnvironment} answers
+     * true for staging and local only, and treats everything else as the real thing — so a new
+     * environment nobody taught it about is refused rather than swept. That is the right direction to be
+     * wrong in for a command that writes.
+     *
+     * <p><b>It will not run without {@code --confirm-writes}.</b> Not because the writes last, but
+     * because the operator should know they happen: several hundred authorized writes execute and roll
+     * back, and several hundred refusals are recorded in the server's own logs.
+     *
+     * <p><b>It will not run until rollback has been demonstrated on THIS server.</b> The self-test is
+     * the first thing it does, and a sweep starts only when a probe has been seen to execute and leave
+     * the row unchanged. A self-test the caller was refused proves nothing and stops the run just as a
+     * failure does — see {@link WriteSweepRunner#selfTest}.
+     */
+    private static int writeSweep(String[] args) throws Exception {
+        CliArgs parsed = specFor("write-sweep").parse(args);
+        refuseStrayWords(parsed, "write-sweep", 0);
+
+        List<DomainClass> allClasses = DomainModelDescription.classes(DATA_SOURCE_ID);
+        List<DomainClass> classes = allClasses;
+        List<String> only = new ArrayList<>(parsed.values("only"));
+        if (!only.isEmpty()) {
+            List<String> unknown = new ArrayList<>(only);
+            classes.forEach(c -> unknown.removeIf(name -> name.equals(c.getName())));
+            if (!unknown.isEmpty())
+                throw new IllegalArgumentException("--only names " + String.join(", ", unknown)
+                    + ", which the domain model has no class for. A sweep of nothing would report a"
+                    + " clean run.");
+            classes = classes.stream().filter(c -> only.contains(c.getName())).toList();
+        }
+        Map<String, String> declined = new LinkedHashMap<>();
+        List<WriteSweep.Step> plan = WriteSweep.planFor(classes, declined);
+        if (plan.isEmpty())
+            throw new IllegalStateException("No step could be built, so there is nothing to ask.");
+
+        System.out.println("plan     " + plan.size() + " steps over " + classes.size()
+            + (classes.size() == 1 ? " class — " : " classes — ") + WriteSweep.statementCount(plan.size()) + " statements: one write"
+            + " per step, and one companion meant to undo it.");
+        boolean dryRun = parsed.flag("dry-run");
+        if (!declined.isEmpty())
+            System.out.println("declined " + declined.size() + " steps have no probe (a class with no"
+                + " column of the kind that verb needs)"
+                + (dryRun ? ", listed below." : "; --dry-run lists them."));
+
+        if (dryRun) {
+            System.out.println();
+            for (WriteSweep.Step step : plan)
+                System.out.println("  " + step);
+            if (!declined.isEmpty()) {
+                System.out.println();
+                declined.forEach((key, why) -> System.out.println("  — " + key + ": " + why));
+            }
+            return EXIT_OK;
+        }
+
+        // Refused here, AFTER --dry-run has had its chance: the plan is built from the bundled model
+        // and asks the server nothing, so it stays useful while the measurement does not.
+        String notReady = WriteSweep.notReadyToRun();
+        if (notReady != null)
+            throw new IllegalStateException(notReady);
+
+        if (!parsed.flag("confirm-writes"))
+            throw new IllegalArgumentException("This command WRITES. Each step executes a real statement"
+                + " and relies on its companion to roll the transaction back, and each refusal is"
+                + " recorded in the server's own logs. Pass --confirm-writes to say you mean it, or"
+                + " --dry-run to see the plan without sending anything.");
+
+        SessionCache.Entry entry = requireSession(new SessionCache(confDirectory(parsed)), slotOf(parsed));
+        ServerEndpoint server = ServerEndpoint.parse(entry.server());
+        String describe = server == null ? entry.server() : server.describe();
+        String hostProblem = WriteSweep.hostRefusal(describe);
+        if (hostProblem != null)
+            throw new IllegalStateException(hostProblem);
+        System.out.println("server   " + describe + "  — " + hostLabel(describe));
+        System.out.println("caller   " + entry.username());
+
+        try (ClientRuntime runtime = connected(server, parsed)) {
+            CallerSession session = CallerSession.restore(entry, timeout(parsed));
+            String confirmation = session.confirmAudience();
+            if (confirmation != null)
+                throw new IllegalStateException(confirmation);
+
+            DqlRunner reader = new DqlRunner(DATA_SOURCE_ID, timeout(parsed));
+            DqlSubmitRunner writer = new DqlSubmitRunner(DATA_SOURCE_ID, timeout(parsed));
+            WriteSweepRunner runner = new WriteSweepRunner((statement, probeParameters, poisoned) ->
+                writer.runBatch(List.of(
+                    new WriteBatch.Pending(statement, statement, probeParameters, -1),
+                    new WriteBatch.Pending(statement, statement, poisoned, -1))));
+
+            Map<String, Integer> firstRow = new LinkedHashMap<>();
+            System.out.println();
+            WriteSweepRunner.SelfTestResult selfTest =
+                demonstrateRollback(classes, allClasses, reader, runner, firstRow);
+            System.out.println((selfTest.sweepMayRun() ? "✔ " : "✖ ") + selfTest.detail());
+            if (!selfTest.sweepMayRun())
+                return EXIT_ERROR;
+
+            System.out.println();
+            List<WriteSweep.Answer> answers = new ArrayList<>();
+            for (WriteSweep.Step step : plan) {
+                Integer id = rowIdOf(step.entity(), reader, firstRow);
+                WriteProbe probe = id == null ? null
+                    : WriteProbeFactory.probeFor(classOf(classes, step.entity()), step.verb(), id);
+                if (probe == null) {
+                    answers.add(new WriteSweep.Answer(step, null,
+                        "No row of " + step.entity() + " this caller can see, so there was nothing to"
+                        + " aim at."));
+                    System.out.println("  no-row    " + step);
+                    continue;
+                }
+                WriteVerdict verdict = runner.ask(probe);
+                answers.add(new WriteSweep.Answer(step, verdict, null));
+                System.out.println("  " + pad(verdict.outcome().name().toLowerCase()) + step
+                    + (verdict.outcome() == WriteVerdict.Outcome.REFUSED
+                       ? "   — " + firstLine(verdict.detail()) : ""));
+                if (verdict.mustStop()) {
+                    System.out.println();
+                    System.out.println("✖ " + verdict.detail());
+                    return EXIT_ERROR;
+                }
+            }
+
+            System.out.println();
+            System.out.println("         " + WriteSweep.summarise(answers));
+            return WriteSweep.mustStop(answers) ? EXIT_ERROR : EXIT_OK;
+        }
+    }
+
+    /**
+     * Shows, on this server, that a probe leaves nothing behind — or says why it could not.
+     *
+     * <p>It tries classes in order until one gives an ALLOWED verdict, because the demonstration needs a
+     * write this caller is ENTITLED to make and nothing here knows in advance which that is. Each attempt
+     * is itself a probe, so an attempt that is refused costs nothing and an attempt that is allowed is
+     * rolled back by its own companion. If the very first one were to commit, that is exactly what the
+     * self-test is looking for and it is reported rather than swallowed.
+     */
+    private static WriteSweepRunner.SelfTestResult demonstrateRollback(
+            List<DomainClass> classes, List<DomainClass> allClasses, DqlRunner reader,
+            WriteSweepRunner runner, Map<String, Integer> firstRow) {
+        WriteSweepRunner.SelfTestResult last = null;
+        // Reference tables first, then everything else -- see WriteSweep.SELF_TEST_PREFERENCE for why
+        // the one probe that is MEANT to execute should not land on a person if it does not have to.
+        // Resolved against the WHOLE model, not against what --only narrowed the sweep to. Resolving it
+        // against the filtered list meant 'write-sweep --only Person' left the preference empty and the
+        // self-test wrote into a person's row and printed that row's id -- the single thing the
+        // preference exists to prevent, defeated by the one flag most likely to be used with it.
+        List<DomainClass> order = new ArrayList<>();
+        for (String preferred : WriteSweep.SELF_TEST_PREFERENCE) {
+            DomainClass domainClass = classOf(allClasses, preferred);
+            if (domainClass != null)
+                order.add(domainClass);
+        }
+        classes.forEach(domainClass -> { if (!order.contains(domainClass)) order.add(domainClass); });
+        for (DomainClass domainClass : order) {
+            String column = WriteProbeFactory.updateColumn(domainClass);
+            if (column == null)
+                continue;
+            Integer id = rowIdOf(domainClass.getName(), reader, firstRow);
+            if (id == null)
+                continue;
+            WriteProbe probe = WriteProbeFactory.probeFor(domainClass, WriteProbe.Verb.UPDATE, id);
+            if (probe == null)
+                continue;
+            String read = "select " + column + " from " + domainClass.getName() + " where id=" + id;
+            WriteSweepRunner.SelfTestResult result = runner.selfTest(probe, () -> {
+                DqlResult answer = reader.run(read, new Object[0]);
+                return answer.rowCount() == 0 ? null : String.valueOf(answer.value(0, 0));
+            });
+            System.out.println("self-test " + domainClass.getName() + "." + column + " on row " + id
+                               + " — " + result.conclusion());
+            // STOP ON A COMMITTED PROBE, BEFORE TRYING ANOTHER CLASS. A committed verdict is not
+            // allowed(), so selfTest reports NOT_DEMONSTRATED -- which otherwise reads as "this caller
+            // could not write that one, try the next". It is the opposite: the write LANDED. Carrying
+            // on would have committed one real write per class, across the whole model, and said
+            // COMMITTED only in the summary once they had all landed.
+            if (result.verdict() != null && result.verdict().mustStop())
+                return result;
+            if (result.conclusion() != WriteSweepRunner.SelfTest.NOT_DEMONSTRATED)
+                return result;   // it executed, or the read failed: either way this is the answer
+            last = result;
+        }
+        return last != null ? last : new WriteSweepRunner.SelfTestResult(
+            WriteSweepRunner.SelfTest.NOT_DEMONSTRATED, null,
+            "No class offered a row this caller could both see and write, so rollback was never"
+            + " demonstrated and the sweep will not run.");
+    }
+
+    /** The lowest id of this class the caller can see, or null; asked once per class. */
+    private static Integer rowIdOf(String entity, DqlRunner reader, Map<String, Integer> cache) {
+        if (cache.containsKey(entity))
+            return cache.get(entity);
+        Integer id = null;
+        try {
+            DqlResult answer = reader.run("select id from " + entity + " order by id limit 1",
+                                          new Object[0]);
+            if (answer.rowCount() > 0 && answer.value(0, 0) != null)
+                id = Integer.valueOf(String.valueOf(answer.value(0, 0)));
+        } catch (RuntimeException e) {   // NumberFormatException is one of these
+            // A read this caller is refused, and an empty table, are the same answer here: nothing to
+            // aim at. Told apart in the report by the note, not by failing the run.
+            id = null;
+        }
+        cache.put(entity, id);
+        return id;
+    }
+
+    private static DomainClass classOf(List<DomainClass> classes, String name) {
+        for (DomainClass domainClass : classes)
+            if (domainClass.getName().equals(name))
+                return domainClass;
+        return null;
+    }
+
+    private static String pad(String word) {
+        StringBuilder sb = new StringBuilder(word);
+        while (sb.length() < 28)   // long enough for refused_read_only_session
+            sb.append(' ');
+        return sb.toString();
+    }
+
+    private static String firstLine(String text) {
+        if (text == null)
+            return "";
+        int newline = text.indexOf('\n');
+        String line = newline < 0 ? text : text.substring(0, newline);
+        return line.length() > 110 ? line.substring(0, 107) + "..." : line;
+    }
+
     private static int sweep(String[] args) throws Exception {
         CliArgs parsed = specFor("sweep").parse(args);
         refuseStrayWords(parsed, "sweep", 0);
@@ -2624,7 +2873,7 @@ public final class KbsCli {
      */
     static final List<String> REPL_COMMANDS =
         List.of("help", "probes", "scenarios", "rehearsal", "signin", "device-login", "guest", "signout",
-                "status", "as", "describe", "probe", "scenario", "sweep", "fields", "query", "analyze",
+                "status", "as", "describe", "probe", "scenario", "sweep", "write-sweep", "fields", "query", "analyze",
                 "call", "endpoints", "forget-history",
                 "table", "quit", "exit");
 
@@ -3736,6 +3985,9 @@ public final class KbsCli {
             Map.entry("record", Arity.FLAG), Map.entry("all", Arity.FLAG),
             Map.entry("declared", Arity.OPTION),
             Map.entry("anonymous-only", Arity.FLAG), Map.entry("signed-in-only", Arity.FLAG)))),
+        Map.entry("write-sweep", withoutCaller(Map.ofEntries(
+            Map.entry("as", Arity.OPTION), Map.entry("dry-run", Arity.FLAG),
+            Map.entry("confirm-writes", Arity.FLAG), Map.entry("only", Arity.REPEATABLE)))),
         Map.entry("fields", withoutCaller(Map.ofEntries(
             Map.entry("as", Arity.REPEATABLE), Map.entry("dry-run", Arity.FLAG),
             Map.entry("record", Arity.FLAG), Map.entry("all", Arity.FLAG),
@@ -4400,6 +4652,25 @@ public final class KbsCli {
                            are booking, and a diff that is always loud is one nobody reads.
                            Exit 3 when nothing is recorded for this host yet: that is not a pass
                            either, it means there was nothing to compare with.
+              write-sweep  [--as <slot>] [--only <Class>]... [--dry-run] [--confirm-writes]
+                           the third census, and the only one that WRITES: what this caller may
+                           insert, update and delete, class by class. Where the two above measure
+                           what comes back, this measures what the server lets through.
+                           Each step sends TWO statements as one batch - the write, and a copy of
+                           it whose id Postgres cannot read. Every statement of a batch is
+                           authorized before any executes, and a batch is one transaction that
+                           rolls back whole: so a refused write never runs, and an allowed one is
+                           undone by its companion. Nothing is left behind.
+                           It refuses three things. A host that is not recognisably staging or
+                           local - anything else is treated as the real thing. A run without
+                           --confirm-writes: the writes do not last, but they do HAPPEN, and so do
+                           several hundred refusals in the server's own logs. And a run whose
+                           self-test has not shown, on that server, that a probe rolls back - a
+                           self-test the caller was refused demonstrates nothing and stops the run
+                           exactly as a failure does.
+                           --only narrows it to named classes; --dry-run lists the plan, and the
+                           steps no probe can be built for, without sending anything.
+                           296 steps over 109 classes on 2026-12-10's model. Staging only.
               fields       [--as <slot>]... [--anonymous-only] [--signed-in-only] [--dry-run]
                            [--record] [--all] [--ask-staff-only]
                            the other census: every COLUMN of every class each caller can read,
