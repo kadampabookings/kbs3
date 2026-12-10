@@ -7,6 +7,7 @@ import javafx.scene.control.TextField;
 
 import dev.webfx.stack.db.query.cli.Audience;
 import org.kadampabookings.kbs.cli.readscope.VisibilityDeclaration;
+import org.kadampabookings.kbs.cli.writescope.CallerOwnPerson;
 import org.kadampabookings.kbs.cli.writescope.WriteShapes;
 import org.kadampabookings.kbs.cli.writescope.WriteVerdict;
 import dev.webfx.stack.db.query.cli.SessionCache;
@@ -291,21 +292,51 @@ public final class WritePanelCheck {
         // saying "no id was given" when one was given, and was theirs, sends the reader to the wrong
         // place entirely.
         check("a person id that is the caller's own says so",
-            KbsCliUiApplication.writeMissingReason("error, ANOTHER person", true, false, false, false)
-                .contains("this caller's own person"));
+            KbsCliUiApplication.writeMissingReason("error, ANOTHER person", true, false, false,
+                false, null).contains("this caller's own person"));
         check("an attendance id that is the caller's own says so",
             KbsCliUiApplication.writeMissingReason("media consumption, ANOTHER attendance",
-                false, true, false, false).contains("this caller's own"));
+                false, true, false, false, null).contains("this caller's own"));
         check("a conversation the caller is in says so",
             KbsCliUiApplication.writeMissingReason("chat message, ANOTHER conversation",
-                false, false, true, false).contains("this caller is in"));
+                false, false, true, false, null).contains("this caller is in"));
         check("with no collision it is the plain reason",
-            KbsCliUiApplication.writeMissingReason("error, ANOTHER person", false, false, false, false)
-                .equals("no id was given for it"));
+            KbsCliUiApplication.writeMissingReason("error, ANOTHER person", false, false, false,
+                false, null).equals("no id was given for it"));
         // A collision on one id must not explain away a half that was dropped for another reason.
         check("a person collision does not speak for the attendance half",
             KbsCliUiApplication.writeMissingReason("media consumption, ANOTHER attendance",
-                true, false, false, false).equals("no id was given for it"));
+                true, false, false, false, null).equals("no id was given for it"));
+
+        section("Who the caller is comes from its session, not from what it can read");
+        // What this replaces: "the first row it can read is its own", true of one arm in three. The
+        // session names the person for ANY arm, so a back-office caller is measured on the own-person
+        // halves now instead of skipped -- and a guest, which has no person at all, is told apart from
+        // one whose rows merely could not be found.
+        String memberToken = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(
+            ("{\"$codec\":\"ModalityUserPrincipal\",\"userPersonId\":121}")
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8)) + ".sig";
+        String guestToken = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(
+            ("{\"$codec\":\"ModalityGuestPrincipal\",\"cartUuid\":\"a-cart\"}")
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8)) + ".sig";
+        check("a session that names a person yields it",
+            Integer.valueOf(121).equals(CallerOwnPerson.of(memberToken)));
+        check("a guest's session names none",
+            CallerOwnPerson.of(guestToken) == null);
+        // The two reasons must not be confused: one sends you looking, the other says do not bother.
+        String guestReason = KbsCliUiApplication.writeMissingReason("error, own person",
+            false, false, false, true, CallerOwnPerson.whyNot(guestToken));
+        check("a guest's own-person half says there is no person: " + guestReason,
+            guestReason.contains("guest is not a person"));
+        String staffAttendance = KbsCliUiApplication.writeMissingReason("media consumption,"
+            + " own attendance", false, false, false, true, null);
+        check("but its own-attendance half says it could not be found, which is a different thing",
+            staffAttendance.contains("not necessarily its own"));
+        // A back-office caller now HAS an own person, so that half must not be explained away.
+        String staffPerson = KbsCliUiApplication.writeMissingReason("error, own person",
+            false, false, false, true, null);
+        check("a caller whose session named a person gets no excuse for the own-person half",
+            !staffPerson.contains("not necessarily its own") || staffPerson.contains("attendance"));
 
         section("The bar for a run across callers");
         check("a mismatch anywhere is red",
@@ -416,31 +447,33 @@ public final class WritePanelCheck {
         java.nio.file.Files.deleteIfExists(java.nio.file.Path.of("conf",
                                                                  "write-shapes-ids.properties"));
 
-        section("Ownership is claimed only where the scope establishes it");
+        section("Ownership is claimed only where it is established");
         // A real run found this one. Asked as a BACK-OFFICE caller, `select id from Person order by
         // id limit 1` returned person 6 -- the lowest id in the table, a stranger -- and every row
-        // for that caller called a write against that stranger "own person". The premise holds for a
-        // member, whose Person reads are row-scoped to themselves, and for nobody else.
-        String unknowable = KbsCliUiApplication.writeMissingReason("error, own person",
-            false, false, false, true);
-        check("an own half is not run when ownership cannot be established: " + unknowable,
-            unknowable.contains("not"));
+        // for that caller called a write against that stranger "own person". The person comes from
+        // the session now, so that half is measured instead of guessed. An attendance and a
+        // conversation are NOT in a session, so for a caller that reads more than its own rows they
+        // stay unknowable -- and must say the scope is why, not a missing id.
+        String unknowable = KbsCliUiApplication.writeMissingReason("media consumption, own attendance",
+            false, false, false, true, null);
+        check("an own attendance half is not run when ownership cannot be established: " + unknowable,
+            unknowable.contains("row-scoped"));
         check("and it says the scope is the reason, not a missing id",
-            unknowable.contains("row-scoped") && !unknowable.contains("no id was given"));
-        check("the own attendance half says it too",
-            KbsCliUiApplication.writeMissingReason("media consumption, own attendance",
-                false, false, false, true).contains("row-scoped"));
+            !unknowable.contains("no id was given"));
+        check("the own conversation half says it too",
+            KbsCliUiApplication.writeMissingReason("chat message, own conversation",
+                false, false, false, true, null).contains("row-scoped"));
         // A filled-in box reported as "no id was given" would send the reader to the wrong fix.
         check("a filled-in id is never explained away as missing",
-            !KbsCliUiApplication.writeMissingReason("error, own person", true, false, false, true)
-                .contains("no id was given"));
+            !KbsCliUiApplication.writeMissingReason("chat message, own conversation", true, false,
+                false, true, null).contains("no id was given"));
         // The ANOTHER halves do not depend on knowing who the caller is, so they are unaffected.
         check("an ANOTHER half is still judged on its own id",
-            KbsCliUiApplication.writeMissingReason("error, ANOTHER person", false, false, false, true)
-                .equals("no id was given for it"));
+            KbsCliUiApplication.writeMissingReason("error, ANOTHER person", false, false, false, true,
+                null).equals("no id was given for it"));
         check("and a collision still reports as a collision where ownership IS known",
-            KbsCliUiApplication.writeMissingReason("error, ANOTHER person", true, false, false, false)
-                .contains("this caller's own person"));
+            KbsCliUiApplication.writeMissingReason("error, ANOTHER person", true, false, false, false,
+                null).contains("this caller's own person"));
 
         section("A guest is not a member, though it holds a front-office token");
         // The third run found this. A guest signs in through a booking's cart link and its token says

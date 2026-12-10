@@ -1,6 +1,7 @@
 package org.kadampabookings.kbs.cli.ui;
 
 import org.kadampabookings.kbs.cli.writescope.WriteSweepRunner;
+import org.kadampabookings.kbs.cli.writescope.CallerOwnPerson;
 import org.kadampabookings.kbs.cli.writescope.WriteShapes;
 import org.kadampabookings.kbs.cli.writescope.WriteVerdict;
 import dev.webfx.stack.db.query.cli.Audience;
@@ -3329,11 +3330,20 @@ public final class KbsCliUiApplication extends Application {
      * half is dropped for that caller, and the row says which of the two reasons it was.
      */
     static String writeMissingReason(String shapeName, boolean person, boolean attendance,
-                                     boolean conversation, boolean ownUnknowable) {
+                                     boolean conversation, boolean ownRowsUnknowable,
+                                     String noOwnPerson) {
         // Said before the collisions, because where ownership could not be established there is no
         // collision to report -- and "no id was given" would be a lie about a box that was filled in.
-        if (ownUnknowable && shapeName.contains("own "))
-            return "this caller reads more than its own rows, so the first one it can see is not"
+        //
+        // The person comes from the session now, so its absence has a reason of its own, and the two
+        // are not the same thing: a guest HAS no person, while a back-office caller's attendance
+        // merely cannot be found by reading. Saying "could not be discovered" about a guest's person
+        // would send a reader looking for something that does not exist.
+        if (noOwnPerson != null && shapeName.contains("own person"))
+            return noOwnPerson;
+        if (ownRowsUnknowable && shapeName.contains("own "))
+            return "neither this caller's own attendance nor its own conversation is named by its"
+                 + " session, and it reads more than its own rows, so the first one it can see is not"
                  + " necessarily its own — only a front-office caller's are row-scoped to itself";
         if (person && shapeName.contains("ANOTHER person"))
             return "the id given is this caller's own person";
@@ -3571,11 +3581,17 @@ public final class KbsCliUiApplication extends Application {
                 String arm = VisibilityDeclaration.Arm.codeForSession(
                     running.audience().tokenCode(), running.username());
                 boolean memberCaller = VisibilityDeclaration.Arm.FRONT_OFFICE.code().equals(arm);
-                boolean ownIsKnowable = memberCaller;
+                // WHO THIS CALLER IS comes from its own session, not from what it can read -- the
+                // same place the server looks. A back-office caller can now be measured on the
+                // own-person halves instead of skipped; a guest still cannot, because it has no
+                // person at all, which the reason says in those words.
+                Integer ownPerson = CallerOwnPerson.of(running.token());
+                String noOwnPerson = CallerOwnPerson.whyNot(running.token());
+                // Attendance and conversation are NOT in the session, so they are still read as the
+                // caller -- honest only where the scope makes it so.
                 java.util.Map<String, Integer> own = new java.util.LinkedHashMap<>();
-                Integer ownPerson = ownIsKnowable ? writeFirstId("Person", reader, own) : null;
-                Integer ownAttendance = ownIsKnowable ? writeFirstId("Attendance", reader, own) : null;
-                Integer ownConversation = ownIsKnowable
+                Integer ownAttendance = memberCaller ? writeFirstId("Attendance", reader, own) : null;
+                Integer ownConversation = memberCaller
                                           ? writeFirstId("Conversation", reader, own) : null;
                 // THE ID THAT IS NOT THIS CALLER'S. One typed id, several callers: what is somebody
                 // else's row for the first can be the second's own, and the shape then stops being
@@ -3634,7 +3650,7 @@ public final class KbsCliUiApplication extends Application {
                 // a complete run however carefully the bar is worded.
                 for (String name : missing) {
                     String why = writeMissingReason(name, ownedPerson, ownedAttendance,
-                                                    ownedConversation, !ownIsKnowable);
+                                                    ownedConversation, !memberCaller, noOwnPerson);
                     rows.add(new String[]{name, running.username(), "not run",
                         UNJUDGED_MARK + " not run — " + why + ", so the rule was never asked", ""});
                     findings.add(UNJUDGED_MARK + " not run   " + name + "   — " + why);

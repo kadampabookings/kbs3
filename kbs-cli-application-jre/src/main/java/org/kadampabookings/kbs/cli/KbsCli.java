@@ -40,6 +40,7 @@ import org.jline.terminal.Terminal;
 import org.jline.terminal.TerminalBuilder;
 import org.kadampabookings.kbs.cli.writescope.WriteProbe;
 import org.kadampabookings.kbs.cli.writescope.WriteProbeFactory;
+import org.kadampabookings.kbs.cli.writescope.CallerOwnPerson;
 import org.kadampabookings.kbs.cli.writescope.WriteShapes;
 import org.kadampabookings.kbs.cli.writescope.WriteSweep;
 import org.kadampabookings.kbs.cli.writescope.WriteSweepRunner;
@@ -1166,21 +1167,42 @@ public final class KbsCli {
             // reads the cart's person, which is not its own either, and its token says fo, so asking the
             // audience was not enough. Ask the arm, and claim ownership only where it is established.
             boolean memberCaller = ownRowsAreKnowable(entry);
+            // WHO THIS CALLER IS comes from its own session, not from what it can read. The server
+            // resolves the same thing the same way, from the principal, so the tool and the rule now
+            // agree about who the caller is instead of inferring it from what came back.
+            Integer ownPerson = CallerOwnPerson.of(entry.token());
+            String noOwnPerson = CallerOwnPerson.whyNot(entry.token());
+            // Attendance and Conversation are NOT in the session. They are still found by reading as
+            // the caller, which only a member's scope makes honest.
             Map<String, Integer> own = new LinkedHashMap<>();
-            Integer ownPerson = memberCaller ? rowIdOf("Person", reader, own) : null;
             Integer ownAttendance = memberCaller ? rowIdOf("Attendance", reader, own) : null;
             // Conversation IS row-scoped and enforced, so the first one this caller can read is one
             // they are in. A caller who is in none reads nothing here, and the positive half of the
             // chat rule is then left out rather than aimed at somebody else's thread.
             Integer ownConversation = memberCaller ? rowIdOf("Conversation", reader, own) : null;
-            if (memberCaller)
-                System.out.println("own      person " + ownPerson + ", attendance " + ownAttendance
-                    + ", conversation " + ownConversation
-                    + "  (read as this caller, so these are the caller's own)");
+            if (memberCaller) {
+                // A member's Person reads are row-scoped to itself, so the first row it can read
+                // SHOULD be the person its session names. Where the two disagree, one of them is a
+                // finding: either the scope is not doing what it says, or the session is not who we
+                // think. Cheap to ask, and this tool exists to ask exactly this sort of thing.
+                Integer firstReadable = rowIdOf("Person", reader, own);
+                if (ownPerson != null && firstReadable != null && !ownPerson.equals(firstReadable))
+                    System.out.println("  ⚠ this session names person " + ownPerson + ", but the first"
+                        + " Person row it can read is " + firstReadable + " — a member's Person reads"
+                        + " are supposed to be row-scoped to itself, so one of those two is wrong.");
+            }
+            if (ownPerson != null)
+                System.out.println("own      person " + ownPerson
+                    + "  (named by this caller's own session, which is where the server looks too)");
             else
-                System.out.println("own      not knowable for a " + armOf(entry).label() + " caller:"
-                    + " it reads more than its own rows, so the first one it can see is not"
-                    + " necessarily its own. The OWN halves are left out.");
+                System.out.println("own      person none — " + noOwnPerson + ".");
+            if (memberCaller)
+                System.out.println("         attendance " + ownAttendance + ", conversation "
+                    + ownConversation + "  (read as this caller, whose rows are scoped to itself)");
+            else
+                System.out.println("         attendance and conversation not knowable for a "
+                    + armOf(entry).label() + " caller: neither is in the session, and it reads more"
+                    + " than its own rows, so the first one it can see is not necessarily its own.");
 
             List<WriteShapes.Shape> shapes = WriteShapes.forCaller(ownPerson,
                 intOrNull(parsed, "other-person"), ownAttendance,
@@ -1236,10 +1258,12 @@ public final class KbsCli {
             if (intOrNull(parsed, "other-conversation") == null)
                 System.out.println("  not run: chat into another conversation"
                     + " — pass --other-conversation <id>.");
+            if (ownPerson == null)
+                System.out.println("  not run: the OWN-person halves — " + noOwnPerson + ".");
             if (!memberCaller)
-                System.out.println("  not run: every OWN half — only a front-office member's rows are"
-                    + " row-scoped to itself, so this caller's own could not be discovered by reading"
-                    + " as it.");
+                System.out.println("  not run: the OWN attendance and conversation halves — neither is"
+                    + " in the session, and only a member's rows are row-scoped to itself, so this"
+                    + " caller's own could not be discovered by reading as it.");
             else if (ownConversation == null)
                 System.out.println("  not run: posting into the caller's OWN conversation — this"
                     + " caller is in none, so there was no thread of theirs to post into.");
