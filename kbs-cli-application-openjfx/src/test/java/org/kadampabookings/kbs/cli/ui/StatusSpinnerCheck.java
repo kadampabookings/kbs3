@@ -109,6 +109,73 @@ public final class StatusSpinnerCheck {
         check("the answer is on screen underneath it: " + status.getText(),
               "20 rows · as super".equals(status.getText()));
 
+        section("And the TAB says it too, where the result is going to land");
+        // "Nothing run yet." sat in the middle of the window for the whole of a sweep, with five
+        // hundred counts going past in the bar two inches below it. A tab that is WAITING and a tab
+        // nobody has used are not the same state, and they were drawn identically -- which is the same
+        // complaint as a full progress bar over a run that is still going, in the other direction.
+        javafx.scene.control.TableView<?> table =
+            (javafx.scene.control.TableView<?>) field(fresh, "table");
+        Node waiting = (Node) field(fresh, "waiting");
+        RotateTransition waitingSpin = (RotateTransition) field(fresh, "waitingSpin");
+        check("a settled tab draws the words, because nothing is coming: "
+              + (table.getPlaceholder() instanceof Label said ? said.getText() : "a spinner"),
+              table.getPlaceholder() == field(fresh, "nothingYet"));
+        check("and its own turn is stopped", waitingSpin.getStatus() != Animation.Status.RUNNING);
+
+        running(app, fresh, "super", "running…", "Counting every root in the model…");
+        check("a run in flight puts the spinner there instead of the words",
+              table.getPlaceholder() == waiting);
+        check("which is the same glyph the bar turns, at the size a placeholder wants — two pictures"
+              + " for one fact would be two opinions about whether anything is happening",
+              svgOf(waiting).equals(svgOf(Icons.spinner(22))));
+        check("and its own transition is running: a spinner that is drawn and does not move says"
+              + " stuck, which is worse than saying nothing",
+              waitingSpin.getStatus() == Animation.Status.RUNNING);
+        // A SPINNER MUST TURN ABOUT ITS CIRCLE'S CENTRE, or it orbits instead of spinning — reported
+        // from the window, where the placeholder's arc moved up and down as it went round and the
+        // bar's did not. `rotate` pivots on the centre of the node's own bounds, so the two coincide
+        // only where the glyph sits exactly in the middle of its box. Every lucide glyph here is 21
+        // units across once its 2-unit stroke is counted, and 21 is ODD: centring it in an EVEN box
+        // needs a half-pixel offset, which pixel snapping rounds away. Measured over sizes 12 to 28,
+        // snapped: every even size out by (0.5, 0.5), every odd size exact. The bar's is 13 and the
+        // placeholder's is 22, which is the whole of why one wobbled and the other did not.
+        //
+        // LAID OUT FIRST. localToScene on a node that has never been through a layout pass returns its
+        // own local coordinates, and the first version of these two measured nothing and said 16.97 —
+        // which is hypot(12, 12), the answer you get when the box has no bounds at all.
+        stage.setWidth(1200);
+        stage.setHeight(730);
+        stage.getScene().getRoot().applyCss();
+        stage.getScene().getRoot().layout();
+        stage.getScene().getRoot().snapshot(null, null);
+        check("the measurement has something to measure: both spinners are on screen with a box",
+              boxOf(spinner).getWidth() > 0 && boxOf(waiting).getWidth() > 0);
+        check("the bar's spinner is centred on its own box, so it turns in place: " + offsetOf(spinner),
+              offsetOf(spinner) < 0.01);
+        check("and so is the tab's, which is the even size and the one that orbited: "
+              + offsetOf(waiting), offsetOf(waiting) < 0.01);
+
+        check("the tab owns BOTH of them rather than borrowing the bar's — a JavaFX node has one"
+              + " parent and a placeholder lives inside its table's skin, so one shared spinner would"
+              + " be taken away by whichever tab asked for it last",
+              waiting != spinner && waitingSpin != spin);
+
+        // TURNED BY HAND FIRST, to where a run of some length leaves it. Headless the transition is
+        // never pulsed between play() and stop(), so the node sits at zero throughout and "it was put
+        // back to zero" would hold with that line deleted — the assertion would be reading its own
+        // fixture rather than the window. Probed: it is, and with this it is not.
+        waiting.setRotate(123);
+        settled(app, fresh, "super", "20 rows");
+        check("the ending puts the words back", table.getPlaceholder() == field(fresh, "nothingYet"));
+        check("and stops the turn rather than leaving it interpolating every pulse behind a result"
+              + " that has landed", waitingSpin.getStatus() != Animation.Status.RUNNING);
+        check("and puts the node back to zero, so the next run does not start from wherever this one"
+              + " happened to end: " + waiting.getRotate(), waiting.getRotate() == 0);
+        // PUT THE BAR BACK where the section above left it: settled() does not write a description, so
+        // without this the next section reads the sentence this one's run left behind.
+        describe(app, fresh, "20 rows · as super");
+
         section("It follows the TAB, because the bar does");
         Object second = call(app, "addView", new Class<?>[0]);
         running(app, second, "super", "running…", "Running 2 of 2…");
@@ -155,6 +222,26 @@ public final class StatusSpinnerCheck {
     private static void settled(Object app, Object view, String caller, String what) throws Exception {
         call(app, "settled", new Class<?>[]{viewClass(), String.class, String.class},
              view, caller, what);
+    }
+
+    /**
+     * How far an icon's drawn circle sits from the centre of its own box, in pixels.
+     *
+     * <p>(12, 12) is the centre of lucide's 24-unit viewBox and so of the loader-circle's arc. The node
+     * is {@code Icons}' holder: a fixed-size StackPane around a scaled Group of SVGPaths.
+     */
+    private static javafx.geometry.Bounds boxOf(Node icon) {
+        return icon.getLayoutBounds();
+    }
+
+    private static double offsetOf(Node icon) {
+        javafx.scene.layout.StackPane holder = (javafx.scene.layout.StackPane) icon;
+        javafx.scene.Group group = (javafx.scene.Group) holder.getChildren().get(0);
+        javafx.scene.shape.SVGPath path = (javafx.scene.shape.SVGPath) group.getChildren().get(0);
+        javafx.geometry.Point2D centre = holder.sceneToLocal(path.localToScene(12, 12));
+        javafx.geometry.Bounds box = holder.getLayoutBounds();
+        return Math.hypot(centre.getX() - (box.getMinX() + box.getWidth() / 2),
+                          centre.getY() - (box.getMinY() + box.getHeight() / 2));
     }
 
     private static void describe(Object app, Object view, String message) throws Exception {

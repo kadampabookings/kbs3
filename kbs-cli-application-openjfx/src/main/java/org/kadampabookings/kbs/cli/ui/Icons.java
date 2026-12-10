@@ -464,6 +464,15 @@ final class Icons {
         group.setScaleX(scale);
         group.setScaleY(scale);
         StackPane holder = new StackPane(group);
+        // NO PIXEL SNAPPING, and it is a rotation bug rather than a tidiness one. Every lucide glyph
+        // here is 21 units wide once its 2-unit stroke is counted, and 21 is ODD: centring it in a box
+        // of EVEN size needs a half-pixel offset, which snapping rounds away. A still icon half a pixel
+        // off its box is nothing; a TURNING one orbits, because `rotate` pivots on the centre of the
+        // node's bounds and the circle's centre is no longer there. Measured across sizes 12 to 28:
+        // snapped, every even size is out by exactly (0.5, 0.5) and every odd size is exact -- which is
+        // why the status bar's spinner at 13 looked right and a placeholder at 22 visibly wobbled. The
+        // holder's own size is pinned min/pref/max below, so this moves nothing but the glyph inside it.
+        holder.setSnapToPixel(false);
         holder.setMinSize(size, size);
         holder.setPrefSize(size, size);
         holder.setMaxSize(size, size);

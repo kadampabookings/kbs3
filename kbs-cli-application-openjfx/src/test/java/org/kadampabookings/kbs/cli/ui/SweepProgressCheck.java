@@ -210,6 +210,79 @@ public final class SweepProgressCheck {
               + " when it is the one that went wrong: " + tab.getText(),
               tab.getText().startsWith("classes"));
 
+        section("And it says how long it took, which is the only way a slow run is visible");
+        // THE QUESTION THAT PROMPTED THIS could not be answered from the window: a Run both felt much
+        // slower than usual, and the tool had measured every step of it and reported none of the total.
+        // The classes rows carried a per-step ms column with no sum; the fields runner computed a total
+        // and finishFieldSweep dropped it. "Slower than usual" needs two numbers to be a statement.
+        check("under a second is milliseconds, where a decimal would be noise: " + label(app, 834),
+              "834 ms".equals(label(app, 834)));
+        check("a second is the smallest span a decimal says anything about: " + label(app, 1000),
+              "1.0 s".equals(label(app, 1000)));
+        check("and it keeps exactly one: " + label(app, 48_240),
+              "48.2 s".equals(label(app, 48_240)));
+        check("the minute band is entered on the ROUNDED second, so nothing ever prints 60.0 s — a"
+              + " boundary that shows the next band's number is the full-bar mistake again: "
+              + label(app, 59_950),
+              "1 min 0 s".equals(label(app, 59_950)));
+        check("past a minute it is minutes and seconds, not a figure the reader has to divide: "
+              + label(app, 252_000),
+              "4 min 12 s".equals(label(app, 252_000)));
+        check("and a clock that moved backwards is said, not printed as if it were a measurement: "
+              + label(app, -3),
+              "?".equals(label(app, -3)));
+
+        // SEEDED WITH THE WINDOW'S OWN SPELLING of the line rather than a copy of it, so what is
+        // pinned here is the ENDING against askedOn. That the START agrees is structural — it calls
+        // the same function — and is NOT probed: runSweep refuses before it writes a statement when
+        // there is no server, so the line the start writes cannot be produced here at all. Said
+        // rather than left to look like coverage; if the two are ever spelled separately, nothing
+        // below fails and the block quietly stops reporting a time.
+        WindowCheckSupport.set(app, "sweptHost", "staging");
+        WindowCheckSupport.set(view, "statement",
+                               "sweep — 545 counts over 109 roots\n\n" + askedOn(app, "staging"));
+        call(app, "showSweepBar", new Class<?>[]{boolean.class}, true);
+        finish(app, view, rows, null);
+        check("a finished classes run writes the time into the line that already says where it ran: "
+              + statement(view),
+              statement(view).contains("asked on staging — 4 min 12 s"));
+        check("rewriting that line rather than adding one — a block with two `asked on` lines would"
+              + " be the ending contradicting the start: " + statement(view),
+              statement(view).split("asked on", -1).length == 2);
+        check("and the tab is left to say which result it is, which is the job a tab has and the"
+              + " reason the time is not on it: " + tab.getText(),
+              !tab.getText().contains("4 min 12 s"));
+
+        WindowCheckSupport.set(view, "statement",
+                               "sweep — 545 counts over 109 roots\n\n" + askedOn(app, "staging"));
+        call(app, "showSweepBar", new Class<?>[]{boolean.class}, true);
+        finish(app, view, new ArrayList<>(), "the server refused");
+        check("a run that REFUSED says how long it spent finding that out — four minutes before a"
+              + " refusal is a timeout and 200 ms is a closed door, and the tab says the same word"
+              + " for both: " + statement(view),
+              statement(view).contains("asked on staging — 4 min 12 s"));
+
+        // THE FIELDS LEG'S OWN ENDING, which is reachable here for exactly one of its two paths: a
+        // refusal needs no Result, and a run that finished needs a server to have produced one.
+        WindowCheckSupport.set(app, "fieldHost", "staging");
+        WindowCheckSupport.set(view, "statement",
+                               "fields — every column of every class\n\n" + askedOn(app, "staging")
+                               + "\n\nEvery statement is `where id = -1`.");
+        Method finishFields = KbsCliUiApplication.class.getDeclaredMethod("finishFieldSweep",
+            Class.forName("org.kadampabookings.kbs.cli.ui.KbsCliUiApplication$ResultView"),
+            List.class,
+            Class.forName("org.kadampabookings.kbs.cli.readscope.FieldSweepRunner$Result"),
+            String.class, long.class);
+        finishFields.setAccessible(true);
+        finishFields.invoke(app, view, new ArrayList<String[]>(), null, "the server refused", TOOK);
+        check("the fields leg writes it in the same line in the same words, so the two results of a"
+              + " Run both are read against each other rather than each in its own units: "
+              + statement(view),
+              statement(view).contains("asked on staging — 4 min 12 s"));
+        check("and the rest of the block is untouched around it: " + statement(view),
+              statement(view).endsWith("Every statement is `where id = -1`."));
+        WindowCheckSupport.set(app, "sweepRunning", false);
+
         section("The second leg follows the first, and only a first leg that finished");
         // A HEADLESS CHECK CAN SEE THE CHAIN FIRE, which is the part worth probing rather than the
         // bookkeeping around it. runFieldSweep with no server refuses itself and says so in this very
@@ -311,15 +384,35 @@ public final class SweepProgressCheck {
         WindowCheckSupport.set(app, "sweepRunning", false);
     }
 
+    /** Four minutes twelve, in every assertion that names a time. */
+    private static final long TOOK = 252_000L;
+
+    /** The line the window writes before a run, in the window's own words. */
+    private static String askedOn(Object app, String host) throws Exception {
+        return (String) call(app, "askedOn", new Class<?>[]{String.class, String.class}, host, null);
+    }
+
+    /** The statement block a tab is carrying. */
+    private static String statement(Object view) throws Exception {
+        return String.valueOf(field(view, "statement"));
+    }
+
+    /** What the window would print for a span, asked of the window's own rule. */
+    private static String label(Object app, long millis) throws Exception {
+        return (String) call(app, "elapsedLabel", new Class<?>[]{long.class}, millis);
+    }
+
     /** The sweep's own ending, with rows a check can make and no server to ask. */
     private static void finish(Object app, Object view, List<String[]> rows, String refusal)
             throws Exception {
         Map<String[], Object> marks = new IdentityHashMap<>();
         Method finish = KbsCliUiApplication.class.getDeclaredMethod("finishSweep",
             Class.forName("org.kadampabookings.kbs.cli.ui.KbsCliUiApplication$ResultView"),
-            List.class, Map.class, String.class, int[].class);
+            List.class, Map.class, String.class, int[].class, long.class);
         finish.setAccessible(true);
-        finish.invoke(app, view, rows, marks, refusal, new int[]{rows.size(), 0, 0});
+        // A FIXED elapsed, so the assertions can name the string and not a shape. Measuring a real one
+        // here would make the check's own speed part of what it asserts.
+        finish.invoke(app, view, rows, marks, refusal, new int[]{rows.size(), 0, 0}, TOOK);
     }
 
     @SuppressWarnings("unchecked")
