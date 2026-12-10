@@ -24,8 +24,11 @@ public class WriteShapeCompanionCheck {
     public static void main(String[] args) {
         System.out.println();
         System.out.println("The real shapes build, and their companions are accepted");
-        List<WriteShapes.Shape> shapes = WriteShapes.forCaller(121, 139, 22620, 15960, 1);
-        check("every declared shape is built", shapes.size() == 9);
+        List<WriteShapes.Shape> shapes = WriteShapes.forCaller(121, 139, 22620, 15960, 2, 1);
+        check("every declared shape is built", shapes.size() == 10);
+        // A caller who is in no conversation loses the positive chat half and nothing else.
+        check("and the own-conversation shape drops out when there is none",
+            WriteShapes.forCaller(121, 139, 22620, 15960, null, 1).size() == 9);
         for (WriteShapes.Shape shape : shapes) {
             String refusal = shape.probe().refusal();
             check("accepted: " + shape.name(), refusal == null);
@@ -59,6 +62,22 @@ public class WriteShapeCompanionCheck {
                   "insert Error set route=$1", new Object[]{WriteProbe.OVERFLOW, "x"}) != null);
 
         System.out.println();
+        System.out.println("A companion may never spoil a field the ENTITY'S OWN rule reads");
+        // Found the hard way, twice. The six generic names are not the whole story: ChatWritePolicy
+        // checks `kind` against MEMBER_MESSAGE_KINDS, so a spoiled kind was refused as "posts a kind
+        // of message only staff post" -- and a member posting in their own conversation was reported
+        // as forbidden. The guard has to know each rule's own fields, not just the generic ones.
+        check("refuses to spoil ChatMessage's kind", rejected("ChatMessage", "kind"));
+        check("refuses to spoil ChatMessage's conversation", rejected("ChatMessage", "conversation"));
+        check("refuses to spoil PushSubscription's endpoint", rejected("PushSubscription", "endpoint"));
+        check("refuses to spoil MediaConsumption's scheduledItem",
+            rejected("MediaConsumption", "scheduledItem"));
+        // ...while a field no rule reads is still available, or nothing could be spoiled at all.
+        check("still allows ChatMessage's replyTo", !rejected("ChatMessage", "replyTo"));
+        check("a field another entity's rule reads is free here",
+            !rejected("Error", "kind"));
+
+        System.out.println();
         System.out.println("A companion may never spoil a value the policies read");
         // THE REGRESSION GUARD: these six names are what every policy looks up in a write's values.
         for (String judged : List.of("attendance", "mail", "person", "role", "status", "userPerson"))
@@ -79,9 +98,13 @@ public class WriteShapeCompanionCheck {
 
     /** Whether WriteShapes refuses to build a companion that spoils the named field. */
     private static boolean spoilingIsRejected(String field) {
+        return rejected("Error", field);
+    }
+
+    /** Whether the guard refuses to spoil this entity's field. */
+    private static boolean rejected(String entity, String field) {
         try {
-            WriteShapes.spoil("Error", field, WriteProbe.OVERFLOW,
-                field + "=$1", new Object[]{"x"});
+            WriteShapes.spoil(entity, field, WriteProbe.OVERFLOW, field + "=$1", new Object[]{"x"});
             return false;
         } catch (IllegalArgumentException expected) {
             return true;

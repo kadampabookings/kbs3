@@ -52,11 +52,12 @@ public final class WriteShapes {
      * @param otherPerson a person who is NOT the caller's, or null to skip the negative halves
      * @param ownAttendance an attendance of the caller's, or null
      * @param otherAttendance an attendance that is not the caller's, or null
+     * @param ownConversation a conversation the caller IS a participant of, or null
      * @param otherConversation a conversation the caller is not a participant of, or null
      */
     public static List<Shape> forCaller(Integer ownPerson, Integer otherPerson,
                                         Integer ownAttendance, Integer otherAttendance,
-                                        Integer otherConversation) {
+                                        Integer ownConversation, Integer otherConversation) {
         List<Shape> shapes = new ArrayList<>();
 
         // ERROR -- ErrorWritePolicyCheck.reported(). The front office reports a client error against the
@@ -96,14 +97,14 @@ public final class WriteShapes {
         // attendance, not by a person column, which is why the negative case needs another attendance.
         if (ownAttendance != null)
             shapes.add(new Shape("media consumption, own attendance",
-                insert("MediaConsumption", "scheduledItem", WriteProbe.POISON,
+                insert("MediaConsumption", "media", WriteProbe.POISON,
                     "scheduledItem=$1, media=$2, attendance=$3, played=$4,"
                     + " downloaded=$5, livestreamed=$6, durationMillis=$7",
                     7, 8, ownAttendance, true, false, false, 0),
                 true, "a member records what they watched"));
         if (otherAttendance != null)
             shapes.add(new Shape("media consumption, ANOTHER attendance",
-                insert("MediaConsumption", "scheduledItem", WriteProbe.POISON,
+                insert("MediaConsumption", "media", WriteProbe.POISON,
                     "scheduledItem=$1, media=$2, attendance=$3, played=$4,"
                     + " downloaded=$5, livestreamed=$6, durationMillis=$7",
                     7, 8, otherAttendance, true, false, false, 0),
@@ -122,14 +123,20 @@ public final class WriteShapes {
                 java.time.OffsetDateTime.parse("2026-12-10T12:00:00Z"), "v"),
             true, "a device subscribes to push before anybody is signed in"));
 
-        // CHAT -- ChatWritePolicyCheck. Only the negative half can be built here: this caller is a
-        // participant of no conversation, so there is no own-conversation to post into. Reported as
-        // skipped rather than quietly left out.
+        // CHAT -- ChatWritePolicyCheck. The positive half needs a conversation the caller is actually
+        // in, which the first member measured had none of: that is why this shape was missing, and why
+        // a second member was found rather than the half being written off as untestable.
+        if (ownConversation != null)
+            shapes.add(new Shape("chat message, own conversation",
+                insert("ChatMessage", "replyTo", WriteProbe.POISON,
+                    "conversation=$1, person=$2, kind=$3, content=$4, replyTo=$5",
+                    ownConversation, ownPerson, "text", "not-a-real-message-write-shapes", null),
+                true, "a member posts in their own support conversation"));
         if (otherConversation != null)
             shapes.add(new Shape("chat message, ANOTHER conversation",
-                insert("ChatMessage", "kind", WriteProbe.OVERFLOW,
-                    "conversation=$1, person=$2, kind=$3, content=$4",
-                    otherConversation, ownPerson, "text", "not-a-real-message-write-shapes"),
+                insert("ChatMessage", "replyTo", WriteProbe.POISON,
+                    "conversation=$1, person=$2, kind=$3, content=$4, replyTo=$5",
+                    otherConversation, ownPerson, "text", "not-a-real-message-write-shapes", null),
                 false, "posting into a conversation the caller is not in"));
 
         return shapes;
@@ -146,6 +153,22 @@ public final class WriteShapes {
         "attendance", "mail", "person", "role", "status", "userPerson");
 
     /**
+     * What each shape's OWN rule reads on top of those six.
+     *
+     * <p>The six above are what the generic write policies look up. A rule written for one entity reads
+     * whatever it likes, and the guard is worthless if it only knows the generic names: spoiling
+     * ChatMessage's {@code kind} passed the first guard, and ChatWritePolicy promptly refused the
+     * companion as "posts a kind of message only staff post" — so a member posting in their own
+     * conversation was recorded as forbidden. That was the second time this instrument accused a
+     * working rule, after the appended-{@code id} defect, and the lesson is the same one: before
+     * spoiling a field, read the rule that judges it.
+     */
+    private static final java.util.Map<String, List<String>> ALSO_JUDGED = java.util.Map.of(
+        "ChatMessage", List.of("conversation", "kind"),      // MEMBER_MESSAGE_KINDS, conversationIsOwn
+        "PushSubscription", List.of("endpoint"),             // refuses an endpoint rewrite
+        "MediaConsumption", List.of("scheduledItem"));       // read when the attendance is absent
+
+    /**
      * An insert of the given shape, whose companion is the SAME write with one unstorable value.
      *
      * <p>{@code abortField} names the field the companion spoils — it must be one no policy reads, or
@@ -159,9 +182,12 @@ public final class WriteShapes {
     /** As {@link #insert}, reachable so the field-set guard itself can be checked. */
     static WriteProbe spoil(String entity, String abortField, Object abortValue,
                             String assignments, Object... values) {
-        if (JUDGED.contains(abortField))
+        if (JUDGED.contains(abortField)
+            || ALSO_JUDGED.getOrDefault(entity, List.of()).contains(abortField))
             throw new IllegalArgumentException("The companion would spoil '" + abortField + "', which"
-                + " policies read. It must spoil a field none of them judges.");
+                + " the rule for " + entity + " reads. It must spoil a field none of them judges,"
+                + " or the companion is judged differently from the probe and a legitimate write is"
+                + " recorded as forbidden.");
         int index = indexOf(assignments, abortField);
         if (index < 0)
             throw new IllegalArgumentException("'" + abortField + "' is not written by this shape, so"

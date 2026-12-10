@@ -1161,12 +1161,18 @@ public final class KbsCli {
             Map<String, Integer> own = new LinkedHashMap<>();
             Integer ownPerson = rowIdOf("Person", reader, own);
             Integer ownAttendance = rowIdOf("Attendance", reader, own);
+            // Conversation IS row-scoped and enforced, so the first one this caller can read is one
+            // they are in. A caller who is in none reads nothing here, and the positive half of the
+            // chat rule is then left out rather than aimed at somebody else's thread.
+            Integer ownConversation = rowIdOf("Conversation", reader, own);
             System.out.println("own      person " + ownPerson + ", attendance " + ownAttendance
+                + ", conversation " + ownConversation
                 + "  (read as this caller, so these are the caller's own)");
 
             List<WriteShapes.Shape> shapes = WriteShapes.forCaller(ownPerson,
                 intOrNull(parsed, "other-person"), ownAttendance,
-                intOrNull(parsed, "other-attendance"), intOrNull(parsed, "other-conversation"));
+                intOrNull(parsed, "other-attendance"), ownConversation,
+                intOrNull(parsed, "other-conversation"));
             System.out.println();
 
             int matched = 0, mismatched = 0;
@@ -1203,8 +1209,11 @@ public final class KbsCli {
             if (intOrNull(parsed, "other-conversation") == null)
                 System.out.println("  not run: chat into another conversation"
                     + " — pass --other-conversation <id>.");
-            System.out.println("  not run: posting into the caller's OWN conversation, and"
-                + " PushSubscriptionRecipient, which needs the subscription's generated key.");
+            if (ownConversation == null)
+                System.out.println("  not run: posting into the caller's OWN conversation — this"
+                    + " caller is in none, so there was no thread of theirs to post into.");
+            System.out.println("  not run: PushSubscriptionRecipient, which needs the subscription's"
+                + " generated key and so a two-statement batch the probe form does not build.");
             return mismatched == 0 ? EXIT_OK : EXIT_ERROR;
         }
     }
