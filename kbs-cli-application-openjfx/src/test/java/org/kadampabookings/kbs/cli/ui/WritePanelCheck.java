@@ -6,6 +6,7 @@ import javafx.scene.control.Label;
 import javafx.scene.control.TextField;
 
 import dev.webfx.stack.db.query.cli.Audience;
+import org.kadampabookings.kbs.cli.readscope.VisibilityDeclaration;
 import org.kadampabookings.kbs.cli.writescope.WriteShapes;
 import org.kadampabookings.kbs.cli.writescope.WriteVerdict;
 import dev.webfx.stack.db.query.cli.SessionCache;
@@ -242,6 +243,237 @@ public final class WritePanelCheck {
             WriteRunVerdict.notAMember("someone@example.invalid", 10, "back-office", 1)
                 .startsWith(WriteRunVerdict.PROBLEM));
 
+        section("Every signed-in caller, the way the read sweep asks them");
+        cache.store("fo", new SessionCache.Entry("t1", "member@kbs-check.invalid",
+            Audience.FRONT_OFFICE, "wss://staging.kadampabookings.org:443",
+            System.currentTimeMillis()));
+        refresh.invoke(app);
+        check("with one slot held, there is no \"every\" to choose — it would be a second name for"
+            + " the same run", !caller.getItems().contains(KbsCliUiApplication.EVERY_CALLER));
+        cache.store("bo", new SessionCache.Entry("t2", "staff@kbs-check.invalid",
+            Audience.BACK_OFFICE, "wss://staging.kadampabookings.org:443",
+            System.currentTimeMillis()));
+        refresh.invoke(app);
+        check("with two, it is offered", caller.getItems().contains(KbsCliUiApplication.EVERY_CALLER));
+        check("and it leads, because it is the run that says the most",
+            KbsCliUiApplication.EVERY_CALLER.equals(caller.getItems().get(0)));
+        pick(caller, KbsCliUiApplication.EVERY_CALLER);
+        sync.invoke(app);
+        check("choosing it keeps Run live", !run.isDisable());
+        check("and the line names every caller and its audience: " + refusal.getText(),
+            refusal.getText().contains("member@kbs-check.invalid")
+            && refusal.getText().contains("staff@kbs-check.invalid")
+            && refusal.getText().contains("2 callers"));
+        // A back-office caller among them changes what the run can conclude, and the line says so
+        // BEFORE it is run rather than in the bar afterwards.
+        check("and it warns that the staff one gets readings, not verdicts",
+            refusal.getText().contains("readings, not verdicts"));
+
+        section("One run asks one host");
+        cache.store("bo", new SessionCache.Entry("t2", "staff@kbs-check.invalid",
+            Audience.BACK_OFFICE, "wss://localhost:8443", System.currentTimeMillis()));
+        refresh.invoke(app);
+        pick(caller, KbsCliUiApplication.EVERY_CALLER);
+        sync.invoke(app);
+        // Restoring a slot that signed in somewhere else asks THIS server for a session it never
+        // issued, and the answer to that measures nothing.
+        check("callers on different servers are refused", run.isDisable());
+        check("and both hosts are named, so the odd one out can be found: " + refusal.getText(),
+            refusal.getText().contains("staging.kadampabookings.org")
+            && refusal.getText().contains("localhost:8443"));
+        cache.clear("fo");
+        cache.clear("bo");
+        refresh.invoke(app);
+
+        section("A dropped half says WHICH of the two reasons it was");
+        // The trap of asking several callers with one set of ids: what is somebody else's row for the
+        // first caller can be the second's own. The shape is dropped for that caller -- and a row
+        // saying "no id was given" when one was given, and was theirs, sends the reader to the wrong
+        // place entirely.
+        check("a person id that is the caller's own says so",
+            KbsCliUiApplication.writeMissingReason("error, ANOTHER person", true, false, false, false)
+                .contains("this caller's own person"));
+        check("an attendance id that is the caller's own says so",
+            KbsCliUiApplication.writeMissingReason("media consumption, ANOTHER attendance",
+                false, true, false, false).contains("this caller's own"));
+        check("a conversation the caller is in says so",
+            KbsCliUiApplication.writeMissingReason("chat message, ANOTHER conversation",
+                false, false, true, false).contains("this caller is in"));
+        check("with no collision it is the plain reason",
+            KbsCliUiApplication.writeMissingReason("error, ANOTHER person", false, false, false, false)
+                .equals("no id was given for it"));
+        // A collision on one id must not explain away a half that was dropped for another reason.
+        check("a person collision does not speak for the attendance half",
+            KbsCliUiApplication.writeMissingReason("media consumption, ANOTHER attendance",
+                true, false, false, false).equals("no id was given for it"));
+
+        section("The bar for a run across callers");
+        check("a mismatch anywhere is red",
+            WriteRunVerdict.across(3, 20, 1, 0, 10, 0).startsWith(WriteRunVerdict.PROBLEM));
+        check("a commit anywhere is red",
+            WriteRunVerdict.across(3, 30, 0, 0, 0, 1).startsWith(WriteRunVerdict.PROBLEM));
+        // Three staff callers and nothing judged must not read as a clean sweep.
+        String noneJudged = WriteRunVerdict.across(3, 0, 0, 0, 30, 0);
+        check("a run that judged NOBODY is not green: " + noneJudged,
+            !noneJudged.startsWith(WriteRunVerdict.SUCCESS));
+        check("and says no front-office caller was among them",
+            noneJudged.contains("no front-office caller"));
+        check("a half nobody ran still holds green back",
+            !WriteRunVerdict.across(2, 19, 0, 1, 0, 0).startsWith(WriteRunVerdict.SUCCESS));
+        String clean = WriteRunVerdict.across(2, 10, 0, 0, 10, 0);
+        check("a complete run with judged shapes is green: " + clean,
+            clean.startsWith(WriteRunVerdict.SUCCESS));
+        check("and it still says how many were only readings", clean.contains("10 more were readings"));
+        check("and names how many callers it asked", clean.contains("2 callers"));
+
+        section("The picker cannot disagree with itself");
+        // A real run found this. 'fo' was signed in at startup, 'bo' later; the refresh inserted
+        // "every signed-in caller" at the top, and from then on the control SHOWED that while
+        // getValue() answered "fo". The run measured one caller under a picker promising all of
+        // them -- and what the picker names is who the writes get attributed to.
+        cache.clear("bo");
+        cache.store("fo", new SessionCache.Entry("t1", "member@kbs-check.invalid",
+            Audience.FRONT_OFFICE, "wss://staging.kadampabookings.org:443",
+            System.currentTimeMillis()));
+        refresh.invoke(app);
+        check("one slot, and it is the value", "fo".equals(caller.getValue()));
+        check("and the selection agrees with it",
+            "fo".equals(caller.getSelectionModel().getSelectedItem()));
+        // Now the second slot arrives and a NEW item is inserted at index 0 under the selection.
+        cache.store("bo", new SessionCache.Entry("t2", "staff@kbs-check.invalid",
+            Audience.BACK_OFFICE, "wss://staging.kadampabookings.org:443",
+            System.currentTimeMillis()));
+        refresh.invoke(app);
+        check("the earlier choice is kept rather than silently switched",
+            "fo".equals(caller.getValue()));
+        // THE INVARIANT: whatever the value is, the selected row is the same row, so the cell the
+        // reader sees and the value the run uses can never be two different callers.
+        check("and the value is the selected item, not a row the cell happens to render",
+            java.util.Objects.equals(caller.getValue(),
+                                     caller.getSelectionModel().getSelectedItem()));
+        check("the selected INDEX points at that same item",
+            caller.getSelectionModel().getSelectedIndex()
+                == caller.getItems().indexOf(caller.getValue()));
+        pick(caller, KbsCliUiApplication.EVERY_CALLER);
+        refresh.invoke(app);
+        check("choosing every signed-in caller survives a refresh",
+            KbsCliUiApplication.EVERY_CALLER.equals(caller.getValue()));
+        check("and still agrees with the selection",
+            java.util.Objects.equals(caller.getValue(),
+                                     caller.getSelectionModel().getSelectedItem()));
+        check("and the line says what the picker says: " + refusal.getText(),
+            refusal.getText().contains("2 callers"));
+        cache.clear("fo");
+        cache.clear("bo");
+        refresh.invoke(app);
+
+        section("The ids are remembered — against the host they were read on");
+        TextField person = (TextField) WindowCheckSupport.field(app, "writeOtherPerson");
+        TextField attendance = (TextField) WindowCheckSupport.field(app, "writeOtherAttendance");
+        TextField conversation = (TextField) WindowCheckSupport.field(app, "writeOtherConversation");
+        Method load = KbsCliUiApplication.class.getDeclaredMethod("loadWriteIds", String.class);
+        load.setAccessible(true);
+        String staging = "wss://staging.kadampabookings.org:443";
+        String elsewhere = "wss://localhost:8443";
+
+        // Typing is what saves, so the host marker is set first — exactly as syncWritePanel does it.
+        WindowCheckSupport.set(app, "writeIdsLoadedFor", staging);
+        person.setText("139");
+        attendance.setText("15960");
+        conversation.setText("1");
+
+        // Moving to another host: the marker moves BEFORE the boxes are refilled. That order is the
+        // whole safety of this feature. Reversed, emptying the boxes for the new host would fire the
+        // save listener while the marker still named the old one, and staging's ids would be wiped
+        // by the act of looking at a different server.
+        WindowCheckSupport.set(app, "writeIdsLoadedFor", elsewhere);
+        load.invoke(app, elsewhere);
+        check("the ids do NOT follow to another host", person.getText().isEmpty()
+            && attendance.getText().isEmpty() && conversation.getText().isEmpty());
+        person.setText("7");
+
+        WindowCheckSupport.set(app, "writeIdsLoadedFor", staging);
+        load.invoke(app, staging);
+        check("and coming back, what was typed is still there", "139".equals(person.getText())
+            && "15960".equals(attendance.getText()) && "1".equals(conversation.getText()));
+        check("so looking at another server did not erase them", "139".equals(person.getText()));
+
+        WindowCheckSupport.set(app, "writeIdsLoadedFor", elsewhere);
+        load.invoke(app, elsewhere);
+        check("each host keeps its own", "7".equals(person.getText()));
+        check("and only its own — the other host's attendance is not borrowed",
+            attendance.getText().isEmpty());
+
+        // An emptied box means "no id", which must not come back as something that reads as one.
+        person.setText("");
+        load.invoke(app, elsewhere);
+        check("an emptied box is forgotten, not stored blank", person.getText().isEmpty());
+        check("and the half it belongs to is then reported as not run",
+            KbsCliUiApplication.writeShapesNotRun(full,
+                WriteShapes.forCaller(1, null, 3, 4, 5, 6)).stream()
+                .anyMatch(name -> name.contains("ANOTHER person")));
+        WindowCheckSupport.set(app, "writeIdsLoadedFor", null);
+        java.nio.file.Files.deleteIfExists(java.nio.file.Path.of("conf",
+                                                                 "write-shapes-ids.properties"));
+
+        section("Ownership is claimed only where the scope establishes it");
+        // A real run found this one. Asked as a BACK-OFFICE caller, `select id from Person order by
+        // id limit 1` returned person 6 -- the lowest id in the table, a stranger -- and every row
+        // for that caller called a write against that stranger "own person". The premise holds for a
+        // member, whose Person reads are row-scoped to themselves, and for nobody else.
+        String unknowable = KbsCliUiApplication.writeMissingReason("error, own person",
+            false, false, false, true);
+        check("an own half is not run when ownership cannot be established: " + unknowable,
+            unknowable.contains("not"));
+        check("and it says the scope is the reason, not a missing id",
+            unknowable.contains("row-scoped") && !unknowable.contains("no id was given"));
+        check("the own attendance half says it too",
+            KbsCliUiApplication.writeMissingReason("media consumption, own attendance",
+                false, false, false, true).contains("row-scoped"));
+        // A filled-in box reported as "no id was given" would send the reader to the wrong fix.
+        check("a filled-in id is never explained away as missing",
+            !KbsCliUiApplication.writeMissingReason("error, own person", true, false, false, true)
+                .contains("no id was given"));
+        // The ANOTHER halves do not depend on knowing who the caller is, so they are unaffected.
+        check("an ANOTHER half is still judged on its own id",
+            KbsCliUiApplication.writeMissingReason("error, ANOTHER person", false, false, false, true)
+                .equals("no id was given for it"));
+        check("and a collision still reports as a collision where ownership IS known",
+            KbsCliUiApplication.writeMissingReason("error, ANOTHER person", true, false, false, false)
+                .contains("this caller's own person"));
+
+        section("A guest is not a member, though it holds a front-office token");
+        // The third run found this. A guest signs in through a booking's cart link and its token says
+        // FRONT_OFFICE, so asking the audience alone called it a member: three of its writes were
+        // judged against a member's rules and the refusals reported as failures. The read sweep had
+        // already settled who a slot is, and says why the rule is shared -- "so the two cannot
+        // disagree about who a slot is" -- so the window asks it rather than keeping a second copy.
+        String guestArm = VisibilityDeclaration.Arm.codeForSession(
+            Audience.FRONT_OFFICE.tokenCode(), VisibilityDeclaration.Arm.GUEST_USERNAME);
+        check("a front-office token cached as the guest username is the GUEST arm: " + guestArm,
+            VisibilityDeclaration.Arm.GUEST.code().equals(guestArm));
+        check("a named front-office caller is still the member arm",
+            VisibilityDeclaration.Arm.FRONT_OFFICE.code().equals(
+                VisibilityDeclaration.Arm.codeForSession(Audience.FRONT_OFFICE.tokenCode(),
+                                                         "member@kbs-check.invalid")));
+        check("and a back-office one is neither",
+            VisibilityDeclaration.Arm.BACK_OFFICE.code().equals(
+                VisibilityDeclaration.Arm.codeForSession(Audience.BACK_OFFICE.tokenCode(),
+                                                         "staff@kbs-check.invalid")));
+        // The bar must name the ARM. "A front-office caller, so not a verdict" beside a member's
+        // judged rows would describe two different things with one word.
+        check("a guest is called a guest, not a front-office caller",
+            "guest".equals(KbsCliUiApplication.armLabel(guestArm)));
+        check("and a back-office caller keeps its own name",
+            "back-office".equals(KbsCliUiApplication.armLabel(
+                VisibilityDeclaration.Arm.BACK_OFFICE.code())));
+        String guestBar = WriteRunVerdict.notAMember("guest", 10,
+            KbsCliUiApplication.armLabel(guestArm), 0);
+        check("so the bar says guest: " + guestBar, guestBar.contains("a guest caller"));
+        check("and it is plain, not red",
+            !guestBar.startsWith(WriteRunVerdict.PROBLEM)
+            && !guestBar.startsWith(WriteRunVerdict.SUCCESS));
+
         section("Dark mode: a muted label keeps the LIGHT theme's grey unless the pass reaches it");
         // Measured at 1.42:1 on the dark background, per restyleChrome's own comment. The miss has
         // happened twice now -- the sweep's findings list, then this panel -- so the check is generic:
@@ -271,6 +503,12 @@ public final class WritePanelCheck {
         } finally {
             Theme.DARK.set(wasDark);
         }
+    }
+
+    /** The picker is read as a wildcard everywhere else, so the one place that writes to it casts. */
+    @SuppressWarnings("unchecked")
+    private static void pick(ComboBox<?> box, String value) {
+        ((ComboBox<String>) box).setValue(value);
     }
 
     /** The longest label in the panel: its explanation. */

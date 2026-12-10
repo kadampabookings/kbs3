@@ -70,6 +70,39 @@ final class WriteRunVerdict {
     }
 
     /**
+     * The sentence for a run across several callers.
+     *
+     * <p>The same two traps as a single run, with one more: a run that asked three callers and judged
+     * none of them — all back-office, so every answer a reading — must not look like a clean sweep.
+     * It is reported as what it is, with the count of what was actually judged leading.
+     *
+     * @param judged    shapes asked as a caller these rules are written about, and matched
+     * @param readings  shapes asked as a caller they are not written about, so judged as neither
+     */
+    static String across(int callers, int judged, int mismatched, int notRun, int readings,
+                         int committed) {
+        String as = callers == 1 ? "" : " across " + callers + " callers";
+        if (committed > 0)
+            return PROBLEM + " " + committed + (committed == 1 ? " write COMMITTED" : " writes COMMITTED")
+                + as + " — the row is still there. Find it before anything else.";
+        if (mismatched > 0)
+            return PROBLEM + " " + mismatched + " of " + (judged + mismatched) + " judged shapes did"
+                + " not do what the rule says" + as + " — a rule has changed, or the probe is wrong.";
+        if (judged == 0 && readings > 0)
+            return readings + " shapes asked" + as + ", and NONE was judged: these declare what a"
+                + " MEMBER may write, and no front-office caller was among them.";
+        if (judged + readings == 0)
+            return "Nothing was asked" + as + ": no shape had an id to aim at.";
+        if (notRun > 0)
+            return judged + " shapes as designed" + as + ", but " + notRun + " not run for want of an"
+                + " id — so this says nothing about " + (notRun == 1 ? "it" : "them") + "."
+                + (readings > 0 ? "  " + readings + " more were readings, not verdicts." : "");
+        return SUCCESS + " All " + judged + " judged shapes as designed" + as
+            + " — own allowed, others refused, nothing committed."
+            + (readings > 0 ? "  " + readings + " more were readings, not verdicts." : "");
+    }
+
+    /**
      * The sentence for shapes asked as a caller they were never written about.
      *
      * <p>{@code WriteShapes} says what it is in its first line: the writes a MEMBER legitimately makes.
