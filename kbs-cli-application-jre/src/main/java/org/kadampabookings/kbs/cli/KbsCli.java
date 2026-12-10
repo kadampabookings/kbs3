@@ -1340,7 +1340,31 @@ public final class KbsCli {
             return "";
         int newline = text.indexOf('\n');
         String line = newline < 0 ? text : text.substring(0, newline);
-        return line.length() > 110 ? line.substring(0, 107) + "..." : line;
+        line = withoutWrapper(line);
+        return line.length() > 150 ? line.substring(0, 147) + "..." : line;
+    }
+
+    /**
+     * Drops the transport's own words from the front of a server message, so the budget goes to the
+     * reason rather than to the wrapper.
+     *
+     * <p>Every refusal arrives as "The transaction of N statements was refused: Server error: " and
+     * then the reason. That prefix is around 79 characters and identical on every line, so truncating
+     * the whole string at 110 left roughly thirty characters of the only part that differs. It cut
+     * "A booking's history is only added to, and accounts are not deleted from a client" down to
+     * "A booking's history is only...", which reads as a message about bookings refusing an ACCOUNT
+     * deletion -- and I reported that to the rule's author as a wording bug in their policy. It was
+     * not: it was this line. A census whose reasons are cut mid-sentence invents findings.
+     */
+    static String withoutWrapper(String line) {
+        // Unanchored on purpose. An ALLOWED_BUT_BROKEN verdict prepends its own explanation, so the
+        // transport's words sit in the MIDDLE -- "Authorized, but the probe's own statement failed
+        // before the companion: The transaction of 2 statements was refused: Server error: ERROR:
+        // value too..." -- and anchoring at the start would leave exactly those lines cut where the
+        // SQLSTATE should be, which is the one thing a broken probe has to say.
+        String stripped = line.replaceFirst("The transaction of \\d+ statements? was [a-z]+: ", "");
+        stripped = stripped.replaceFirst("Server error: ", "");
+        return stripped.isBlank() ? line : stripped;
     }
 
     private static int sweep(String[] args) throws Exception {
