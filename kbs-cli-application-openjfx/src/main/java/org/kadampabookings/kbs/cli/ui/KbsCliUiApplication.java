@@ -3409,14 +3409,11 @@ public final class KbsCliUiApplication extends Application {
      *
      * <p>A guest holds a FRONT-OFFICE token, so a bar reading "a front-office caller, so not a
      * verdict" beside a member's judged rows would be describing two different things with one word.
+     * The names live on the arm itself, so the window and the terminal sweep cannot drift apart.
      */
     static String armLabel(String armCode) {
         VisibilityDeclaration.Arm arm = VisibilityDeclaration.Arm.ofCode(armCode);
-        if (arm == VisibilityDeclaration.Arm.GUEST)
-            return "guest";
-        if (arm == VisibilityDeclaration.Arm.BACK_OFFICE)
-            return "back-office";
-        return armCode == null ? "unrecorded" : armCode;
+        return arm != null ? arm.label() : armCode == null ? "unrecorded" : armCode;
     }
 
     /** What the slot would reach, as the user sees it. Not the window's box: the session's own host. */

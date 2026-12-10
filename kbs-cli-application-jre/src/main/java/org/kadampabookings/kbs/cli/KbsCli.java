@@ -1138,7 +1138,8 @@ public final class KbsCli {
         if (hostProblem != null)
             throw new IllegalStateException(hostProblem);
         System.out.println("server   " + describe + "  — " + hostLabel(describe));
-        System.out.println("caller   " + entry.username());
+        System.out.println("caller   " + entry.username()
+            + "  (" + armOf(entry).label() + ")");
 
         try (ClientRuntime runtime = connected(server, parsed)) {
             String confirmation = CallerSession.restore(entry, timeout(parsed)).confirmAudience();
@@ -1158,16 +1159,28 @@ public final class KbsCli {
             // caller can see is theirs, which is how the census found person 121 and document 574. The
             // ids that must NOT be theirs cannot be discovered that way -- that is the whole point of
             // the scope -- so they are given, never guessed. An invented id would be somebody's row.
+            //
+            // "The first row it can see is its own" holds only where the SCOPE makes it hold. A member
+            // is row-scoped to itself; a back-office caller reads everybody, so this returned the lowest
+            // id in the table -- a stranger -- and called every write against them "own person". A GUEST
+            // reads the cart's person, which is not its own either, and its token says fo, so asking the
+            // audience was not enough. Ask the arm, and claim ownership only where it is established.
+            boolean memberCaller = ownRowsAreKnowable(entry);
             Map<String, Integer> own = new LinkedHashMap<>();
-            Integer ownPerson = rowIdOf("Person", reader, own);
-            Integer ownAttendance = rowIdOf("Attendance", reader, own);
+            Integer ownPerson = memberCaller ? rowIdOf("Person", reader, own) : null;
+            Integer ownAttendance = memberCaller ? rowIdOf("Attendance", reader, own) : null;
             // Conversation IS row-scoped and enforced, so the first one this caller can read is one
             // they are in. A caller who is in none reads nothing here, and the positive half of the
             // chat rule is then left out rather than aimed at somebody else's thread.
-            Integer ownConversation = rowIdOf("Conversation", reader, own);
-            System.out.println("own      person " + ownPerson + ", attendance " + ownAttendance
-                + ", conversation " + ownConversation
-                + "  (read as this caller, so these are the caller's own)");
+            Integer ownConversation = memberCaller ? rowIdOf("Conversation", reader, own) : null;
+            if (memberCaller)
+                System.out.println("own      person " + ownPerson + ", attendance " + ownAttendance
+                    + ", conversation " + ownConversation
+                    + "  (read as this caller, so these are the caller's own)");
+            else
+                System.out.println("own      not knowable for a " + armOf(entry).label() + " caller:"
+                    + " it reads more than its own rows, so the first one it can see is not"
+                    + " necessarily its own. The OWN halves are left out.");
 
             List<WriteShapes.Shape> shapes = WriteShapes.forCaller(ownPerson,
                 intOrNull(parsed, "other-person"), ownAttendance,
@@ -1175,20 +1188,27 @@ public final class KbsCli {
                 intOrNull(parsed, "other-conversation"));
             System.out.println();
 
-            int matched = 0, mismatched = 0;
+            int matched = 0, mismatched = 0, readings = 0;
             for (WriteShapes.Shape shape : shapes) {
                 WriteVerdict verdict = runner.ask(shape.probe());
                 boolean ok = shape.matched(verdict);
-                if (ok)
+                // These shapes declare what a MEMBER may write. Asked as anything else they are still
+                // worth sending -- what a back-office caller or a guest may write is a real question --
+                // but the answers are readings, and calling one a MISMATCH blames the server for
+                // obeying a rule that was never about this caller.
+                if (!memberCaller)
+                    readings++;
+                else if (ok)
                     matched++;
                 else
                     mismatched++;
-                System.out.println("  " + (ok ? "ok      " : "MISMATCH")
+                System.out.println("  " + (!memberCaller ? "reading " : ok ? "ok      " : "MISMATCH")
                     + "  " + pad(verdict.allowed() ? "allowed" : "refused") + shape.name()
-                    + (ok ? "   — " + shape.why()
+                    + (!memberCaller ? "   — not a verdict: this shape declares what a MEMBER may write"
+                       : ok ? "   — " + shape.why()
                           : "   — expected " + (shape.expectAllowed() ? "allowed" : "refused")
                             + ", because " + shape.why()));
-                if (!ok || verdict.outcome() == WriteVerdict.Outcome.REFUSED)
+                if ((!ok && memberCaller) || verdict.outcome() == WriteVerdict.Outcome.REFUSED)
                     System.out.println("              " + firstLine(verdict.detail()));
                 if (verdict.mustStop()) {
                     System.out.println();
@@ -1198,8 +1218,15 @@ public final class KbsCli {
             }
 
             System.out.println();
-            System.out.println("         matched " + matched + "   MISMATCHED " + mismatched
-                + "   shapes " + shapes.size());
+            if (memberCaller)
+                System.out.println("         matched " + matched + "   MISMATCHED " + mismatched
+                    + "   shapes " + shapes.size());
+            else
+                // Not a pass. Zero mismatches out of zero verdicts says nothing about anybody.
+                System.out.println("         readings " + readings + "   VERDICTS 0"
+                    + "   shapes " + shapes.size()
+                    + "  — these declare what a MEMBER may write, and this caller is a "
+                    + armOf(entry).label() + " one, so none of them was judged.");
             // Say what was NOT covered. A shape left out because its id was not given is not a pass.
             if (intOrNull(parsed, "other-person") == null)
                 System.out.println("  not run: the ANOTHER-person halves — pass --other-person <id>.");
@@ -1209,13 +1236,39 @@ public final class KbsCli {
             if (intOrNull(parsed, "other-conversation") == null)
                 System.out.println("  not run: chat into another conversation"
                     + " — pass --other-conversation <id>.");
-            if (ownConversation == null)
+            if (!memberCaller)
+                System.out.println("  not run: every OWN half — only a front-office member's rows are"
+                    + " row-scoped to itself, so this caller's own could not be discovered by reading"
+                    + " as it.");
+            else if (ownConversation == null)
                 System.out.println("  not run: posting into the caller's OWN conversation — this"
                     + " caller is in none, so there was no thread of theirs to post into.");
             System.out.println("  not run: PushSubscriptionRecipient, which needs the subscription's"
                 + " generated key and so a two-statement batch the probe form does not build.");
             return mismatched == 0 ? EXIT_OK : EXIT_ERROR;
         }
+    }
+
+    /**
+     * The arm a cached session is, by the rule the read sweep uses -- never the audience alone.
+     *
+     * @see VisibilityDeclaration.Arm#codeForSession(String, String)
+     */
+    static VisibilityDeclaration.Arm armOf(SessionCache.Entry entry) {
+        return VisibilityDeclaration.Arm.ofCode(VisibilityDeclaration.Arm.codeForSession(
+            entry.audience().tokenCode(), entry.username()));
+    }
+
+    /**
+     * Whether "the first row this caller can see is its own" is true of this caller.
+     *
+     * <p>It is true of a member, whose Person, Attendance and Conversation reads are row-scoped to
+     * itself. It is false of a back-office caller, which reads everybody, and false of a guest, which
+     * reads the cart's person. For those two the own halves are left out rather than aimed at a
+     * stranger and labelled "own".
+     */
+    static boolean ownRowsAreKnowable(SessionCache.Entry entry) {
+        return armOf(entry) == VisibilityDeclaration.Arm.FRONT_OFFICE;
     }
 
     /** An integer option, or null when it was not given. */
