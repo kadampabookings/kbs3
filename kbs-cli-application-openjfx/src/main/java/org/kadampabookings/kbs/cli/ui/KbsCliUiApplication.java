@@ -31,6 +31,7 @@ import dev.webfx.stack.db.query.cli.DomainModelDescription;
 import dev.webfx.stack.orm.domainmodel.DomainClass;
 import dev.webfx.stack.orm.domainmodel.DomainField;
 import org.kadampabookings.kbs.cli.analyze.DqlAnalyze;
+import org.kadampabookings.kbs.cli.readscope.ColumnRules;
 import org.kadampabookings.kbs.cli.writescope.WriteColumnRules;
 import org.kadampabookings.kbs.cli.readscope.Invariant;
 import org.kadampabookings.kbs.cli.readscope.Probe;
@@ -89,6 +90,8 @@ import javafx.util.Duration;
 import javafx.util.StringConverter;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 
 /**
@@ -1416,7 +1419,7 @@ public final class KbsCliUiApplication extends Application {
         classes.setOnMouseClicked(event -> {
             DomainClass selected = classes.getSelectionModel().getSelectedItem();
             if (event.getClickCount() == 2 && selected != null)
-                statementBox.appendStatement("select id from " + selected.getName() + " limit 20");
+                statementBox.appendStatement(selectStatementFor(selected));
         });
         fields.setOnMouseClicked(event -> {
             DomainField selected = fields.getSelectionModel().getSelectedItem();
@@ -1763,6 +1766,125 @@ public final class KbsCliUiApplication extends Application {
      * the widest class in the model, and a cache here would be a second copy of the census to keep in
      * step with the server box, the caller box and the sweep that rewrites the file underneath.
      */
+    /**
+     * The statement a double-click writes for a class: the fields this caller may read, not just the id.
+     *
+     * <p>Built from the SAME per-field verdict the padlocks are drawn from, because a select that
+     * named a field the row beside it shows shut would be the window contradicting itself in two
+     * places at once.
+     *
+     * <p>A foreign key is written {@code name.id}, never bare. A bare FK does not fetch a key: it
+     * fetches the target's whole display group, which on this schema is how a query asking for a
+     * booking quietly returns somebody's special needs. The operator can still type the bare name --
+     * and should, to see that -- but a statement this window WRITES will not reach for personal data
+     * nobody named.
+     *
+     * <p>A class with nothing readable falls back to the id alone rather than to an empty select,
+     * since a refusal is the very thing somebody double-clicking a shut class is probably after.
+     */
+    private String selectStatementFor(DomainClass owner) {
+        List<String> names = readableSelectFields(owner);
+        int all = owner.getFields().size();
+        if (names.isEmpty()) {
+            status.setText("No field of " + owner.getName() + " is readable as " + callerWord()
+                           + ", so the id alone is written — run it to see the refusal.");
+            return "select id from " + owner.getName() + tailFor(owner);
+        }
+        if (names.size() < all)
+            status.setText(names.size() + " of " + all + " fields of " + owner.getName()
+                           + " are readable as " + callerWord() + "; the rest are left out.");
+        else
+            status.setText("All " + all + " fields of " + owner.getName() + " are readable as "
+                           + callerWord() + ".");
+        return "select " + wrappedFieldList(names) + "\n  from " + owner.getName() + tailFor(owner);
+    }
+
+    /**
+     * What follows the table name: the newest rows first, and never more than twenty of them.
+     *
+     * <p>Newest first because a bounded look at a table somebody is testing wants the rows most likely
+     * to have been touched, and the first twenty by insertion order are the oldest rows in the system.
+     *
+     * <p>Guarded on the class actually having an id rather than assumed, because every class in this
+     * model having one is a fact about today's model, not a rule — and ordering by a field that is not
+     * there would turn a convenience into a statement that cannot run.
+     */
+    private static String tailFor(DomainClass owner) {
+        for (DomainField field : owner.getFields())
+            if ("id".equals(field.getName()))
+                return " order by id desc limit 20";
+        return " limit 20";
+    }
+
+    /** The caller as a sentence says it, so a status line reads as English and not as a slot name. */
+    private String callerWord() {
+        String caller = chosenCaller();
+        return caller == null ? "a caller with no session" : caller;
+    }
+
+    /** Every field of the class this caller may read, written as a select names them. */
+    private List<String> readableSelectFields(DomainClass owner) {
+        String caller = chosenCaller();
+        SweepCensus.Answer answer = census.get(keyFor(owner.getName(), caller));
+        VisibilityDeclaration.Arm arm = censusArmFor(caller, answer);
+        VisibilityMark.Mark classMark = VisibilityMark.of(
+            declaration, owner.getName(), caller, arm, answer);
+        boolean staff = arm == VisibilityDeclaration.Arm.BACK_OFFICE;
+        List<String> names = new ArrayList<>();
+        for (DomainField field : owner.getFields())
+            if (readableInSelect(field, classMark, staff))
+                names.add(field.getForeignClass() != null ? field.getName() + ".id" : field.getName());
+        // THE ID FIRST, then alphabetical. The model hands its fields over in its own order, which is
+        // neither the order they were declared in nor one a reader can predict, so a long select came
+        // out looking shuffled and there was no way to tell at a glance whether a field was in it. The
+        // id leads because it is the row's name: every other field is an attribute of whatever it
+        // identifies. Case-insensitive, so a capitalised field would sort where somebody looks for it
+        // rather than ahead of the whole lowercase alphabet.
+        names.sort(Comparator.comparing((String name) -> name.equals("id") ? 0 : 1)
+                       .thenComparing(String.CASE_INSENSITIVE_ORDER));
+        return names;
+    }
+
+    /**
+     * Whether a select this window writes may name the field.
+     *
+     * <p>The column deny is asked FIRST and separately, and that is the whole subtlety here. A denied
+     * column is marked SHUT with a standing of NOT_JUDGED — rightly, since nothing measured it and the
+     * row must not go red — and "unknown counts as readable", which is what keeps an unswept caller
+     * from being told it can read nothing, would otherwise wave every denied column straight through.
+     * Unknown and refused both wear NOT_JUDGED; only one of them is an absence of knowledge.
+     */
+    private static boolean readableInSelect(DomainField field, VisibilityMark.Mark classMark,
+                                            boolean staff) {
+        if (ColumnRules.of(field.getDomainClass().getSqlTableName(), field.getSqlColumnName())
+                .refuses(staff))
+            return false;
+        if (classMark.access() == VisibilityMark.Access.OPEN)
+            return true;
+        // Nothing has judged this root for this caller, so it is not known to be shut, and a statement
+        // that silently dropped every field on that basis would be answering a question nobody asked.
+        return classMark.standing() == VisibilityMark.Standing.NOT_JUDGED;
+    }
+
+    /** The field list across as many lines as it takes, aligned under the one the select starts. */
+    private static String wrappedFieldList(List<String> names) {
+        StringBuilder all = new StringBuilder();
+        int lineLength = "select ".length();
+        for (int i = 0; i < names.size(); i++) {
+            String piece = names.get(i) + (i == names.size() - 1 ? "" : ",");
+            if (lineLength + piece.length() > 96 && i > 0) {
+                all.append("\n       ");
+                lineLength = 7;
+            } else if (i > 0) {
+                all.append(' ');
+                lineLength++;
+            }
+            all.append(piece);
+            lineLength += piece.length();
+        }
+        return all.toString();
+    }
+
     private VisibilityMark.Mark fieldMark(DomainField field) {
         DomainClass owner = field.getDomainClass();
         String caller = chosenCaller();

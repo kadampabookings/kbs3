@@ -1,8 +1,10 @@
 package org.kadampabookings.kbs.cli.ui;
 
 import dev.webfx.stack.orm.domainmodel.DomainClass;
+import dev.webfx.stack.orm.domainmodel.DomainField;
 import javafx.scene.Node;
 import javafx.scene.control.ComboBox;
+import org.kadampabookings.kbs.cli.readscope.ColumnRules;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListCell;
 import org.kadampabookings.kbs.cli.writescope.WriteColumnRules;
@@ -405,9 +407,12 @@ public final class DomainRowCheck {
             classes.getSelectionModel().select(first);
             doubleClick(classes);
             String afterFirst = box.getText();
-            check("into an empty box it writes the statement alone, with no blank line in front: ["
-                  + afterFirst + "]",
-                  afterFirst.equals("select id from " + first.getName() + " limit 20"));
+            // WHAT IT SEPARATES, never what it says. These assertions used to spell the statement out,
+            // and so failed the day a double-click began naming readable fields instead of the id —
+            // a true change breaking a check that was only ever about blank lines.
+            check("into an empty box it writes the statement alone, with no blank line in front",
+                  !afterFirst.isEmpty() && !afterFirst.startsWith("\n")
+                  && afterFirst.startsWith("select ") && afterFirst.contains(first.getName()));
 
             classes.getSelectionModel().select(second);
             doubleClick(classes);
@@ -416,27 +421,132 @@ public final class DomainRowCheck {
             // statement — and anything else somebody had typed around it.
             check("a second double-click KEEPS the first statement: " + afterSecond.startsWith(afterFirst),
                   afterSecond.startsWith(afterFirst));
+            String added = afterSecond.substring(afterFirst.length());
             check("and separates the two by exactly one blank line",
-                  afterSecond.equals(afterFirst + "\n\nselect id from " + second.getName()
-                                     + " limit 20"));
+                  added.startsWith("\n\nselect ") && !added.startsWith("\n\n\n")
+                  && added.contains(second.getName()));
 
             // A box somebody was mid-sentence in, ending in no newline at all: the separator is
             // measured against what is there, so this gains two and the case above gains none.
             box.setText("select count(1) from Person\n\n");
             classes.getSelectionModel().select(first);
             doubleClick(classes);
-            check("a box already ending in a blank line gains no second one: ["
-                  + box.getText().replace("\n", "\\n") + "]",
-                  box.getText().equals("select count(1) from Person\n\nselect id from "
-                                       + first.getName() + " limit 20"));
+            check("a box already ending in a blank line gains no second one",
+                  box.getText().startsWith("select count(1) from Person\n\nselect ")
+                  && !box.getText().contains("\n\n\n"));
 
             box.setText("select count(1) from Person");
             classes.getSelectionModel().select(first);
             doubleClick(classes);
             check("and one ending mid-line gains the newline AND the blank line",
-                  box.getText().equals("select count(1) from Person\n\nselect id from "
-                                       + first.getName() + " limit 20"));
+                  box.getText().startsWith("select count(1) from Person\n\nselect ")
+                  && !box.getText().contains("\n\n\n"));
             box.setText("");
+        }
+
+        section("The select names the fields this caller may read, and no denied column");
+        if (box != null) {
+            classes.getItems().setAll(allInPanel);
+            stage.getScene().getRoot().snapshot(null, null);
+            // A ROOT THIS CALLER READS, found rather than chosen, so the section says nothing about
+            // one particular class that a later declaration edit could quietly make untrue.
+            DomainClass readable = null;
+            for (DomainClass c : allInPanel)
+                if (c.getFields().size() > 3 && survives(app, c)) { readable = c; break; }
+            check("the model offers a readable class with fields to name: "
+                  + (readable == null ? "none" : readable.getName()), readable != null);
+            if (readable != null) {
+                box.setText("");
+                classes.getSelectionModel().select(readable);
+                doubleClick(classes);
+                String sql = box.getText();
+                System.out.println("    → " + sql.replace("\n", "\n      "));
+                check("it names more than the id", !sql.startsWith("select id from "));
+
+                // THE ORDER, read back off the statement itself rather than off the list that built
+                // it, because the order somebody reads is the one the text is in.
+                List<String> listed = fieldListOf(sql);
+                check("the id is named first: " + (listed.isEmpty() ? "nothing" : listed.get(0)),
+                      !listed.isEmpty() && listed.get(0).equals("id"));
+                List<String> sorted = new ArrayList<>(listed.subList(1, listed.size()));
+                sorted.sort(String.CASE_INSENSITIVE_ORDER);
+                check("and the rest run alphabetically: " + listed.size() + " fields",
+                      sorted.equals(listed.subList(1, listed.size())));
+                check("it still reads as one select of that class",
+                      sql.startsWith("select ") && sql.contains(" from " + readable.getName())
+                      && sql.endsWith(" limit 20"));
+                // EVERY class in the model has an id, so every statement it writes should be ordered
+                // by it. Asserted over all 109 rather than the one above, so that a class arriving
+                // without an id is reported here rather than as a statement that will not run.
+                int noId = 0, disagree = 0;
+                for (DomainClass c : allInPanel) {
+                    boolean hasId = false;
+                    for (DomainField f : c.getFields())
+                        if ("id".equals(f.getName())) { hasId = true; break; }
+                    if (!hasId) noId++;
+                    box.setText("");
+                    classes.getSelectionModel().select(c);
+                    doubleClick(classes);
+                    boolean ordered = box.getText().endsWith(" order by id desc limit 20");
+                    if (ordered != hasId) disagree++;
+                }
+                // ORDERED BY ID EXACTLY WHEN THERE IS ONE — both directions in one statement, over the
+                // whole model rather than the single class above. Today every class has an id, so the
+                // second direction cannot bite and this assertion is only as strong as the first half;
+                // it is written this way so the day a class arrives without one, the answer comes from
+                // here rather than from a statement that will not run.
+                check("every statement orders by id exactly when its class has one: " + disagree
+                      + " disagree across " + allInPanel.size() + " classes, " + noId
+                      + " of which have no id", disagree == 0);
+
+                // NO BARE FOREIGN KEY. A bare FK does not fetch a key, it fetches the target's whole
+                // display group -- which on this schema is how a query asking about a booking comes
+                // back carrying somebody's special needs.
+                int fks = 0, bare = 0;
+                for (DomainField f : readable.getFields())
+                    if (f.getForeignClass() != null) {
+                        fks++;
+                        if (sql.matches("(?s).*[ ,(]" + f.getName() + "[ ,\\n].*")) bare++;
+                    }
+                check("every foreign key is written name.id, none bare: " + fks + " keys, "
+                      + bare + " bare", bare == 0);
+
+                // A column the read rules deny is absent, derived from the rules themselves.
+                // A CLASS THAT ACTUALLY HAS ONE, hunted for rather than hoped for: asking this of
+                // whichever class came first made the assertion pass by having nothing to find.
+                DomainClass withDenial = null;
+                String denied = null;
+                for (DomainClass c : allInPanel) {
+                    if (!survives(app, c)) continue;
+                    for (DomainField f : c.getFields())
+                        if (ColumnRules.of(c.getSqlTableName(), f.getSqlColumnName()).refuses(false)) {
+                            withDenial = c; denied = f.getName(); break;
+                        }
+                    if (withDenial != null) break;
+                }
+                check("the rules deny a column on some class this caller reads: "
+                      + (denied == null ? "none found" : withDenial.getName() + "." + denied),
+                      withDenial != null);
+                if (withDenial != null) {
+                    box.setText("");
+                    classes.getSelectionModel().select(withDenial);
+                    doubleClick(classes);
+                    String guarded = box.getText();
+                    check("and the select leaves it out: " + denied,
+                          !guarded.matches("(?s).*[ ,]" + denied + "[ ,\\n].*"));
+                    check("while still naming that class's other fields",
+                          guarded.startsWith("select ") && !guarded.startsWith("select id from "));
+                }
+
+                int longest = 0;
+                for (String line : sql.split("\n")) longest = Math.max(longest, line.length());
+                check("it is wrapped rather than one endless line: longest " + longest,
+                      longest <= 100);
+            }
+            box.setText("");
+            classes.getItems().setAll(rows);
+            stage.getScene().getRoot().snapshot(null, null);
+            drawn = cellsByName(classes);
         }
 
         section("A recycled cell carries nothing onto the next row");
@@ -530,6 +640,24 @@ public final class DomainRowCheck {
             javafx.scene.input.MouseEvent.MOUSE_CLICKED, 0, 0, 0, 0,
             javafx.scene.input.MouseButton.PRIMARY, 2,
             false, false, false, false, true, false, false, false, false, false, null));
+    }
+
+    /** The field names a generated select lists, in the order the text lists them. */
+    private static List<String> fieldListOf(String statement) {
+        int from = statement.indexOf("\n  from ");
+        String list = statement.substring("select ".length(), from < 0 ? statement.length() : from);
+        List<String> names = new ArrayList<>();
+        for (String piece : list.split(","))
+            if (!piece.isBlank()) names.add(piece.trim());
+        return names;
+    }
+
+    /** Whether the panel's own filter would keep this class — its readable predicate, reused. */
+    private static boolean survives(Object app, DomainClass of) throws Exception {
+        java.lang.reflect.Method m = app.getClass()
+            .getDeclaredMethod("survivesReadableFilter", DomainClass.class);
+        m.setAccessible(true);
+        return (Boolean) m.invoke(app, of);
     }
 
     private static Label nameOf(ListCell<?> cell) {
