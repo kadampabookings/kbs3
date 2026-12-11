@@ -69,6 +69,49 @@ public final class WindowCheckSupport {
     }
 
     /**
+     * Takes the application-launch booter out of the boot before it can run.
+     *
+     * <p>THE SUITE'S FLAKE, and it was a real one: roughly one JVM in forty wedged before printing a
+     * single assertion, so about a third of full runs lost a check — a different check each time, which
+     * is what kept it looking like a bad check rather than a bad harness.
+     *
+     * <p>Two things were starting the JavaFX toolkit in the same process. {@code initialize()} boots
+     * every registered module, and {@code WebFxKitLauncherModuleBooter} — boot level
+     * APPLICATION_LAUNCH_LEVEL — answers by spawning a thread that calls {@code Application.launch()},
+     * the real application, which nothing here wants. The checks start the toolkit themselves on the
+     * line below. Whoever lost the race left the launcher parked on {@code LauncherImpl}'s latch with
+     * the FX thread idle and nothing to wake it: a thread dump at 25s showed exactly that, two latches
+     * waiting and an application thread with an empty queue.
+     *
+     * <p>So the booter is removed rather than raced. A check harness has no business launching the
+     * application, and nothing in these checks touches {@code WebFxKitLauncher}.
+     *
+     * <p>Loudly, if the field is ever renamed. The alternative is a harness that quietly goes back to
+     * losing a check in every third run, which took a 25-second SIGQUIT and forty JVMs to find once.
+     */
+    private static void dropApplicationLaunchBooter() {
+        String owner = "dev.webfx.platform.boot.spi.impl.ApplicationModuleBooterManager";
+        try {
+            java.lang.reflect.Field field = Class.forName(owner).getDeclaredField("moduleBooters");
+            field.setAccessible(true);
+            List<?> booters = (List<?>) field.get(null);
+            boolean removed = booters.removeIf(booter ->
+                booter instanceof dev.webfx.platform.boot.spi.ApplicationModuleBooter named
+                && "webfx-kit-launcher".equals(named.getModuleName()));
+            if (!removed)
+                throw new IllegalStateException(
+                    "no webfx-kit-launcher booter to remove — if WebFX stopped registering it the"
+                    + " guard can go, but check first that nothing launches the application behind"
+                    + " these checks, because that is what used to hang one JVM in forty");
+        } catch (ReflectiveOperationException | ClassCastException cannot) {
+            throw new IllegalStateException(
+                "could not reach " + owner + ".moduleBooters to drop the application-launch booter."
+                + " Until it is reachable again these checks race WebFX for the toolkit and roughly"
+                + " one JVM in forty hangs before printing anything", cannot);
+        }
+    }
+
+    /**
      * Boots, starts the toolkit, runs the body ON the FX application thread, and exits with the tally.
      *
      * <p>Exits the process itself: {@code Platform.startup} leaves a non-daemon FX thread, so a check that
@@ -76,6 +119,7 @@ public final class WindowCheckSupport {
      */
     public static void run(String name, Body body) {
         ApplicationModuleBooterManager.setBootLogging(false);
+        dropApplicationLaunchBooter();
         ApplicationModuleBooterManager.initialize();
         CountDownLatch up = new CountDownLatch(1);
         Platform.startup(up::countDown);
