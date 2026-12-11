@@ -67,6 +67,35 @@ final class DqlEditor extends CodeArea {
     }
 
     /**
+     * Adds a statement at the END of whatever is already there, a blank line between them.
+     *
+     * <p>Not {@code setText}. Double-clicking a class used to replace the box wholesale, which threw
+     * away however many statements somebody had built up — the box is a scratchpad people work in, not
+     * a field showing one value, and the blank line is how its statements are already separated.
+     *
+     * <p>The caret follows the new statement, and that is not a flourish: appended below the fold, it
+     * looks exactly like nothing having happened, and the next thing somebody types would land wherever
+     * the caret had been left instead.
+     */
+    void appendStatement(String statement) {
+        if (statement == null || statement.isEmpty())
+            return;
+        String existing = getText();
+        StringBuilder added = new StringBuilder();
+        // Measured against what is ALREADY there, so a box ending in one newline gains one and a box
+        // ending in two gains none — the separator is always exactly one blank line, never two.
+        if (!existing.isEmpty()) {
+            if (!existing.endsWith("\n"))
+                added.append('\n');
+            if (!existing.endsWith("\n\n"))
+                added.append('\n');
+        }
+        added.append(statement);
+        insertText(getDocumentEnd(), added.toString(), StyleAttributeMap.EMPTY);
+        select(getDocumentEnd());
+    }
+
+    /**
      * Re-draws the text in the current theme's colours.
      *
      * <p>A {@code SyntaxDecorator} is asked for a paragraph when that paragraph changes, so a palette

@@ -393,6 +393,52 @@ public final class DomainRowCheck {
             drawn = cellsByName(classes);
         }
 
+        section("Double-clicking a class APPENDS its statement, and keeps what was there");
+        DqlEditor box = (DqlEditor) WindowCheckSupport.field(app, "statementBox");
+        check("the window has a statement box to write into", box != null);
+        if (box != null) {
+            classes.getItems().setAll(rows);
+            stage.getScene().getRoot().snapshot(null, null);
+            box.setText("");
+            DomainClass first = rows.get(0), second = rows.get(1);
+
+            classes.getSelectionModel().select(first);
+            doubleClick(classes);
+            String afterFirst = box.getText();
+            check("into an empty box it writes the statement alone, with no blank line in front: ["
+                  + afterFirst + "]",
+                  afterFirst.equals("select id from " + first.getName() + " limit 20"));
+
+            classes.getSelectionModel().select(second);
+            doubleClick(classes);
+            String afterSecond = box.getText();
+            // THE WHOLE POINT. This used to be setText, so the second double-click destroyed the first
+            // statement — and anything else somebody had typed around it.
+            check("a second double-click KEEPS the first statement: " + afterSecond.startsWith(afterFirst),
+                  afterSecond.startsWith(afterFirst));
+            check("and separates the two by exactly one blank line",
+                  afterSecond.equals(afterFirst + "\n\nselect id from " + second.getName()
+                                     + " limit 20"));
+
+            // A box somebody was mid-sentence in, ending in no newline at all: the separator is
+            // measured against what is there, so this gains two and the case above gains none.
+            box.setText("select count(1) from Person\n\n");
+            classes.getSelectionModel().select(first);
+            doubleClick(classes);
+            check("a box already ending in a blank line gains no second one: ["
+                  + box.getText().replace("\n", "\\n") + "]",
+                  box.getText().equals("select count(1) from Person\n\nselect id from "
+                                       + first.getName() + " limit 20"));
+
+            box.setText("select count(1) from Person");
+            classes.getSelectionModel().select(first);
+            doubleClick(classes);
+            check("and one ending mid-line gains the newline AND the blank line",
+                  box.getText().equals("select count(1) from Person\n\nselect id from "
+                                       + first.getName() + " limit 20"));
+            box.setText("");
+        }
+
         section("A recycled cell carries nothing onto the next row");
         // THE ONE BUG A BACKGROUND INTRODUCES, and the reason the empty branch clears the style as
         // well as the graphic. A ListCell is reused down the list as it scrolls, so a red set on a
@@ -476,6 +522,14 @@ public final class DomainRowCheck {
         java.lang.reflect.Method m = on.getClass().getDeclaredMethod(name, String.class);
         m.setAccessible(true);
         m.invoke(on, "");
+    }
+
+    /** A synthetic double-click on a list, so the handler is tested through its own wiring. */
+    private static void doubleClick(javafx.scene.Node node) {
+        node.getOnMouseClicked().handle(new javafx.scene.input.MouseEvent(
+            javafx.scene.input.MouseEvent.MOUSE_CLICKED, 0, 0, 0, 0,
+            javafx.scene.input.MouseButton.PRIMARY, 2,
+            false, false, false, false, true, false, false, false, false, false, null));
     }
 
     private static Label nameOf(ListCell<?> cell) {

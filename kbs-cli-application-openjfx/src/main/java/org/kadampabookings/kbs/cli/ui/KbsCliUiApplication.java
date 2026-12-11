@@ -1409,10 +1409,14 @@ public final class KbsCliUiApplication extends Application {
         });
         // Double-click writes a statement rather than running one: the operator reads it before it goes to
         // a server, which is the habit this tool wants — especially the one pointed at production.
+        //
+        // APPENDED, not substituted. It replaced the box wholesale until 2026-12-11, so a second
+        // double-click destroyed the statement you had just written — and the box is a scratchpad
+        // people build several statements in, which is why they are blank-line separated at all.
         classes.setOnMouseClicked(event -> {
             DomainClass selected = classes.getSelectionModel().getSelectedItem();
             if (event.getClickCount() == 2 && selected != null)
-                statementBox.setText("select id from " + selected.getName() + " limit 20");
+                statementBox.appendStatement("select id from " + selected.getName() + " limit 20");
         });
         fields.setOnMouseClicked(event -> {
             DomainField selected = fields.getSelectionModel().getSelectedItem();
