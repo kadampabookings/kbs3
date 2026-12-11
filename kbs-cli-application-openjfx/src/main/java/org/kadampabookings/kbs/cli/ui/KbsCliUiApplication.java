@@ -253,7 +253,18 @@ public final class KbsCliUiApplication extends Application {
     private final ToggleButton sweepTool = new ToggleButton();
 
     /** The write panel's own controls. The census is not here yet; the shapes are. */
-    private final ToggleButton writeTool = new ToggleButton();
+    /**
+     * Read and write scope, in one view with a tab each.
+     *
+     * <p>They were two tools on the rail, which said they were two kinds of thing. They are one kind
+     * asked twice -- curated cases, each carrying the same {@code Coverage} and each judged against a
+     * declared expectation -- and the rail said so by putting a flask next to a magnifying glass.
+     *
+     * <p>The remembered panel name doubles as the remembered tab: a layout saved as "write" opens this
+     * view on the Write tab, so nothing had to be added to the saved layout and nothing saved by an
+     * older build opens on the wrong thing.
+     */
+    private javafx.scene.control.TabPane scopeTabs;
     private final ComboBox<String> writeCaller = new ComboBox<>();
     private final TextField writeOtherPerson = new TextField();
     private final TextField writeOtherAttendance = new TextField();
@@ -1262,6 +1273,7 @@ public final class KbsCliUiApplication extends Application {
         // that cannot be read at all. The list scrolls itself; the rest of the view is short.
         sweepPanel = buildSweepPanel();
         writePanel = scrollable(buildWritePanel());
+        scopeTabs = buildScopeTabs();
         hideBrowser.setGraphic(Icons.hidePanel(16));
         hideBrowser.setTooltip(new Tooltip("Hide the panel (the tool buttons on the left bring it back)"));
         // Flat: a full button here would read as an action on the content rather than on the furniture.
@@ -2613,6 +2625,8 @@ public final class KbsCliUiApplication extends Application {
         // Which view the panel opens on, before it is shown, so it never appears holding the wrong one.
         openPanel = layout.panel();
         panelHolder.setCenter(panelFor(openPanel));
+        // After the restore, never before: selecting a tab IS a change of panel here.
+        followScopeTab();
         double rememberedEditorHeight = layout.editorHeight();
         double rememberedClassesHeight = layout.classesHeight();
         showBrowser(root, browser, layout.browserShowing());
@@ -2629,9 +2643,12 @@ public final class KbsCliUiApplication extends Application {
         // Two ways in and one way out, both ending in the same call: the tool button switches the panel,
         // and the panel's own button only ever closes it.
         domainTool.setOnAction(event -> chooseTool(root, answerSplit, "domain"));
-        probesTool.setOnAction(event -> chooseTool(root, answerSplit, PANEL_PROBES));
+        // ONE button for two tabs, and it must carry the tab that is open -- not PANEL_PROBES. The
+        // click is a toggle: chooseTool closes the panel when the name it is given is already showing,
+        // so a hard-coded "probes" would switch the Write tab away instead of closing, and the button
+        // would never close the view it was pointing at.
+        probesTool.setOnAction(event -> chooseTool(root, answerSplit, openScopeTab));
         sweepTool.setOnAction(event -> chooseTool(root, answerSplit, PANEL_SWEEP));
-        writeTool.setOnAction(event -> chooseTool(root, answerSplit, PANEL_WRITE));
         settingsTool.setOnAction(event -> chooseTool(root, answerSplit, PANEL_SETTINGS));
         hideBrowser.setOnAction(event ->
             setBrowserShowing(root, browser, answerSplit, layout, false));
@@ -6651,14 +6668,15 @@ public final class KbsCliUiApplication extends Application {
         // silently have been domain as well -- a tool bar whose whole job is saying which view you are
         // looking at cannot afford a default that is also an answer.
         domainTool.setSelected(showing && PANEL_DOMAIN.equals(openPanel));
-        probesTool.setSelected(showing && PANEL_PROBES.equals(openPanel));
+        // Lit for EITHER tab: one button now stands for both halves of the Scope view.
+        probesTool.setSelected(showing
+            && (PANEL_PROBES.equals(openPanel) || PANEL_WRITE.equals(openPanel)));
         sweepTool.setSelected(showing && PANEL_SWEEP.equals(openPanel));
-        writeTool.setSelected(showing && PANEL_WRITE.equals(openPanel));
         settingsTool.setSelected(showing && PANEL_SETTINGS.equals(openPanel));
         domainTool.setTooltip(new Tooltip(domainTool.isSelected()
             ? "Hide the Domain panel" : "Show the Domain panel"));
         probesTool.setTooltip(new Tooltip(probesTool.isSelected()
-            ? "Hide the read-scope probes" : "Show the read-scope probes"));
+            ? "Hide the scope probes" : "Show the scope probes: what a caller may read, and may write"));
         sweepTool.setTooltip(new Tooltip(sweepTool.isSelected()
             ? "Hide the sweep" : "Show the sweep: every root in the model, counted and compared"));
         settingsTool.setTooltip(new Tooltip(settingsTool.isSelected() ? "Hide Settings" : "Show Settings"));
@@ -6669,16 +6687,76 @@ public final class KbsCliUiApplication extends Application {
     private static final String PANEL_DOMAIN = "domain", PANEL_PROBES = "probes",
                                 PANEL_SETTINGS = "settings", PANEL_SWEEP = "sweep", PANEL_WRITE = "write";
 
+    /**
+     * Which of the Scope view's two tabs is the open one — one of {@link #PANEL_PROBES} or
+     * {@link #PANEL_WRITE}, and never anything else.
+     *
+     * <p>Kept apart from {@code openPanel}, which is whatever view is on screen and is the Sweep or the
+     * Domain half the time. The rail's one Scope button needs to know which tab it would be closing
+     * even while the operator is looking at something else entirely.
+     */
+    private String openScopeTab = PANEL_PROBES;
+
+    /**
+     * The Scope view: the same question asked of reads and of writes.
+     *
+     * <p><b>An eye and a pen, and the pair is the point.</b> The Read tab sends counts; the Write tab
+     * attempts REAL WRITES against whatever server is configured. They sit a few pixels apart now,
+     * where before they were separate tools on the rail and no thoughtless click could land on the
+     * wrong one. Each glyph says which half it is -- the first attempt put a conical flask on Write
+     * alone, which is this window's ANALYZE mark and said nothing about writing. The write run's own
+     * confirmation is still the gate; these only stop the two reading as the same thing.
+     */
+    private javafx.scene.control.TabPane buildScopeTabs() {
+        javafx.scene.control.Tab read = new javafx.scene.control.Tab("Read", probesPanel);
+        javafx.scene.control.Tab write = new javafx.scene.control.Tab("Write", writePanel);
+        read.setGraphic(Icons.eye(14));
+        write.setGraphic(Icons.penLine(14));
+        read.setClosable(false);
+        write.setClosable(false);
+        read.setUserData(PANEL_PROBES);
+        write.setUserData(PANEL_WRITE);
+        javafx.scene.control.TabPane tabs = new javafx.scene.control.TabPane(read, write);
+        tabs.setTabClosingPolicy(javafx.scene.control.TabPane.TabClosingPolicy.UNAVAILABLE);
+        return tabs;
+    }
+
+    /**
+     * Follows the operator from one tab to the other: the title, what is remembered, and the sessions
+     * the write side offers.
+     *
+     * <p>Wired after the saved layout has been restored, because selecting a tab IS a change of panel
+     * here -- registered earlier, restoring "write" would have saved "write" back over itself and, worse,
+     * asked the server for its sessions before the window was on screen.
+     */
+    private void followScopeTab() {
+        scopeTabs.getSelectionModel().selectedItemProperty().addListener((o, was, is) -> {
+            if (is == null)
+                return;
+            openScopeTab = String.valueOf(is.getUserData());
+            openPanel = openScopeTab;
+            layout.savePanel(openPanel);
+            // The same re-ask the write tool used to do on opening: which slots hold a session is only
+            // ever as old as the moment it is looked at.
+            if (PANEL_WRITE.equals(openPanel))
+                refreshWriteCallers();
+            panelTitle.setText(titleOfPanel(openPanel));
+        });
+    }
+
     /** Which view a remembered panel name means — anything unrecognised falls back to the domain. */
     private javafx.scene.Node panelFor(String tool) {
         if (PANEL_SETTINGS.equals(tool))
             return settingsPanel;
-        if (PANEL_PROBES.equals(tool))
-            return probesPanel;
+        if (PANEL_PROBES.equals(tool) || PANEL_WRITE.equals(tool)) {
+            openScopeTab = tool;
+            for (javafx.scene.control.Tab tab : scopeTabs.getTabs())
+                if (tool.equals(tab.getUserData()))
+                    scopeTabs.getSelectionModel().select(tab);
+            return scopeTabs;
+        }
         if (PANEL_SWEEP.equals(tool))
             return sweepPanel;
-        if (PANEL_WRITE.equals(tool))
-            return writePanel;
         return domainPanel;
     }
 
@@ -6813,7 +6891,7 @@ public final class KbsCliUiApplication extends Application {
      * theme has, without either needing to know what the other knows.
      */
     private void styleTools() {
-        for (ToggleButton tool : new ToggleButton[]{domainTool, probesTool, sweepTool, writeTool, settingsTool}) {
+        for (ToggleButton tool : new ToggleButton[]{domainTool, probesTool, sweepTool, settingsTool}) {
             String fill = tool.isSelected()
                 ? "-fx-background-color: " + Theme.toolSelected() + "; -fx-background-radius: 5;"
                 : "-fx-background-color: transparent;";
@@ -6842,16 +6920,15 @@ public final class KbsCliUiApplication extends Application {
         domainTool.setGraphic(Icons.domain(18));
         probesTool.setGraphic(Icons.probes(18));
         sweepTool.setGraphic(Icons.sweep(18));
-        writeTool.setGraphic(Icons.flask(18));
         settingsTool.setGraphic(Icons.settings(18));
-        for (ToggleButton tool : new ToggleButton[]{domainTool, probesTool, sweepTool, writeTool, settingsTool}) {
+        for (ToggleButton tool : new ToggleButton[]{domainTool, probesTool, sweepTool, settingsTool}) {
             tool.setPrefSize(32, 32);
             tool.setMinSize(32, 32);
             tool.setMaxSize(32, 32);
             // Focus is painted by styleTools(), so it has to be told when focus moves.
             tool.focusedProperty().addListener((o, was, focused) -> styleTools());
         }
-        toolBar = new HBox(new VBox(4, domainTool, probesTool, sweepTool, writeTool, settingsTool));
+        toolBar = new HBox(new VBox(4, domainTool, probesTool, sweepTool, settingsTool));
         ((VBox) toolBar.getChildren().get(0)).setAlignment(Pos.TOP_CENTER);
         toolBar.setPadding(new Insets(6, 4, 6, 4));
         restyleToolBar();

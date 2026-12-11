@@ -262,6 +262,30 @@ final class Icons {
      * <p>Its {@code <circle cx=12 cy=12 r=10>} is written out in {@link #SETTINGS}'s form, and
      * {@code M12 17h.01} is a zero-length segment that the round cap draws as the question mark's dot.
      */
+    /**
+     * lucide-react v0.474.0 "eye" — the Read tab of the Scope view.
+     *
+     * <p>The circle is drawn as two half-arcs, as every circle in this file is: lucide gives it as a
+     * {@code <circle>} element, and an SVGPath takes path data only.
+     */
+    private static final String[] EYE = {
+        "M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0"
+        + " 1-19.876 0",
+        "M15 12 a3 3 0 1 1 -6 0 a3 3 0 1 1 6 0"};
+
+    /**
+     * lucide-react v0.474.0 "pen-line" — the Write tab of the Scope view.
+     *
+     * <p>It replaced the conical flask on 2026-12-11. The flask means ANALYZE here and in the back
+     * office, so on the writing tab it said nothing true; Bruno asked what it had to do with writing,
+     * which is the right question. A pen draws on the thing it touches, which is the distinction the
+     * two tabs exist to make.
+     */
+    private static final String[] PEN_LINE = {
+        "M12 20h9",
+        "M16.376 3.622a1 1 0 0 1 3.002 3.002L7.368 18.635a2 2 0 0 1-.855.506l-2.872.838a.5.5 0 0"
+        + " 1-.62-.62l.838-2.872a2 2 0 0 1 .506-.854z"};
+
     private static final String[] CIRCLE_HELP = {
         "M22 12 a10 10 0 1 1 -20 0 a10 10 0 1 1 20 0",
         "M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3",
@@ -355,9 +379,25 @@ final class Icons {
         return icon(size, false, SHIELD);
     }
 
-    /** The sweep panel's tool in the vertical bar. */
+    /**
+     * The sweep panel's tool in the vertical bar.
+     *
+     * <p>A RADAR, and deliberately not a broom: this sweep scans every root in the model, it does not
+     * tidy anything away. Asked about it on 2026-12-11; lucide has no broom in any case, and a
+     * hand-drawn one would be the only foreign shape among twenty-three lucide paths.
+     */
     static Node sweep(double size) {
         return icon(size, false, RADAR);
+    }
+
+    /** The Read tab of the Scope view: what a caller may see. */
+    static Node eye(double size) {
+        return icon(size, false, EYE);
+    }
+
+    /** The Write tab of the Scope view: what a caller may change. */
+    static Node penLine(double size) {
+        return icon(size, false, PEN_LINE);
     }
 
     /**
