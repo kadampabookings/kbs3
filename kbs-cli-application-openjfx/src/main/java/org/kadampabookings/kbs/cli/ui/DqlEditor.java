@@ -123,6 +123,53 @@ final class DqlEditor extends CodeArea {
             decorator.setRefusedClass(refused);
     }
 
+    /**
+     * Selects the ONE name under the caret, stopping at a dot.
+     *
+     * <p>Double-clicking {@code bunnyApiKey} in {@code organization.bunnyApiKey} selected the whole
+     * path, because the control's word rule treats a dot as part of a word — reasonable for prose,
+     * wrong here. In DQL a dot is a hop from one class to another, so the two names on either side of
+     * it are two different things: {@code organization} is a field of Event and {@code bunnyApiKey} is
+     * a field of Organization, which is exactly the distinction the colouring now draws. A gesture
+     * that cannot pick one of them cannot be used to copy one, or to replace one.
+     *
+     * <p>The behaviour calls this method on the control itself (invokevirtual, from its double-click
+     * branch), which is why overriding it is enough and no mouse handling is intercepted — checked in
+     * the bytecode rather than assumed, since a skin that routed around it would leave this dead.
+     *
+     * <p>Anything that is not a name falls back to the control's own answer: a dot, a space, an
+     * operator, a line that is not there. Clicking just PAST a name takes the name before the caret,
+     * which is what every editor does and what a click at the end of a word means.
+     */
+    @Override
+    public void selectWord() {
+        TextPos caret = getCaretPosition();
+        String line = caret == null ? null : getPlainText(caret.index());
+        if (line == null || line.isEmpty()) {
+            super.selectWord();
+            return;
+        }
+        int at = Math.min(caret.offset(), line.length() - 1);
+        if (!isNamePart(line.charAt(at))) {
+            if (at == 0 || !isNamePart(line.charAt(at - 1))) {
+                super.selectWord();
+                return;
+            }
+            at--;                       // the caret sits just past a name: that name is what was meant
+        }
+        int start = at, end = at + 1;
+        while (start > 0 && isNamePart(line.charAt(start - 1)))
+            start--;
+        while (end < line.length() && isNamePart(line.charAt(end)))
+            end++;
+        select(TextPos.ofLeading(caret.index(), start), TextPos.ofLeading(caret.index(), end));
+    }
+
+    /** What DQL spells a name with. The dot is pointedly absent: it separates two names. */
+    private static boolean isNamePart(char c) {
+        return Character.isLetterOrDigit(c) || c == '_';
+    }
+
     /** Tells the colourer which columns are refused to the running caller, so their names go red. */
     void setRefusedField(java.util.function.BiPredicate<String, String> refused) {
         if (getSyntaxDecorator() instanceof DqlSyntaxDecorator decorator)
