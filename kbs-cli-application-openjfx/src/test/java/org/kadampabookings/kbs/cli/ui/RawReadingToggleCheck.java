@@ -98,6 +98,64 @@ public final class RawReadingToggleCheck {
         check("and it does not claim the drawn reading is on screen", raw.isSelected());
         call(app, "toggleRawReading");
         check("pressing it anyway changes nothing", note(view).contains("raw result set"));
+
+        section("6. Pressed and unpressed do not look alike");
+        // The screenshot failure: three toggles side by side, all identical in dark mode, saying
+        // nothing about which was on. Asserted on the real buttons rather than on the theme, because
+        // what broke was not the colour -- it was that no colour was being stated at all.
+        ToggleButton pin = (ToggleButton) field(app, "pin");
+        String unpressed = pin.getStyle();
+        pin.setSelected(true);
+        String pressed = pin.getStyle();
+        check("a pressed toggle states a background of its own", pressed.contains("-fx-background-color"));
+        check("and an ink to read on it", pressed.contains("-fx-text-fill"));
+        check("which is not what it says unpressed", !pressed.equals(unpressed));
+        pin.setSelected(false);
+        check("unpressed it keeps Modena's chrome, like Copy and Rerun beside it",
+            !pin.getStyle().contains("-fx-background-color"));
+
+        section("7. And pressing one does not move the bar");
+        // Measured, because the first version of this was reasoned about and was wrong: the ring was
+        // drawn as a 2px BORDER, a border takes part in layout, and clicking a toggle focuses it as
+        // well as selecting it -- so every press grew the button by 4px and pushed the status bar
+        // down. Heights are read off the real laid-out window rather than asserted about the style.
+        double resting = laidOutHeight(stage, pin);
+        double barHeight = laidOutHeight(stage, pin.getParent());
+        pin.setSelected(true);
+        double chosen = laidOutHeight(stage, pin);
+        check("a pressed toggle is exactly as tall as an unpressed one: " + resting + " vs " + chosen,
+            resting == chosen);
+        pin.requestFocus();
+        double focused = laidOutHeight(stage, pin);
+        check("and keyboard focus does not change it either: " + focused, resting == focused);
+        check("the bar itself therefore stays put: " + laidOutHeight(stage, pin.getParent()),
+            laidOutHeight(stage, pin.getParent()) == barHeight);
+        // THE SELF-TEST, for the same reason the SQL check's detector has one: three assertions that
+        // a height did not change prove nothing until something is shown to change it. A 2px border is
+        // what the first version of this drew the focus ring with.
+        String painted = pin.getStyle();
+        pin.setStyle(painted + " -fx-border-color: red; -fx-border-width: 2;");
+        double bordered = laidOutHeight(stage, pin);
+        check("a 2px border WOULD have grown it, which is what the ring used to be: " + resting
+              + " → " + bordered, bordered > resting);
+        pin.setStyle(painted);
+        check("and taking it away puts it back", laidOutHeight(stage, pin) == resting);
+        pin.setSelected(false);
+    }
+
+    /**
+     * The node's LAYOUT height after the window has been laid out with its current styles.
+     *
+     * <p>Layout bounds and not {@code boundsInParent}, which was the first attempt and reported a
+     * difference that does not exist: a Region's painted bounds grow to cover a background drawn
+     * outside it, and Modena's button has one — its bottom layer sits at inset -1 for the shadow. So
+     * an unpressed button painted 26px while laying out 25, and the check called that a bar that
+     * moved. What moves a bar is what takes part in layout.
+     */
+    private static double laidOutHeight(Stage stage, javafx.scene.Node node) {
+        stage.getScene().getRoot().applyCss();
+        stage.getScene().getRoot().layout();
+        return node.getLayoutBounds().getHeight();
     }
 
     /** One Result, built through the record's own constructor so this cannot drift from it. */

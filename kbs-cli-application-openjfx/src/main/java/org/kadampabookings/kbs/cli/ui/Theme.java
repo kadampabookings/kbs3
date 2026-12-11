@@ -247,6 +247,23 @@ final class Theme {
     }
 
     /**
+     * Ink on {@link #toolSelected}, stated rather than inherited.
+     *
+     * <p>The tool bar can leave this alone: its buttons carry GLYPHS, and a shape on a tinted square
+     * reads at a contrast a word does not. These are words. Dark mode's ordinary #BBBBBB on the
+     * #4A6B8A of a pressed toggle measures 2.91:1 — under the 4.5:1 WCAG AA asks of body text, and
+     * "Pinned" is text the operator reads rather than a shape they recognise. White on that same tint
+     * is 5.58:1; #333333 on the light theme's #C3D9F0 is 8.73:1.
+     *
+     * <p>Which is also why the pressed state is painted at all here: Modena derives it from
+     * {@code -fx-base} and lands within a few percent of the bar behind it, so three toggles side by
+     * side said nothing about which of them was on. The same failure as the tool bar's, with words.
+     */
+    static String toolSelectedInk() {
+        return DARK.get() ? "#FFFFFF" : "#333333";
+    }
+
+    /**
      * The ring around whichever tool has keyboard focus.
      *
      * <p>Needed because the flat style states {@code -fx-background-color} outright, and Modena draws its

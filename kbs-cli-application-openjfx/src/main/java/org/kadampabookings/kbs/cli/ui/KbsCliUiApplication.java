@@ -1097,6 +1097,14 @@ public final class KbsCliUiApplication extends Application {
                                           + " from them. The same rows either way — no second query."));
         rawReading.setOnAction(e -> toggleRawReading());
         resultBar = new HBox(8, copy, rerun, status, resultSlack, rawReading, showStatement, pin);
+        // Listened for rather than called from each place the state changes: selection is set from
+        // syncPin, syncRawReading, applyShowStatement and the buttons themselves, and a repaint threaded
+        // through all of them is one someone adds a fifth path and forgets. Focus is here for the reason
+        // styleResultToggles gives — a stated background takes Modena's ring away.
+        for (ToggleButton toggle : new ToggleButton[]{rawReading, showStatement, pin}) {
+            toggle.selectedProperty().addListener((o, was, is) -> styleResultToggles());
+            toggle.focusedProperty().addListener((o, was, is) -> styleResultToggles());
+        }
         resultBar.setAlignment(Pos.CENTER_LEFT);
         resultBar.setPadding(new Insets(6, 10, 6, 10));
         // NO Hgrow, which it used to have. A label that grows to fill the bar paints its background
@@ -6266,6 +6274,47 @@ public final class KbsCliUiApplication extends Application {
     /** A hairline so the bar reads as a bar under the rows rather than a stray button floating below them. */
     private void restyleResultBar() {
         resultBar.setStyle("-fx-border-color: " + Theme.hairline() + "; -fx-border-width: 1 0 0 0;");
+        styleResultToggles();
+    }
+
+    /**
+     * Paints the result bar's three toggles so that pressed and unpressed are told apart.
+     *
+     * <p>Modena derives a pressed ToggleButton from {@code -fx-base}, which in the dark theme lands
+     * within a few percent of the bar behind it: Raw, Statement and Pin sat side by side saying nothing
+     * about which was on. It is the tool bar's failure again — where a chosen tool looked exactly like
+     * an unchosen one — and it gets the tool bar's answer, {@link #styleTools}.
+     *
+     * <p><b>Only the pressed state is painted.</b> The tool bar can afford to state a background on all
+     * five of its buttons because they stand alone in a column; these three sit beside Copy and Rerun,
+     * and three flat toggles next to two ordinary buttons reads as a bar that failed to load rather
+     * than as a bar with nothing switched on. Unpressed, they keep Modena's chrome — and with it
+     * Modena's focus ring, which only a stated background takes away. Pressed, the ring is drawn here,
+     * for the reason styleTools gives: a bar you cannot see your way around with the keyboard is worse
+     * than one that looks slightly busier.
+     */
+    private void styleResultToggles() {
+        for (ToggleButton toggle : new ToggleButton[]{rawReading, showStatement, pin}) {
+            if (toggle == null)   // called from restyleChrome, which runs while the bar is being built
+                continue;
+            if (!toggle.isSelected()) {
+                toggle.setStyle("");
+                continue;
+            }
+            // THE RING IS A BACKGROUND LAYER, not a border, and that is the whole of this branch.
+            // A border takes part in layout: a 2px one added on focus made the button 4px taller, and
+            // since clicking a toggle also focuses it, pressing any of the three grew the button and
+            // pushed the status bar down with it. Backgrounds are painted, never measured, so two
+            // layers -- the ring at inset 0, the fill at inset 2 -- draw the same ring and move
+            // nothing. It is also what Modena itself does, which is why stating a background took its
+            // ring away in the first place.
+            String fill = Theme.toolSelected(), ink = "; -fx-text-fill: " + Theme.toolSelectedInk() + ";";
+            toggle.setStyle(toggle.isFocused()
+                ? "-fx-background-color: " + Theme.focusRing() + ", " + fill
+                  + "; -fx-background-insets: 0, 2; -fx-background-radius: 4, 3" + ink
+                : "-fx-background-color: " + fill + "; -fx-background-insets: 0;"
+                  + " -fx-background-radius: 4" + ink);
+        }
     }
 
     /**
