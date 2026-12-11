@@ -1507,9 +1507,28 @@ public final class KbsCliUiApplication extends Application {
                         // which is legible as a shape and not as text. Clearing the style rather than
                         // naming a colour for that case leaves exactly what the row showed before any
                         // of this, instead of guessing at Modena's ladder.
-                        setStyle(isEmpty() || isSelected() ? ""
-                            : "-fx-text-fill: " + cssOf(index == 0 ? Theme.syntax().field()
-                                                                   : Theme.syntax().entity()) + ";");
+                        setStyle(isEmpty() || isSelected() ? "" : "-fx-text-fill: " + cssOf(ink()) + ";");
+                    }
+
+                    /**
+                     * What kind of name it is, unless the caller cannot READ it, which outranks that.
+                     *
+                     * <p>The same red as the padlock two columns left, because one colour should keep
+                     * one meaning: a reader who learns it on a glyph should not have to learn it again
+                     * on a word. It is the mark's own ink, not a red picked to match it.
+                     */
+                    private javafx.scene.paint.Color ink() {
+                        if (index == 0) {
+                            DomainField field = getTableRow() == null ? null : getTableRow().getItem();
+                            return field != null && fieldMark(field).access() == VisibilityMark.Access.SHUT
+                                   ? Theme.badMark() : Theme.syntax().field();
+                        }
+                        // The ARROW column names another class, so it answers the question that class
+                        // would answer in the list above: a foreign key pointing somewhere unreadable
+                        // is exactly what somebody planning a statement needs to see before writing it.
+                        VisibilityMark.Mark target = markOfClassNamed(getItem());
+                        return target != null && target.access() == VisibilityMark.Access.SHUT
+                               ? Theme.badMark() : Theme.syntax().entity();
                     }
                 });
             built.add(cell);
@@ -1571,6 +1590,7 @@ public final class KbsCliUiApplication extends Application {
             // SELECTION as well as on the item, and a selection change does not call updateItem.
             private Label painted;
             private boolean paintedPlain;
+            private javafx.scene.paint.Color paintedInk;
 
             @Override
             protected void updateItem(DomainClass item, boolean empty) {
@@ -1608,13 +1628,17 @@ public final class KbsCliUiApplication extends Application {
                 // Theme.problemRow says the rest.
                 if (mark.disagrees()) {
                     setStyle("-fx-background-color: " + Theme.problemRow() + ";");
-                    paintName(name, true);
+                    paintName(name, true, null);
                     // The number is EVIDENCE on this row rather than background detail, so it is not
                     // greyed here: "49,667" is what the finding consists of.
                     recorded.setStyle(null);
                 } else {
                     setStyle(null);
-                    paintName(name, false);
+                    // RED WHEN THE CALLER CANNOT READ IT, in the padlock's own ink. The glyph beside
+                    // it already says so, and said it alone until now -- which is a 13px shape doing
+                    // the work on a list of 109 rows that is mostly scanned, not read.
+                    paintName(name, false, mark.access() == VisibilityMark.Access.SHUT
+                                           ? Theme.badMark() : Theme.syntax().entity());
                     // STILL MUTED, and the change from "never coloured" is worth stating rather than
                     // just making. The number is a RECORD: 49,667 beside Person is what somebody read
                     // last time they looked, and painting IT red would assert the measurement is wrong.
@@ -1680,7 +1704,7 @@ public final class KbsCliUiApplication extends Application {
             public void updateSelected(boolean selected) {
                 super.updateSelected(selected);
                 if (painted != null)
-                    paintName(painted, paintedPlain);
+                    paintName(painted, paintedPlain, paintedInk);
             }
 
             /**
@@ -1696,12 +1720,13 @@ public final class KbsCliUiApplication extends Application {
              * <p>In both cases the style is CLEARED rather than given a colour of its own, so the row
              * shows exactly what it showed before any of this, rather than a guess at Modena's ladder.
              */
-            private void paintName(Label name, boolean plain) {
+            private void paintName(Label name, boolean plain, javafx.scene.paint.Color ink) {
                 painted = name;
                 paintedPlain = plain;
+                paintedInk = ink;
                 String weight = plain ? "-fx-font-weight: bold;" : "";
-                name.setStyle(plain || isSelected() ? weight
-                    : weight + "-fx-text-fill: " + cssOf(Theme.syntax().entity()) + ";");
+                name.setStyle(plain || isSelected() || ink == null ? weight
+                    : weight + "-fx-text-fill: " + cssOf(ink) + ";");
             }
         });
 
@@ -2064,6 +2089,22 @@ public final class KbsCliUiApplication extends Application {
             lineLength += piece.length();
         }
         return all.toString();
+    }
+
+    /**
+     * The mark of a class named by another class's foreign key, or null where the model has no such
+     * class -- which the arrow column can hold, since it prints what the field declares.
+     *
+     * <p>A scan of 109 rather than a map: it runs once per drawn cell on a table of a few dozen, and
+     * a map would be a second thing to keep in step with {@code allClasses} for no measurable gain.
+     */
+    private VisibilityMark.Mark markOfClassNamed(String name) {
+        if (name == null || name.isEmpty() || allClasses == null)
+            return null;
+        for (DomainClass candidate : allClasses)
+            if (name.equals(candidate.getName()))
+                return classMark(candidate);
+        return null;
     }
 
     private VisibilityMark.Mark fieldMark(DomainField field) {

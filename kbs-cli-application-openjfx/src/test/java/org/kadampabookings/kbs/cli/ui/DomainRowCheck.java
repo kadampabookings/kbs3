@@ -320,12 +320,25 @@ public final class DomainRowCheck {
             (int) Math.round(classInk.getBlue() * 255));
         Map<String, ListCell<?>> painted = cellsByName(classes);
         String ordinaryName = null;
-        for (Map.Entry<String, ListCell<?>> e : painted.entrySet())
-            // An ordinary row: no problem background, which is the one case that keeps its own ink.
-            if (e.getValue().getStyle() == null || !e.getValue().getStyle().contains("-fx-background-color")) {
+        for (Map.Entry<String, ListCell<?>> e : painted.entrySet()) {
+            // AN ORDINARY ROW IS BOTH: not a finding, and one the caller may read. Either of those
+            // takes the name's colour for itself -- the finding by the rule below, the refusal by
+            // the red the section after this one is about -- so a row picked on only one of them
+            // asks a question with two right answers. This assertion failed the day the red went
+            // in, on a row that was simply refused.
+            if (e.getValue().getStyle() != null && e.getValue().getStyle().contains("-fx-background-color"))
+                continue;
+            DomainClass c = null;
+            for (DomainClass candidate : classes.getItems())
+                if (candidate.getName().equals(e.getKey())) { c = candidate; break; }
+            if (c == null)
+                continue;
+            VisibilityMark.Mark m = (VisibilityMark.Mark) WindowCheckSupport.call(app, "classMark", c);
+            if (m.access() == VisibilityMark.Access.OPEN) {
                 ordinaryName = e.getKey();
                 break;
             }
+        }
         javafx.scene.control.Label ordinaryLabel = ordinaryName == null ? null
             : nameLabelOf(painted.get(ordinaryName));
         check("a row that is not a finding draws its name in the class colour " + expected,
@@ -346,6 +359,39 @@ public final class DomainRowCheck {
                   selectedLabel != null && !selectedLabel.getStyle().contains("-fx-text-fill"));
             classes.getSelectionModel().clearSelection();
             stage.getScene().getRoot().snapshot(null, null);
+        }
+
+        section("A name the caller cannot read is red, not merely padlocked");
+        javafx.scene.paint.Color refusedInk = Theme.badMark();
+        String redHex = String.format("#%02X%02X%02X",
+            (int) Math.round(refusedInk.getRed() * 255), (int) Math.round(refusedInk.getGreen() * 255),
+            (int) Math.round(refusedInk.getBlue() * 255));
+        // FROM THE ROWS ACTUALLY DRAWN. A ListView builds cells for what is on screen, so a class
+        // picked from the model might have no cell at all and the assertion would be vacuous.
+        String shutRow = null, openRow = null;
+        for (Map.Entry<String, ListCell<?>> e : cellsByName(classes).entrySet()) {
+            DomainClass c = null;
+            for (DomainClass candidate : classes.getItems())
+                if (candidate.getName().equals(e.getKey())) { c = candidate; break; }
+            if (c == null) continue;
+            VisibilityMark.Mark m = (VisibilityMark.Mark) WindowCheckSupport.call(app, "classMark", c);
+            // A row that DISAGREES keeps its own ink by a rule of its own, so it would answer a
+            // different question than the one this section is asking.
+            if (m.disagrees()) continue;
+            if (m.access() == VisibilityMark.Access.SHUT && shutRow == null) shutRow = e.getKey();
+            if (m.access() == VisibilityMark.Access.OPEN && openRow == null) openRow = e.getKey();
+        }
+        check("the panel is showing both a readable root and a refused one to compare: "
+              + openRow + " against " + shutRow, openRow != null && shutRow != null);
+        if (openRow != null && shutRow != null) {
+            Map<String, ListCell<?>> inked = cellsByName(classes);
+            javafx.scene.control.Label shutLabel = nameLabelOf(inked.get(shutRow));
+            javafx.scene.control.Label openLabel = nameLabelOf(inked.get(openRow));
+            check("a refused root draws its name in the padlock's OWN red " + redHex
+                  + ", so the two cannot drift apart",
+                  shutLabel != null && shutLabel.getStyle().contains(redHex));
+            check("and a readable one still says what KIND of name it is",
+                  openLabel != null && openLabel.getStyle().contains(expected));
         }
 
         section("The readable filter hides what is shut, and NEVER hides a finding");
