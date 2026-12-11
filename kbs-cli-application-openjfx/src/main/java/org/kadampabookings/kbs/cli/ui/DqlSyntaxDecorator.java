@@ -54,9 +54,17 @@ final class DqlSyntaxDecorator implements SyntaxDecorator {
             case PARAMETER -> palette.parameter();
             case COMMENT -> palette.comment();
         };
-        // Bold for the two that are not part of the schema: the language's own words, and the holes a
-        // caller fills in. The names of things stay regular weight so a statement does not shout.
-        boolean bold = kind == DqlColouring.Kind.KEYWORD || kind == DqlColouring.Kind.PARAMETER;
+        // BOLD FOR EVERYTHING THE LEXER RECOGNISED, which is not a matter of emphasis. A thin stroke
+        // in this editor never reaches its own colour: sampled from the real window, the class teal
+        // painted #46AC98 against the #4CC7AE of the same colour in the domain panel -- 5.13:1 where
+        // the palette says 6.95:1 -- while the bold keywords in the same line landed on #C586C0
+        // exactly. Weight is what buys a coloured span its colour back, so the names of things get it
+        // too. Asked for as "semi-bold"; the control has only BOLD, FONT_FAMILY and FONT_SIZE, and no
+        // semibold monospace face is installed to reach it through the family instead.
+        //
+        // The comment stays regular. It is the one span meant to recede, and it is the only one whose
+        // colour was picked to be quiet rather than to be read quickly.
+        boolean bold = kind != DqlColouring.Kind.COMMENT;
         return StyleAttributeMap.builder().setTextColor(colour).setBold(bold).build();
     }
 

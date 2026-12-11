@@ -310,6 +310,44 @@ public final class DomainRowCheck {
             drawn = cellsByName(classes);
         }
 
+        section("A class name is the colour a class name is in the statement pane");
+        // FROM THE PALETTE, not from a hex written here. The point of the change is that the panel and
+        // the editor cannot come to disagree, and a check that pinned "#C792EA" would be a third place
+        // to have to remember -- it would pass on the day the panel froze an old colour.
+        javafx.scene.paint.Color classInk = Theme.syntax().entity();
+        String expected = String.format("#%02X%02X%02X",
+            (int) Math.round(classInk.getRed() * 255), (int) Math.round(classInk.getGreen() * 255),
+            (int) Math.round(classInk.getBlue() * 255));
+        Map<String, ListCell<?>> painted = cellsByName(classes);
+        String ordinaryName = null;
+        for (Map.Entry<String, ListCell<?>> e : painted.entrySet())
+            // An ordinary row: no problem background, which is the one case that keeps its own ink.
+            if (e.getValue().getStyle() == null || !e.getValue().getStyle().contains("-fx-background-color")) {
+                ordinaryName = e.getKey();
+                break;
+            }
+        javafx.scene.control.Label ordinaryLabel = ordinaryName == null ? null
+            : nameLabelOf(painted.get(ordinaryName));
+        check("a row that is not a finding draws its name in the class colour " + expected,
+              ordinaryLabel != null && ordinaryLabel.getStyle().contains(expected));
+
+        if (ordinaryName != null) {
+            // SELECTED, the colour has to go. These hues are picked against the list background; on
+            // the selection bar the class purple measures 1.99:1, which is a shape and not a word.
+            for (DomainClass c : classes.getItems())
+                if (c.getName().equals(ordinaryName)) {
+                    classes.getSelectionModel().select(c);
+                    break;
+                }
+            stage.getScene().getRoot().snapshot(null, null);
+            javafx.scene.control.Label selectedLabel = nameLabelOf(cellsByName(classes).get(ordinaryName));
+            check("and a SELECTED row gives it up, rather than keeping a colour picked for another"
+                  + " background",
+                  selectedLabel != null && !selectedLabel.getStyle().contains("-fx-text-fill"));
+            classes.getSelectionModel().clearSelection();
+            stage.getScene().getRoot().snapshot(null, null);
+        }
+
         section("The readable filter hides what is shut, and NEVER hides a finding");
         // THE PANEL'S OWN full list, not the model's: that is what the filter narrows, and a count
         // taken from anywhere else would be asserting against a different number.
@@ -720,6 +758,14 @@ public final class DomainRowCheck {
     private static double glyphXOf(ListCell<?> cell) {
         Node glyph = glyphOf(cell);
         return glyph.localToScene(glyph.getBoundsInLocal()).getMinX();
+    }
+
+    /** The name label inside a class row, which is the third thing in it after the two marks. */
+    private static javafx.scene.control.Label nameLabelOf(ListCell<?> cell) {
+        if (cell == null || !(cell.getGraphic() instanceof javafx.scene.layout.HBox row))
+            return null;
+        return row.getChildren().size() > 2 && row.getChildren().get(2) instanceof javafx.scene.control.Label label
+               ? label : null;
     }
 
     private static javafx.scene.paint.Paint inkOf(ListCell<?> cell) {

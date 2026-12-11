@@ -1477,6 +1477,41 @@ public final class KbsCliUiApplication extends Application {
                 DomainModelDescription.describe(f.getValue())[index]));
             cell.setPrefWidth(widths[c]);
             cell.setMinWidth(40);
+            // THE SAME TWO COLOURS THE EDITOR USES two inches away. A field name is a field name and
+            // the class a foreign key points at is a class, and a panel that spelled them in a
+            // different colour from the statement pane would be teaching two vocabularies for one
+            // model. The type column is left alone: a type is not a name in the schema.
+            //
+            // Read at render time rather than captured, so the refresh that already follows a theme
+            // flip repaints them.
+            if (index == 0 || index == 3)
+                cell.setCellFactory(column -> new TableCell<>() {
+                    @Override
+                    protected void updateItem(String value, boolean empty) {
+                        super.updateItem(value, empty);
+                        setText(empty ? null : value);
+                        paint();
+                    }
+
+                    // Selection does not go through updateItem, and it is what decides the colour
+                    // below, so the cell has to hear about it separately.
+                    @Override
+                    public void updateSelected(boolean selected) {
+                        super.updateSelected(selected);
+                        paint();
+                    }
+
+                    private void paint() {
+                        // A SELECTED ROW KEEPS ITS OWN INK. These colours are picked against the
+                        // list's background; measured on the selection bar they are 1.68:1 to 2.48:1,
+                        // which is legible as a shape and not as text. Clearing the style rather than
+                        // naming a colour for that case leaves exactly what the row showed before any
+                        // of this, instead of guessing at Modena's ladder.
+                        setStyle(isEmpty() || isSelected() ? ""
+                            : "-fx-text-fill: " + cssOf(index == 0 ? Theme.syntax().field()
+                                                                   : Theme.syntax().entity()) + ";");
+                    }
+                });
             built.add(cell);
         }
         // In one go, like the result table's: a constrained policy runs on every change to the column
@@ -1532,6 +1567,11 @@ public final class KbsCliUiApplication extends Application {
         // panel that promises to need no server may hold this. The cell is the only place the two facts
         // meet: the model says the class exists, the census says what it answered a visitor.
         classes.setCellFactory(list -> new ListCell<>() {
+            // The name label of the row this cell is showing, kept because its colour depends on the
+            // SELECTION as well as on the item, and a selection change does not call updateItem.
+            private Label painted;
+            private boolean paintedPlain;
+
             @Override
             protected void updateItem(DomainClass item, boolean empty) {
                 super.updateItem(item, empty);
@@ -1542,6 +1582,7 @@ public final class KbsCliUiApplication extends Application {
                     // CLEARED, not left: a ListCell is recycled down the whole list as it scrolls, so a
                     // background set on one row would otherwise follow the cell onto every later one.
                     setStyle(null);
+                    painted = null;
                     return;
                 }
                 // The ANSWER is this cell's own business — it prints it beside the name — while the
@@ -1567,12 +1608,13 @@ public final class KbsCliUiApplication extends Application {
                 // Theme.problemRow says the rest.
                 if (mark.disagrees()) {
                     setStyle("-fx-background-color: " + Theme.problemRow() + ";");
-                    name.setStyle("-fx-font-weight: bold;");
+                    paintName(name, true);
                     // The number is EVIDENCE on this row rather than background detail, so it is not
                     // greyed here: "49,667" is what the finding consists of.
                     recorded.setStyle(null);
                 } else {
                     setStyle(null);
+                    paintName(name, false);
                     // STILL MUTED, and the change from "never coloured" is worth stating rather than
                     // just making. The number is a RECORD: 49,667 beside Person is what somebody read
                     // last time they looked, and painting IT red would assert the measurement is wrong.
@@ -1630,6 +1672,36 @@ public final class KbsCliUiApplication extends Application {
                 setText(null);
                 setGraphic(row);
                 setTooltip(tooltipFor(item.getName(), mark));
+            }
+
+            // Selection does not go through updateItem, and it is one of the two things that decide
+            // the name's colour, so the cell has to hear about it separately.
+            @Override
+            public void updateSelected(boolean selected) {
+                super.updateSelected(selected);
+                if (painted != null)
+                    paintName(painted, paintedPlain);
+            }
+
+            /**
+             * The class name in the colour a class name has in the STATEMENT PANE two inches away.
+             *
+             * <p>Two rows keep their own ink instead. A SELECTED row, because the syntax colours are
+             * picked against the list's background and measure 1.99:1 on the selection bar — legible
+             * as a shape, not as text. And a row that DISAGREES, whose background is the finding: the
+             * purple measures 4.34:1 on the light theme's problem row, just under the 4.5:1 the rest
+             * of this palette holds to, and that row has something more urgent to say than what kind
+             * of name it is carrying.
+             *
+             * <p>In both cases the style is CLEARED rather than given a colour of its own, so the row
+             * shows exactly what it showed before any of this, rather than a guess at Modena's ladder.
+             */
+            private void paintName(Label name, boolean plain) {
+                painted = name;
+                paintedPlain = plain;
+                String weight = plain ? "-fx-font-weight: bold;" : "";
+                name.setStyle(plain || isSelected() ? weight
+                    : weight + "-fx-text-fill: " + cssOf(Theme.syntax().entity()) + ";");
             }
         });
 

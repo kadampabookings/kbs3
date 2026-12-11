@@ -66,20 +66,58 @@ final class Theme {
     record Syntax(Color keyword, Color entity, Color field, Color parameter, Color comment) {
     }
 
-    // On white: measured at 4.9:1 and better, as they were when they went in. The comment is the one
-    // meant to RECEDE — it is the only span here saying nothing about the query — so it is the quietest
-    // thing that still clears 4.5:1, rather than a fifth hue competing with the four.
+    // WHAT DECIDES THESE, learned on 2026-12-11 by getting it wrong three times in one afternoon.
+    //
+    // First: two roles may not share a hue. Classes were asked to be purple and the parameters
+    // already were -- 263° against 262° in this theme, a ONE DEGREE gap. Both legible, both well
+    // clear of 4.5:1, and the pane would have had two roles wearing one colour.
+    //
+    // Then, twice: hue alone does not separate small text, and LIGHTNESS is what the eye reads
+    // first at 12px. Purple classes (75%) against orange fields (67%) washed together at 112° of
+    // hue. Moving the keywords to that purple put 65% against the field's 67% and did it again.
+    // Both were reported from the real window; neither was caught by any ratio.
+    //
+    // So the keywords are blue and the parameters purple, which is where they began. The two that
+    // sit side by side in the model panel -- a field name and the class its foreign key points at
+    // -- are separated three ways: cool against warm, 134° of hue, and 55% lightness against 67%.
+    //
+    // The comment is the one meant to RECEDE -- the only span saying nothing about the query -- so
+    // it is the quietest thing that still clears 4.5:1, and grey here rather than a sixth hue.
     private static final Syntax LIGHT = new Syntax(
         Color.web("#0033B3"), Color.web("#008060"), Color.web("#9C5100"), Color.web("#6D28D9"),
         Color.web("#6A737D"));
 
-    // On the dark editor's #2b2b2b: the same ROLES, re-picked for the background rather than lightened
-    // mechanically — #0033B3 on #2b2b2b is 1.3:1, which is not a colour, it is a smudge. The comment is
-    // green here and grey there deliberately: each is what a reader of THAT theme already reads as a
-    // comment, and matching the convention beats matching the other theme's hue.
+    // On the dark editor's #2b2b2b: the same ROLES in the same hues as above, re-picked for this
+    // background rather than lightened mechanically -- #0033B3 on #2b2b2b is 1.3:1, which is not a
+    // colour, it is a smudge. The two themes agree about which role owns which hue, because a
+    // reader who learns the convention in one should not have to learn it again in the other.
+    //
+    // Measured here: keyword 4.80:1, class 6.95:1, field 7.31:1, parameter 6.93:1, comment 4.64:1.
+    //
+    // THE PARAMETER IS PINK HERE AND VIOLET IN THE LIGHT THEME, which is the one place the two
+    // disagree about a hue, and it is not an oversight. Asked for as "lighter"; on #2b2b2b lighter
+    // means more contrast (#C586C0 at 65% lightness and 5.09:1 became #FF92D0 at 79% and 6.93:1),
+    // and on white it means less. The light theme's equivalent of this move would be a deep rose,
+    // which is not lighter at all, so it keeps the violet it can actually read. It stays 62° from
+    // the field orange and 12 points of lightness above it, the other way round from the classes.
+    //
+    // THE EDITOR DOES NOT PAINT A THIN STROKE AT FULL STRENGTH, and a measurement of a colour is
+    // not a measurement of what lands on screen. Sampled from a screenshot of the real window while
+    // the class names were still regular weight: the teal painted #4CC7AE in the domain panel
+    // (6.80:1, 7% of its pixels reaching the exact hex) and #46AC98 in the editor (5.13:1, one pixel
+    // in two thousand), while the bold keywords in the same line landed on #C586C0 exactly. Every
+    // coloured span is bold now for that reason -- see DqlSyntaxDecorator -- so these ratios are
+    // roughly what the editor delivers. They would not be again for anything drawn at regular
+    // weight, which is worth remembering before the next span is added.
+    //
+    // The comment green is the one colour here that was never measured on THIS background. #6A9955
+    // is the convention's green and the convention's editor is #1E1E1E; on #2b2b2b it was 4.25:1,
+    // under the 4.5:1 every other span clears, and it had shipped unnoticed -- a comment is quiet
+    // by design, which is exactly what stops anyone looking twice at it. #71A05C is the same hue,
+    // 101°, nudged until it measures 4.64:1 and no further.
     private static final Syntax NIGHT = new Syntax(
-        Color.web("#569CD6"), Color.web("#4EC9B0"), Color.web("#DCB67A"), Color.web("#C586C0"),
-        Color.web("#6A9955"));
+        Color.web("#569CD6"), Color.web("#4EC9B0"), Color.web("#FFA657"), Color.web("#FF92D0"),
+        Color.web("#71A05C"));
 
     private Theme() {
     }
@@ -94,7 +132,18 @@ final class Theme {
      * what made it look like a font problem rather than a missing default.
      */
     static Color plain() {
-        return DARK.get() ? Color.web("#BBBBBB") : Color.web("#1F1F1F");
+        // WHITE, because this is the only span left that cannot buy contrast with weight. Every
+        // coloured one is bold now, which is what lets a thin stroke reach its own colour; the
+        // uncoloured text is regular by design -- it is what a comma, a bracket, a number and an
+        // identifier the model does not know are drawn in -- so what it loses to antialiasing it
+        // has to be given up front.
+        //
+        // The ladder this climbed, each step measured and each one still too dim in the window:
+        // #BBBBBB at 7.38:1 painted `count(1)` in #898989 to #A3A3A3, the faintest thing on screen;
+        // #DCDCDC at 10.33:1; #F0F0F0 at 12.42:1. #FFFFFF is 14.16:1 and leaves nothing above it,
+        // which is the right way round -- a default that cannot be emphasised should not be
+        // competing with one that can.
+        return DARK.get() ? Color.WHITE : Color.web("#1F1F1F");
     }
 
     static Syntax syntax() {
