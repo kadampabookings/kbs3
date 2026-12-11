@@ -493,6 +493,20 @@ public final class KbsCliUiApplication extends Application {
      * answers is either interesting today or it is not.
      */
     private final ToggleButton showStatement = new ToggleButton("Statement");
+
+    /**
+     * Raw reading, or the table a client would draw from the same rows.
+     *
+     * <p>Two answers to two questions -- what the server SENT, and what a client MAKES of it -- and the
+     * gap between them is where a mapping bug lives. One was reachable only when the other failed,
+     * until a disagreement about which compilation to map against drew blanks for every expression
+     * field that reaches through a foreign key. Comparing the two is how that was found; this is that
+     * comparison, on demand, from rows already fetched.
+     *
+     * <p>Per tab, because it describes the answer rather than the operator -- {@link
+     * ResultView#alternate} says why, and disables this where there is no second reading.
+     */
+    private final ToggleButton rawReading = new ToggleButton("Raw");
     private final Button analyze = new Button("Analyze");
 
     /**
@@ -567,6 +581,24 @@ public final class KbsCliUiApplication extends Application {
 
         /** The rows on screen, kept so that Copy sends exactly what is being looked at. */
         Result shown;
+
+        /**
+         * The same rows rendered the other way, or null when there is only one way to render them.
+         *
+         * <p>Per tab and not window-wide, unlike Statement and Pin: those answer a question about how
+         * the operator wants to work, and this one is a property of the answer being looked at. A tab
+         * holding an aggregate has no second reading at all, so a window-wide flag would claim one.
+         */
+        Result alternate;
+
+        /**
+         * What the status bar puts after the note -- the statement's index and its bound values.
+         *
+         * <p>Kept because the toggle rewrites the note and must not drop the rest: a bar reading "10
+         * rows, raw result set" where it used to echo $1=1963 would quietly stop saying what produced
+         * the rows, which is the one thing this window exists to keep saying.
+         */
+        String noteSuffix = "";
 
         /** Whether this tab is showing a plan rather than rows, which decides what Copy means. */
         boolean planShown;
@@ -1060,7 +1092,11 @@ public final class KbsCliUiApplication extends Application {
         HBox.setHgrow(resultSlack, Priority.ALWAYS);
         // The two ACTIONS together on the left, the two toggles on the right, with the message between
         // them: Copy and Rerun do something, Statement and Pin say how things are.
-        resultBar = new HBox(8, copy, rerun, status, resultSlack, showStatement, pin);
+        rawReading.setTooltip(new Tooltip("Raw reading: the columns the server actually sent, in the"
+                                          + " order it sent them, instead of the table a client draws"
+                                          + " from them. The same rows either way — no second query."));
+        rawReading.setOnAction(e -> toggleRawReading());
+        resultBar = new HBox(8, copy, rerun, status, resultSlack, rawReading, showStatement, pin);
         resultBar.setAlignment(Pos.CENTER_LEFT);
         resultBar.setPadding(new Insets(6, 10, 6, 10));
         // NO Hgrow, which it used to have. A label that grows to fill the bar paints its background
@@ -6947,6 +6983,7 @@ public final class KbsCliUiApplication extends Application {
         if (view == null)
             return;
         syncPin(view);   // which disables it too, so there is one place that decides that
+        syncRawReading(view);
         copy.setDisable(!view.hasSomethingToCopy());
         refreshRerunable();
         status.setText(view.message);
@@ -7685,7 +7722,11 @@ public final class KbsCliUiApplication extends Application {
                             // is on screen says what produced it: a plausible number from $1=1963 looks
                             // exactly like a plausible number from $1=1964. Clipped, so one pasted
                             // paragraph cannot take the bar.
-                            describe(view, result.note + one.which() + one.boundNote());
+                            // KEPT, not just printed: the toggle rewrites the note and has to put this
+                            // back after it, or flipping to the raw reading would silently drop the
+                            // echo of what was bound.
+                            view.noteSuffix = one.which() + one.boundNote();
+                            describe(view, result.note + view.noteSuffix);
                         }
                         if (last)
                             setRunning(false);
@@ -7731,7 +7772,8 @@ public final class KbsCliUiApplication extends Application {
      */
     private record Result(String[] headers, java.util.List<String[]> rows, String note,
                           int verdictColumn, int iconColumn,
-                          java.util.Map<String[], SweptMark> icons, String outcome) {
+                          java.util.Map<String[], SweptMark> icons, String outcome,
+                          Result alternate, boolean rawReading) {
 
         Result(String[] headers, java.util.List<String[]> rows, String note) {
             this(headers, rows, note, -1);
@@ -7743,7 +7785,26 @@ public final class KbsCliUiApplication extends Application {
 
         Result(String[] headers, java.util.List<String[]> rows, String note, int verdictColumn,
                int iconColumn, java.util.Map<String[], SweptMark> icons) {
-            this(headers, rows, note, verdictColumn, iconColumn, icons, null);
+            this(headers, rows, note, verdictColumn, iconColumn, icons, null, null, false);
+        }
+
+        /**
+         * The same rows rendered the other way, carried alongside rather than recomputed.
+         *
+         * <p>Both renderings are built from one result set, so the toggle costs a redraw and never a
+         * second round trip -- which matters for more than speed: a re-query could answer differently,
+         * and then the two views would be of two different moments and comparing them would prove
+         * nothing. The pair is what makes the comparison honest.
+         */
+        Result withAlternate(Result other) {
+            return new Result(headers, rows, note, verdictColumn, iconColumn, icons, outcome,
+                              other, rawReading);
+        }
+
+        /** The same result, marked as the raw reading. */
+        Result asRawReading() {
+            return new Result(headers, rows, note, verdictColumn, iconColumn, icons, outcome,
+                              alternate, true);
         }
 
         /**
@@ -7756,7 +7817,7 @@ public final class KbsCliUiApplication extends Application {
          */
         static Result outcome(String[] headers, java.util.List<String[]> rows, String note,
                               String outcome) {
-            return new Result(headers, rows, note, -1, -1, java.util.Map.of(), outcome);
+            return new Result(headers, rows, note, -1, -1, java.util.Map.of(), outcome, null, false);
         }
     }
 
@@ -8403,11 +8464,12 @@ public final class KbsCliUiApplication extends Application {
                 .run(statement, parameters, names);
             DqlEntityTable.Table entities = DqlEntityTable.of(
                 org.kadampabookings.kbs.cli.config.KbsDataSource.ID, statement, result.queryResult());
-            if (entities != null)
-                return new Result(entities.headers(), java.util.List.of(entities.cells()),
-                                  result.rowCount() + " rows, as a client draws them");
-            // The same fallback the terminal makes, and said out loud for the same reason: an aggregate is
-            // not an entity, and a table quietly drawn the other way answers a question nobody asked.
+            // BOTH are built, always, and the toggle on the result bar chooses between them. The raw
+            // one is not a fallback any more -- it is the other half of the answer. What the server sent
+            // and what a client makes of it are different questions, and until 2026-12-11 the second
+            // could only be checked against the first when the drawn path happened to fail: the mapping
+            // was read from a compilation that disagreed with the server's, drew blanks and a site code
+            // in an ordinal's column, and nothing on screen could have shown it.
             int columns = result.columnCount();
             String[] headers = new String[columns];
             for (int c = 0; c < columns; c++)
@@ -8419,7 +8481,14 @@ public final class KbsCliUiApplication extends Application {
                     row[c] = String.valueOf(result.value(r, c));
                 rows.add(row);
             }
-            return new Result(headers, rows, result.rowCount() + " rows, raw result set");
+            Result raw = new Result(headers, rows, result.rowCount() + " rows, raw result set")
+                .asRawReading();
+            if (entities == null)
+                // An aggregate is not an entity, and a table quietly drawn the other way answers a
+                // question nobody asked. There is nothing to toggle to, and the toggle says so.
+                return raw;
+            return new Result(entities.headers(), java.util.List.of(entities.cells()),
+                              result.rowCount() + " rows, as a client draws them").withAlternate(raw);
         }
     }
 
@@ -8453,7 +8522,43 @@ public final class KbsCliUiApplication extends Application {
         table.getColumns().addAll(columns);
         table.getItems().addAll(result.rows);
         view.shown = result;
+        // The pair travels WITH the result, so a tab that has no second reading cannot inherit one from
+        // whatever was in this tab before: every path through here sets it, and most set it to null.
+        view.alternate = result.alternate();
+        syncRawReading(view);
         copy.setDisable(!view.hasSomethingToCopy());
+    }
+
+    /**
+     * Swaps the reading on screen for the other one, from rows already in hand.
+     *
+     * <p>The pair is swapped rather than rebuilt: what is shown becomes the alternate and the alternate
+     * becomes what is shown, so this round-trips indefinitely without going near the server. The note
+     * is rewritten with it, because a bar still reading "as a client draws them" over the raw columns
+     * would be the plausible-text-from-the-wrong-place failure this window is arranged against.
+     */
+    private void toggleRawReading() {
+        ResultView view = currentView();
+        if (view == null || view.shown == null || view.alternate == null) {
+            syncRawReading(view);   // nothing to swap: put the button back where it was
+            return;
+        }
+        Result other = view.alternate.withAlternate(view.shown);
+        show(view, other);
+        describe(view, other.note + view.noteSuffix);
+    }
+
+    /**
+     * Points the toggle at the tab in front: pressed when the raw reading is the one on screen,
+     * disabled when this answer has only one reading.
+     *
+     * <p>A plan counts as no reading at all. It takes the table's place rather than sitting beside it,
+     * so a toggle offering to redraw rows that are not on screen would promise something it cannot do.
+     */
+    private void syncRawReading(ResultView view) {
+        boolean swappable = view != null && !view.planShown && view.alternate != null;
+        rawReading.setDisable(!swappable);
+        rawReading.setSelected(view != null && view.shown != null && view.shown.rawReading());
     }
 
     /**
