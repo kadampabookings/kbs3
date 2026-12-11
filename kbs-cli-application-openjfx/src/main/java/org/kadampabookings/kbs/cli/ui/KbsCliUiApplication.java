@@ -507,6 +507,49 @@ public final class KbsCliUiApplication extends Application {
      * ResultView#alternate} says why, and disables this where there is no second reading.
      */
     private final ToggleButton rawReading = new ToggleButton("Raw");
+
+    /**
+     * Whether the operator's statement claims a DQL runtime, which changes what the SERVER does.
+     *
+     * <p>The other half of the Raw toggle's question, and not the same half. Raw chooses how rows
+     * already fetched are read; this chooses what is asked for. Off — the default and the truth about
+     * this tool — the server compiles an expression field into the SQL. On, it sends back the terminals
+     * the field is made of and expects the client to assemble them, which is what a Java client with a
+     * live domain model does and what a React client does not.
+     *
+     * <p>It sits on the caller row rather than the result bar because it belongs to the question, like
+     * the caller does: both change what is sent, and both make the answer a different answer rather
+     * than the same answer shown differently.
+     */
+    private final ToggleButton dqlRuntime = new ToggleButton("DQL runtime");
+
+    /**
+     * {@link #dqlRuntime}'s value, where a run can read it.
+     *
+     * <p>Volatile and a plain field rather than the button's property: a run reads this from a
+     * background thread, and a JavaFX property is not safe to read there. Read ONCE per run, into a
+     * local, so that the runner and the table built from its rows cannot be handed different answers
+     * by an operator who pressed the button while the statement was in flight — which is the exact
+     * disagreement DqlRunner's javadoc warns this flag can cause.
+     */
+    private volatile boolean useDqlRuntime;
+
+    /**
+     * Which reading a NEW answer opens with — remembered across runs and across restarts.
+     *
+     * <p>So the control is two things, and they are not in conflict. Which reading is on screen is a
+     * fact about a TAB: an aggregate has no drawn reading at all, and a window-wide flag claiming
+     * otherwise would be a flag that lies about half the tabs. Which reading a new answer opens with is
+     * a fact about the OPERATOR, and it survives the tab, the run and the window — because somebody
+     * comparing what the server sent against what a client makes of it is not asking that of one
+     * statement, and having to press Raw again on every result would make the comparison cost more than
+     * the bug it finds.
+     *
+     * <p>Set only by the toggle, never by an answer arriving. An aggregate comes back as the raw
+     * reading because it has no other; letting that write the preference would mean one count(1) turned
+     * the whole window raw.
+     */
+    private boolean preferRawReading;
     private final Button analyze = new Button("Analyze");
 
     /**
@@ -1012,8 +1055,20 @@ public final class KbsCliUiApplication extends Application {
             fixed.setMinWidth(javafx.scene.layout.Region.USE_PREF_SIZE);
         Region callerSlack = new Region();
         HBox.setHgrow(callerSlack, Priority.ALWAYS);
+        dqlRuntime.setSelected(layout.dqlRuntime());
+        useDqlRuntime = dqlRuntime.isSelected();
+        dqlRuntime.setTooltip(new Tooltip("Claim a DQL runtime: the server sends back the terminals an"
+                                          + " expression field is made of, instead of compiling the field"
+                                          + " into the SQL. Changes what is asked, so it needs a re-run."));
+        dqlRuntime.setOnAction(e -> {
+            useDqlRuntime = dqlRuntime.isSelected();
+            layout.saveDqlRuntime(useDqlRuntime);
+            styleResultToggles();
+        });
+        // After the slack, so it reads as a modifier on the row rather than as part of the identity
+        // group it would otherwise join.
         HBox callerRow = new HBox(8, serverLabel, serverBox, asLabel, slotPicker,
-                                  signOut, callerSlack);
+                                  signOut, callerSlack, dqlRuntime);
         callerRow.setAlignment(Pos.CENTER_LEFT);
 
         // The same treatment as the caller row, for the same reason: a long refusal in the status line
@@ -1024,7 +1079,7 @@ public final class KbsCliUiApplication extends Application {
         // which is long, and is exactly when you want to press one of them -- squeezed the three of them
         // to "...", "<> ..." and a pin with no word. A new control in these rows belongs here too.
         for (javafx.scene.control.Labeled fixed : new javafx.scene.control.Labeled[]{
-                run, analyze, copy, rerun, showStatement, pin})
+                run, analyze, copy, rerun, rawReading, showStatement, pin, dqlRuntime})
             fixed.setMinWidth(javafx.scene.layout.Region.USE_PREF_SIZE);
         status.setMinWidth(0);
         // The same shapes the React back office uses, so the two tools read as one: /monitor's Analyze
@@ -1095,13 +1150,14 @@ public final class KbsCliUiApplication extends Application {
         rawReading.setTooltip(new Tooltip("Raw reading: the columns the server actually sent, in the"
                                           + " order it sent them, instead of the table a client draws"
                                           + " from them. The same rows either way — no second query."));
+        preferRawReading = layout.rawReading();
         rawReading.setOnAction(e -> toggleRawReading());
         resultBar = new HBox(8, copy, rerun, status, resultSlack, rawReading, showStatement, pin);
         // Listened for rather than called from each place the state changes: selection is set from
         // syncPin, syncRawReading, applyShowStatement and the buttons themselves, and a repaint threaded
         // through all of them is one someone adds a fifth path and forgets. Focus is here for the reason
         // styleResultToggles gives — a stated background takes Modena's ring away.
-        for (ToggleButton toggle : new ToggleButton[]{rawReading, showStatement, pin}) {
+        for (ToggleButton toggle : new ToggleButton[]{rawReading, showStatement, pin, dqlRuntime}) {
             toggle.selectedProperty().addListener((o, was, is) -> styleResultToggles());
             toggle.focusedProperty().addListener((o, was, is) -> styleResultToggles());
         }
@@ -6294,7 +6350,7 @@ public final class KbsCliUiApplication extends Application {
      * than one that looks slightly busier.
      */
     private void styleResultToggles() {
-        for (ToggleButton toggle : new ToggleButton[]{rawReading, showStatement, pin}) {
+        for (ToggleButton toggle : new ToggleButton[]{rawReading, showStatement, pin, dqlRuntime}) {
             if (toggle == null)   // called from restyleChrome, which runs while the bar is being built
                 continue;
             if (!toggle.isSelected()) {
@@ -6743,8 +6799,12 @@ public final class KbsCliUiApplication extends Application {
                 + " from.");
         try (ClientRuntime runtime = KbsCliUiVariablesResolver.connect(endpoint, timeoutMillis)) {
             CallerSession.forgetInheritedSession();
-            DqlResult result = new DqlRunner(KbsDataSource.ID, timeoutMillis).run(statement, parameters, names);
-            DqlEntityTable.Table entities = DqlEntityTable.from(KbsDataSource.ID, statement, result);
+            // One read, both told -- the agreement execute() explains, on the path that has no session.
+            boolean claimsRuntime = useDqlRuntime;
+            DqlResult result = new DqlRunner(KbsDataSource.ID, timeoutMillis, claimsRuntime)
+                .run(statement, parameters, names);
+            DqlEntityTable.Table entities = DqlEntityTable.from(KbsDataSource.ID, statement, result,
+                                                                claimsRuntime);
             if (entities != null)
                 return new Result(entities.headers(), java.util.List.of(entities.cells()),
                                   result.rowCount() + " rows, read with NO session");
@@ -7286,7 +7346,9 @@ public final class KbsCliUiApplication extends Application {
                 // Only the CALL is guarded: a failure reading the result afterwards is this window's bug,
                 // not the server turning the caller away, and reporting it as a refusal would say so.
                 try {
-                    read = new DqlRunner(KbsDataSource.ID, timeoutMillis)
+                    // The chosen mode, because it decides what SQL the server compiles -- and a plan
+                    // captured in the other mode would be a plan of a statement that was not run.
+                    read = new DqlRunner(KbsDataSource.ID, timeoutMillis, useDqlRuntime)
                         .run(sent, parameters, names);
                 } catch (Exception refusal) {
                     // A refusal is an answer, and a useful one: the statement never became SQL, so there
@@ -7764,7 +7826,8 @@ public final class KbsCliUiApplication extends Application {
                                            + " — which is the finding. Run it again to see them.");
                         } else {
                             view.showRows();
-                            show(view, result);
+                            Result landed = asPreferred(result);
+                            show(view, landed);
                             settled(view, ranAs, result.outcome() != null ? result.outcome()
                                     : result.rows.size() + (result.rows.size() == 1 ? " row" : " rows"));
                             // The values are echoed because the whole point of this window is that what
@@ -7775,7 +7838,7 @@ public final class KbsCliUiApplication extends Application {
                             // back after it, or flipping to the raw reading would silently drop the
                             // echo of what was bound.
                             view.noteSuffix = one.which() + one.boundNote();
-                            describe(view, result.note + view.noteSuffix);
+                            describe(view, landed.note + view.noteSuffix);
                         }
                         if (last)
                             setRunning(false);
@@ -8509,10 +8572,18 @@ public final class KbsCliUiApplication extends Application {
             throw new IllegalStateException("The cached session records no usable server.");
         try (ClientRuntime runtime = KbsCliUiVariablesResolver.connect(endpoint, timeoutMillis)) {
             CallerSession.restore(entry, timeoutMillis);
-            DqlResult result = new DqlRunner(org.kadampabookings.kbs.cli.config.KbsDataSource.ID, timeoutMillis)
+            // READ ONCE, into a local, and handed to both. The runner tells the server which shape to
+            // answer in and the table compiles the same statement to find out which column is which;
+            // if an operator presses the toggle while this is in flight and the two read it separately,
+            // the mapping lands on the wrong columns and the table draws wrong values saying nothing.
+            // DqlRunner's javadoc names this as the cost of the flag no longer being a constant.
+            boolean claimsRuntime = useDqlRuntime;
+            DqlResult result = new DqlRunner(org.kadampabookings.kbs.cli.config.KbsDataSource.ID,
+                                             timeoutMillis, claimsRuntime)
                 .run(statement, parameters, names);
             DqlEntityTable.Table entities = DqlEntityTable.of(
-                org.kadampabookings.kbs.cli.config.KbsDataSource.ID, statement, result.queryResult());
+                org.kadampabookings.kbs.cli.config.KbsDataSource.ID, statement, result.queryResult(),
+                claimsRuntime);
             // BOTH are built, always, and the toggle on the result bar chooses between them. The raw
             // one is not a fallback any more -- it is the other half of the answer. What the server sent
             // and what a client makes of it are different questions, and until 2026-12-11 the second
@@ -8530,14 +8601,20 @@ public final class KbsCliUiApplication extends Application {
                     row[c] = String.valueOf(result.value(r, c));
                 rows.add(row);
             }
-            Result raw = new Result(headers, rows, result.rowCount() + " rows, raw result set")
+            // STAMPED when it is on, because a mode that changes what the server compiles must not be
+            // invisible on the answer it produced: it is remembered across restarts, so the operator
+            // reading a result need not be the one who chose it. Off is left unsaid — it is the tool's
+            // ordinary state, and a note that said so on every result would be noise nobody reads.
+            String mode = claimsRuntime ? " · DQL runtime" : "";
+            Result raw = new Result(headers, rows, result.rowCount() + " rows, raw result set" + mode)
                 .asRawReading();
             if (entities == null)
                 // An aggregate is not an entity, and a table quietly drawn the other way answers a
                 // question nobody asked. There is nothing to toggle to, and the toggle says so.
                 return raw;
             return new Result(entities.headers(), java.util.List.of(entities.cells()),
-                              result.rowCount() + " rows, as a client draws them").withAlternate(raw);
+                              result.rowCount() + " rows, as a client draws them" + mode)
+                .withAlternate(raw);
         }
     }
 
@@ -8579,6 +8656,21 @@ public final class KbsCliUiApplication extends Application {
     }
 
     /**
+     * The reading a new answer opens with: whichever the operator last chose, where this answer has
+     * both to choose from.
+     *
+     * <p>Swapped here rather than consulted later, so that everything downstream — the note, the
+     * button, Copy — is handed one answer in one state and none of them can disagree about which.
+     *
+     * <p>An answer with only one reading is returned untouched. A preference cannot conjure a drawn
+     * table for an aggregate, and the button will say so by being disabled.
+     */
+    private Result asPreferred(Result result) {
+        return preferRawReading && !result.rawReading() && result.alternate() != null
+            ? result.alternate().withAlternate(result) : result;
+    }
+
+    /**
      * Swaps the reading on screen for the other one, from rows already in hand.
      *
      * <p>The pair is swapped rather than rebuilt: what is shown becomes the alternate and the alternate
@@ -8595,6 +8687,10 @@ public final class KbsCliUiApplication extends Application {
         Result other = view.alternate.withAlternate(view.shown);
         show(view, other);
         describe(view, other.note + view.noteSuffix);
+        // The operator just said which reading they want. Remembered for the next answer and the next
+        // window, for the reason the field's javadoc gives.
+        preferRawReading = other.rawReading();
+        layout.saveRawReading(preferRawReading);
     }
 
     /**

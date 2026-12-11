@@ -141,6 +141,52 @@ public final class RawReadingToggleCheck {
         pin.setStyle(painted);
         check("and taking it away puts it back", laidOutHeight(stage, pin) == resting);
         pin.setSelected(false);
+
+        section("8. The choice outlives the answer that prompted it");
+        // Sections 3 and 4 pressed the toggle an even number of times and section 5 pressed it where
+        // there was nothing to swap, so the preference should be back to drawn -- which also asserts
+        // that a press with nothing to swap does NOT write one.
+        check("a swap that did nothing wrote no preference", !(boolean) field(app, "preferRawReading"));
+        Object pair = result("siteOrd", "1", "2 rows, as a client draws them",
+            result("col1", "1", "2 rows, raw result set", null, true), false);
+        check("so a new answer opens drawn", call(app, "asPreferred", pair) == pair);
+
+        set(app, "preferRawReading", true);
+        Object opened = call(app, "asPreferred", pair);
+        check("once raw is chosen, the next answer opens raw",
+            String.valueOf(field(opened, "note")).contains("raw result set"));
+        check("with the drawn one still one press away", field(opened, "alternate") == pair);
+
+        // A preference cannot conjure a drawn table for an aggregate.
+        Object aggregate = result("count", "17", "1 rows, raw result set", null, true);
+        check("an answer with one reading is untouched by it",
+            call(app, "asPreferred", aggregate) == aggregate);
+        check("and one already raw is not swapped twice", call(app, "asPreferred", opened) == opened);
+
+        set(app, "preferRawReading", false);
+        call(app, "show", view, pair);
+        call(app, "toggleRawReading");
+        check("pressing Raw writes the choice", (boolean) field(app, "preferRawReading"));
+        call(app, "toggleRawReading");
+        check("and pressing it back writes that too", !(boolean) field(app, "preferRawReading"));
+
+        section("9. The other switch, which changes the question rather than the answer");
+        ToggleButton runtime = (ToggleButton) field(app, "dqlRuntime");
+        check("it is on the caller row, not the result bar — it changes what is ASKED",
+            runtime.getParent() != pin.getParent());
+        check("off to begin with, which is the truth about this tool",
+            !runtime.isSelected() && !(boolean) field(app, "useDqlRuntime"));
+        runtime.setSelected(true);
+        runtime.getOnAction().handle(new javafx.event.ActionEvent());
+        check("claiming one is readable by a run, which reads a field and not the button",
+            (boolean) field(app, "useDqlRuntime"));
+        check("and it paints like the others, so a mode nobody remembers choosing is visible",
+            runtime.getStyle().contains("-fx-background-color"));
+        runtime.setSelected(false);
+        runtime.getOnAction().handle(new javafx.event.ActionEvent());
+        check("giving it up is readable too", !(boolean) field(app, "useDqlRuntime"));
+        check("the two switches are independent: this one did not touch the reading",
+            !(boolean) field(app, "preferRawReading"));
     }
 
     /**
