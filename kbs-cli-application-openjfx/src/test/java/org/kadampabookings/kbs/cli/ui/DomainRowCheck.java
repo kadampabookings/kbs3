@@ -308,6 +308,91 @@ public final class DomainRowCheck {
             drawn = cellsByName(classes);
         }
 
+        section("The readable filter hides what is shut, and NEVER hides a finding");
+        // THE PANEL'S OWN full list, not the model's: that is what the filter narrows, and a count
+        // taken from anywhere else would be asserting against a different number.
+        @SuppressWarnings("unchecked")
+        List<DomainClass> allInPanel = (List<DomainClass>) WindowCheckSupport.field(app, "allClasses");
+        int allCount = allInPanel == null ? 0 : allInPanel.size();
+        check("the panel kept the whole model to filter from: " + allCount, allCount > 100);
+        javafx.scene.control.CheckBox onlyReadable =
+            (javafx.scene.control.CheckBox) WindowCheckSupport.field(app, "onlyReadable");
+        check("the panel offers the box, and it starts unticked — the list is the MODEL until"
+              + " somebody says otherwise",
+              onlyReadable != null && !onlyReadable.isSelected());
+        if (onlyReadable != null) {
+            // The six crafted roots keep their crafted answers: the filter rebuilds from the whole
+            // model, so the other classes come in with whatever they really declare, and these six
+            // carry the cases this section is about.
+            onlyReadable.setSelected(true);
+            stage.getScene().getRoot().snapshot(null, null);
+            List<String> shown = new ArrayList<>();
+            for (Object item : classes.getItems())
+                if (item instanceof DomainClass c) shown.add(c.getName());
+            check("ticking it narrows the list: " + shown.size() + " of " + allCount,
+                  shown.size() < allCount && !shown.isEmpty());
+            check("a class this caller is declared to read is kept: " + openAsDeclared,
+                  shown.contains(openAsDeclared));
+            check("a class declared shut, and shut as declared, is gone: " + shutAsDeclared,
+                  !shown.contains(shutAsDeclared));
+            // Declared shut and READ anyway: a finding, but its access is OPEN, so it would survive
+            // on the open clause alone. Kept as a case, not as evidence about the exemption — which
+            // is worth saying, because it reads like the exemption's test and is not.
+            check("a root read though declared shut is kept, its access being OPEN: " + openThoughShut,
+                  shown.contains(openThoughShut));
+            // THE ONE THE EXEMPTION IS ACTUALLY FOR, and the only row that proves it: declared public,
+            // refused by the server, therefore SHUT — a public booking page that has lost its read.
+            // Hiding the single most interesting row on the panel behind a convenience is how a tool
+            // starts lying by omission rather than by assertion. Probed: remove the exemption and this
+            // assertion alone fails.
+            check("and a SHUT finding is kept too — declared public, refused: " + refusedThoughPublic,
+                  shown.contains(refusedThoughPublic));
+            check("the header says how much is hidden, so a narrowed list is not read as the model: "
+                  + WindowCheckSupport.field(app, "domainTitle"),
+                  String.valueOf(WindowCheckSupport.field(app, "domainTitle"))
+                      .contains(" of " + allCount + " classes"));
+
+            // THE TRAP: a caller change REPAINTS the rows, and only re-filtering changes which rows
+            // there are. Without it the previous caller's membership stays on screen wearing the new
+            // caller's padlocks.
+            List<String> before = List.copyOf(shown);
+            // THE SELECTOR'S ITEMS COME FROM THE CENSUS, so a second caller has to be put there before
+            // one can be switched to — the same way FieldRowCheck reaches its `bo` slot.
+            census.put(key(openAsDeclared, "bo"), SweepCensus.Answer.counted(77, WHEN));
+            census.put(key(shutAsDeclared, "bo"), SweepCensus.Answer.counted(5, WHEN));
+            invoke(app, "sayCensus");
+            stage.getScene().getRoot().snapshot(null, null);
+            String otherCaller = null;
+            for (String text : caller.getItems())
+                if (!text.equals(caller.getValue())) { otherCaller = text; break; }
+            check("the selector offers a second caller to switch to: " + caller.getItems(),
+                  otherCaller != null);
+            if (otherCaller != null) {
+                caller.getSelectionModel().select(otherCaller);
+                stage.getScene().getRoot().snapshot(null, null);
+                List<String> after = new ArrayList<>();
+                for (Object item : classes.getItems())
+                    if (item instanceof DomainClass c) after.add(c.getName());
+                // NON-EMPTY, and that is not padding. An earlier draft of the filter read the muted
+                // SHUT of an unswept pair as a refusal and hid all 109 rows for this caller; the
+                // assertion as first written passed, because "the membership changed" is just as true
+                // of a list that emptied.
+                check("switching caller re-filters rather than only repainting: " + before.size()
+                      + " then " + after.size(), !after.equals(before));
+                check("and the new list is not EMPTY — nothing was swept for this caller, so nothing"
+                      + " is known to be shut, so nothing may be hidden on that ground",
+                      !after.isEmpty());
+            }
+            onlyReadable.setSelected(false);
+            stage.getScene().getRoot().snapshot(null, null);
+            check("unticking restores the whole model, and the header drops the 'of'",
+                  classes.getItems().size() == allCount
+                  && !String.valueOf(WindowCheckSupport.field(app, "domainTitle")).contains(" of "));
+            classes.getItems().setAll(rows);
+            stage.getScene().getRoot().snapshot(null, null);
+            drawn = cellsByName(classes);
+        }
+
         section("A recycled cell carries nothing onto the next row");
         // THE ONE BUG A BACKGROUND INTRODUCES, and the reason the empty branch clears the style as
         // well as the graphic. A ListCell is reused down the list as it scrolls, so a red set on a
@@ -347,6 +432,13 @@ public final class DomainRowCheck {
     }
 
     /** The census key for the caller with no session, spelled as the window spells it. */
+    private static String key(String entity, String caller) throws Exception {
+        java.lang.reflect.Method method = KbsCliUiApplication.class
+            .getDeclaredMethod("keyFor", String.class, String.class);
+        method.setAccessible(true);
+        return (String) method.invoke(null, entity, caller);
+    }
+
     private static String key(String entity) throws Exception {
         java.lang.reflect.Method method =
             KbsCliUiApplication.class.getDeclaredMethod("anonymousKeyFor", String.class);
@@ -378,6 +470,12 @@ public final class DomainRowCheck {
                 && WriteColumnRules.of(c.getSqlTableName(), f.getSqlColumnName()).denied())
                 denied++;
         return denied;
+    }
+
+    private static void invoke(Object on, String name) throws Exception {
+        java.lang.reflect.Method m = on.getClass().getDeclaredMethod(name, String.class);
+        m.setAccessible(true);
+        m.invoke(on, "");
     }
 
     private static Label nameOf(ListCell<?> cell) {

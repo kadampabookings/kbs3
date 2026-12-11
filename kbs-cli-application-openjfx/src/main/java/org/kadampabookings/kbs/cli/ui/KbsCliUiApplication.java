@@ -270,6 +270,10 @@ public final class KbsCliUiApplication extends Application {
 
     /** What the Domain panel calls itself once the model is loaded and the classes counted. */
     private String domainTitle = "Domain";
+    /** The class filter's two inputs and the full list, so a repaint elsewhere can re-apply them. */
+    private TextField classFilter;
+    private javafx.scene.control.CheckBox onlyReadable;
+    private List<DomainClass> allClasses = List.of();
 
     /** The panel's header, which names whichever tool is open. */
     private final Label panelTitle = new Label();
@@ -1340,6 +1344,15 @@ public final class KbsCliUiApplication extends Application {
     private javafx.scene.Node buildModelBrowser() {
         TextField filter = new TextField();
         filter.setPromptText("filter classes…");
+        classFilter = filter;
+        onlyReadable = new javafx.scene.control.CheckBox("only readable");
+        onlyReadable.setTooltip(new Tooltip(
+            "Shows only the classes the caller in the selector below is DECLARED to read.\n\n"
+            + "The declaration, not a measurement: 545 answers were recorded for 96 of 109 classes,"
+            + " so a measured filter would have nothing to say about the rest.\n\n"
+            + "A row that DISAGREES with the declaration is never hidden, nor is one no declaration"
+            + " judges at all. Those are the findings this panel exists to show, and a filter that"
+            + " swallowed them would make the list lie by omission."));
         classes.setPlaceholder(new Label("The domain model is not loaded."));
 
         // Three of the four columns the terminal's `describe` prints, spelled by the same code, so the
@@ -1423,10 +1436,10 @@ public final class KbsCliUiApplication extends Application {
                     setStyle(null);
                     return;
                 }
-                String caller = chosenCaller();
-                SweepCensus.Answer answer = census.get(keyFor(item.getName(), caller));
-                VisibilityMark.Mark mark = VisibilityMark.of(
-                    declaration, item.getName(), caller, censusArmFor(caller, answer), answer);
+                // The ANSWER is this cell's own business — it prints it beside the name — while the
+                // MARK comes from the one computation the filter reads too.
+                SweepCensus.Answer answer = census.get(keyFor(item.getName(), chosenCaller()));
+                VisibilityMark.Mark mark = classMark(item);
                 // THE PADLOCK HAS ALREADY SAID IT. "refused: guest tier" beside a shut padlock, on a
                 // panel whose selector says `g · guest` two inches above, is the same fact written three
                 // times -- and it was written on half the rows at once, which is what made the column
@@ -1513,12 +1526,9 @@ public final class KbsCliUiApplication extends Application {
         });
 
         List<DomainClass> all = DomainModelDescription.classes(KbsDataSource.ID);
-        filter.textProperty().addListener((o, was, is) -> {
-            String wanted = is == null ? "" : is.trim().toLowerCase();
-            classes.getItems().setAll(all.stream()
-                .filter(c -> wanted.isEmpty() || c.getName().toLowerCase().contains(wanted))
-                .toList());
-        });
+        allClasses = all;
+        filter.textProperty().addListener((o, was, is) -> applyClassFilter());
+        onlyReadable.selectedProperty().addListener((o, was, is) -> applyClassFilter());
         classes.getItems().setAll(all);
 
         caveat = new Label("The MODEL, not the database: a table with no entity is absent here, and a"
@@ -1588,6 +1598,14 @@ public final class KbsCliUiApplication extends Application {
             if (!censusCallerSetByCode)
                 censusCallerWanted = null;
             sayCensusLegend();
+            // RE-FILTERED, but only while the box is ticked — which is the only time the membership
+            // depends on the caller at all. A refresh redraws the padlocks on the rows ALREADY THERE,
+            // so without this the previous caller's list would stay on screen wearing the new caller's
+            // marks: a half-true list, worse than no filter, and the same hazard the note below raises
+            // for the fields. Unticked, the name filter is the whole predicate and nothing here can
+            // change what belongs, so the plain repaint is both right and cheaper.
+            if (onlyReadable != null && onlyReadable.isSelected())
+                applyClassFilter();
             classes.refresh();
             // AND THE FIELDS, whose padlocks are their class's: the caller changed under them too, and
             // a half-repainted panel is worse than one that does not repaint at all -- Person's fields
@@ -1595,7 +1613,10 @@ public final class KbsCliUiApplication extends Application {
             fields.refresh();
         });
 
-        VBox box = new VBox(6, filter, browserSplit, callerRow, censusLegend, censusNote, caveat,
+        HBox.setHgrow(filter, Priority.ALWAYS);
+        HBox filterRow = new HBox(6, filter, onlyReadable);
+        filterRow.setAlignment(Pos.CENTER_LEFT);
+        VBox box = new VBox(6, filterRow, browserSplit, callerRow, censusLegend, censusNote, caveat,
                             copyRow);
         box.setPadding(new Insets(10));
         // Without this the box is as wide as its widest child wants to be, the divider clips it, and the
@@ -2133,9 +2154,20 @@ public final class KbsCliUiApplication extends Application {
         // census cannot honour has to be corrected first, or one repaint draws every row against a
         // caller this host was never swept as.
         syncCensusCallers();
-        // The cells are built from the map, so a reload has to make them redraw. refresh() rather than
-        // repopulating the items: the filter owns what is IN the list, and clobbering it here would
-        // undo whatever somebody had typed in the box above.
+        // The cells are built from the map, so a reload has to make them redraw — and when "only
+        // readable" is ticked the map also decides WHICH rows belong, because a mark reads the census
+        // for its arm and its standing. So the filter is re-applied and not merely repainted.
+        //
+        // This was a bare refresh(), on the reasoning that the filter owns what is in the list and
+        // repopulating here would undo what somebody had typed. That reasoning survives: the call
+        // below re-reads the box, so the text is safe, but repopulating ALSO drops the selection and
+        // with it the field table — which is why it is guarded rather than unconditional.
+        //
+        // Unticked, a census cannot change what belongs: the name filter is the whole predicate. It is
+        // only with the box ticked that a reload can move a class across the readable line, and then
+        // leaving it on screen, or missing, with fresh ink either way, is the thing to avoid.
+        if (onlyReadable != null && onlyReadable.isSelected())
+            applyClassFilter();
         classes.refresh();
         // The field padlocks read the same census through the same class, so they go stale on the same
         // events: switching host is the one that matters, since it replaces every recorded answer.
@@ -6152,6 +6184,86 @@ public final class KbsCliUiApplication extends Application {
         if (PANEL_WRITE.equals(tool))
             return writePanel;
         return domainPanel;
+    }
+
+    /**
+     * What this build says about one class for the caller in the selector — the ONE computation the
+     * padlock and the filter both read.
+     *
+     * <p>Separate methods would be two answers to one question, and they would diverge the first time
+     * either changed: a list filtered to "readable" whose rows then drew shut padlocks is not a bug
+     * anybody would catch by looking, because each half looks right on its own.
+     */
+    private VisibilityMark.Mark classMark(DomainClass item) {
+        String caller = chosenCaller();
+        SweepCensus.Answer answer = census.get(keyFor(item.getName(), caller));
+        return VisibilityMark.of(declaration, item.getName(), caller,
+                                 censusArmFor(caller, answer), answer);
+    }
+
+    /**
+     * Whether a class survives the "only readable" box.
+     *
+     * <h3>A filter may hide the uninteresting, never the anomalous</h3>
+     *
+     * <p>Two kinds of row are kept whatever the box says. A row that DISAGREES with the declaration is
+     * the finding this panel paints a whole row for — a class declared shut that a sweep read, or
+     * declared open that a server refused — and hiding one because it is inconveniently shut would make
+     * the list lie by omission. A row NOTHING judges is the other: {@code UNDECLARED} is documented as
+     * the one finding a sweep refuses on, and it is not an answer of "no".
+     *
+     * <p>So what the box actually removes is {@code SHUT} and {@code NOT_JUDGED} — the rows that are
+     * simply not this caller's business.
+     */
+    private boolean survivesReadableFilter(DomainClass item) {
+        VisibilityMark.Mark mark = classMark(item);
+        if (mark.disagrees() || mark.access() == VisibilityMark.Access.UNDECLARED)
+            return true;
+        if (mark.access() == VisibilityMark.Access.OPEN)
+            return true;
+        // A MUTED SHUT IS "UNKNOWN", NOT "NO", and the difference is the whole reason the padlock has
+        // two inks. With no sweep answer for this pair the panel has no arm to judge by, so
+        // expectedAccess falls to SHUT by default and the mark is drawn muted with NOT_JUDGED standing.
+        // Reading that default as a refusal is what made this filter report ZERO readable classes for
+        // a caller nobody had swept — every row hidden on the strength of an answer nobody had given.
+        //
+        // So nothing unjudged is hidden. For a swept caller that costs almost nothing, because a sweep
+        // records an answer per root; for an unswept one the list simply does not narrow, and the
+        // header's count says so. Useless and honest beats narrow and wrong.
+        return mark.standing() == VisibilityMark.Standing.NOT_JUDGED;
+    }
+
+    /**
+     * Rebuilds the class list from BOTH inputs, and says in the header how much it is hiding.
+     *
+     * <p>The count is not decoration. A narrowed list looks exactly like a small model, and this panel's
+     * own caveat is about what absence means in it — so while anything is filtered the header reads
+     * "n of 109" rather than a bare total.
+     */
+    private void applyClassFilter() {
+        if (allClasses.isEmpty() || classFilter == null)
+            return;
+        String typed = classFilter.getText();
+        String wanted = typed == null ? "" : typed.trim().toLowerCase();
+        boolean readableOnly = onlyReadable != null && onlyReadable.isSelected();
+        List<DomainClass> shown = allClasses.stream()
+            .filter(c -> wanted.isEmpty() || c.getName().toLowerCase().contains(wanted))
+            .filter(c -> !readableOnly || survivesReadableFilter(c))
+            .toList();
+        // ONLY WHEN THE MEMBERSHIP ACTUALLY CHANGED, and keeping the selection when it does. setAll
+        // drops the selected item, the class list's selection is what fills the field table, so an
+        // unconditional repopulate here would knock somebody off the class they were reading every
+        // time a census reloaded underneath them.
+        if (!classes.getItems().equals(shown)) {
+            DomainClass selected = classes.getSelectionModel().getSelectedItem();
+            classes.getItems().setAll(shown);
+            if (selected != null && shown.contains(selected))
+                classes.getSelectionModel().select(selected);
+        }
+        domainTitle = shown.size() == allClasses.size()
+            ? "Domain · " + allClasses.size() + " classes"
+            : "Domain · " + shown.size() + " of " + allClasses.size() + " classes";
+        panelTitle.setText(titleOfPanel(openPanel));
     }
 
     private String titleOfPanel(String tool) {
