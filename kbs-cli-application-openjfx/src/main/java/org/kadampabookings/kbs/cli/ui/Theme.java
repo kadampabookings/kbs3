@@ -211,6 +211,19 @@ final class Theme {
      * <p>Not {@link #problemBackground}, which is a badge fill meant to carry white. These sit on the
      * table's own background — white, or #2b2b2b in the dark — so they are picked against that instead,
      * and clear 6:1 on each.
+     *
+     * <h3>It sits close to the field amber, and that was left alone deliberately</h3>
+     *
+     * <p>Measured: #F87171 is 168° of hue and 16 points of lightness from the class teal, which is why
+     * a refused CLASS name reads instantly — but only 28° and 3.7 points from the field amber #FFA657,
+     * the closest pair in the palette and the one now side by side in the field table and the
+     * statement pane. Moving the red is not available: the parameter pink is 34° the other way, so
+     * opening one gap closes the other.
+     *
+     * <p>A strike-through on refused names was built for exactly this and REMOVED on 2026-12-11:
+     * Bruno tried it in the window and found it less readable, not more. The colour alone is the
+     * decision, taken with the measurement in front of us. Do not re-propose the line through the
+     * word; if the pair ever does prove too close to read, the thing to reach for is something else.
      */
     static Color badMark() {
         return DARK.get() ? Color.web("#F87171") : Color.web("#B3261E");

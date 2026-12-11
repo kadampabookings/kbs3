@@ -99,8 +99,9 @@ final class DqlSyntaxDecorator implements SyntaxDecorator {
         // painted #46AC98 against the #4CC7AE of the same colour in the domain panel -- 5.13:1 where
         // the palette says 6.95:1 -- while the bold keywords in the same line landed on #C586C0
         // exactly. Weight is what buys a coloured span its colour back, so the names of things get it
-        // too. Asked for as "semi-bold"; the control has only BOLD, FONT_FAMILY and FONT_SIZE, and no
-        // semibold monospace face is installed to reach it through the family instead.
+        // too. Asked for as "semi-bold"; the control has no weight attribute between regular and BOLD
+        // (it has ITALIC, UNDERLINE and STRIKE_THROUGH, but nothing between the two weights), and no
+        // semibold monospace face is installed to reach one through the family instead.
         //
         // The comment stays regular. It is the one span meant to recede, and it is the only one whose
         // colour was picked to be quiet rather than to be read quickly.
