@@ -374,20 +374,32 @@ final class Icons {
         return icon(size, false, COMPONENT);
     }
 
-    /** The read-scope probes, and the scenarios that run groups of them. */
+    /**
+     * The Scope tool: the curated cases, read and write, and the scenarios that run groups of them.
+     *
+     * <p><b>The radar and the shield were swapped on 2026-12-11</b>, at Bruno's request: with the radar
+     * on Sweep, that tool read as a second Domain view, because the sweep walks the domain class by
+     * class and the rail was saying so twice. The shield now marks the tool that measures the whole
+     * model, and the radar the one that asks chosen questions of it.
+     *
+     * <p>Both glyphs were picked to name a SUBJECT and not a state, and that still holds either way
+     * round — see {@link #SHIELD} and {@link #RADAR}, whose notes argue it at length.
+     */
     static Node probes(double size) {
-        return icon(size, false, SHIELD);
+        return icon(size, false, RADAR);
     }
 
     /**
      * The sweep panel's tool in the vertical bar.
      *
-     * <p>A RADAR, and deliberately not a broom: this sweep scans every root in the model, it does not
+     * <p>Not a broom, whichever glyph sits here: this sweep scans every root in the model, it does not
      * tidy anything away. Asked about it on 2026-12-11; lucide has no broom in any case, and a
      * hand-drawn one would be the only foreign shape among twenty-three lucide paths.
+     *
+     * <p>It held the radar until the same day — see {@link #probes} for why the two changed places.
      */
     static Node sweep(double size) {
-        return icon(size, false, RADAR);
+        return icon(size, false, SHIELD);
     }
 
     /** The Read tab of the Scope view: what a caller may see. */
