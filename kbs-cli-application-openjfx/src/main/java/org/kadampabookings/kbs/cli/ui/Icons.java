@@ -246,6 +246,11 @@ final class Icons {
     private static final String[] LOCK = {LOCK_BODY[0], "M7 11V7a5 5 0 0 1 10 0v4"};
 
     private static final String[] LOCK_OPEN = {LOCK_BODY[0], "M7 11V7a5 5 0 0 1 9.9-1"};
+    // A ban, not a padlock. The padlock is the READ verdict in the column beside it, and the same glyph
+    // in two columns meaning two different questions is how a reader learns to misread both.
+    private static final String[] BAN = {
+        "M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20",
+        "M4.9 4.9 19.1 19.1"};
 
     /**
      * lucide-react v0.474.0 "circle-help" — a root the declaration says NOTHING about.
@@ -396,6 +401,11 @@ final class Icons {
     /** Declared NOT readable by the caller on screen. */
     static Node lockClosed(double size, Color ink) {
         return icon(size, false, ink, LOCK);
+    }
+
+    /** Refused to EVERY client's write, whatever the session — see {@code WriteColumnRules}. */
+    static Node writeDenied(double size, Color ink) {
+        return icon(size, false, ink, BAN);
     }
 
     /** No row in the declaration at all. */

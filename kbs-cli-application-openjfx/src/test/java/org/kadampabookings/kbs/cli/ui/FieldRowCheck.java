@@ -12,6 +12,7 @@ import javafx.scene.control.TableRow;
 import javafx.scene.control.TableView;
 import javafx.stage.Stage;
 import org.kadampabookings.kbs.cli.readscope.ClientReadDenyProbes;
+import org.kadampabookings.kbs.cli.writescope.WriteColumnRules;
 import org.kadampabookings.kbs.cli.readscope.ColumnRules;
 import org.kadampabookings.kbs.cli.readscope.Probe;
 import org.kadampabookings.kbs.cli.readscope.SweepCensus;
@@ -83,23 +84,96 @@ public final class FieldRowCheck {
 
         section("The SQL column name is gone from the TABLE, and only from the table");
         List<String> headers = fields.getColumns().stream().map(TableColumn::getText).toList();
-        check("the table carries four columns — a padlock and the three words: " + headers,
-              headers.size() == 4);
+        check("the table carries five columns — a padlock, a write ban and the three words: " + headers,
+              headers.size() == 5);
         check("and not one of them is the SQL column name",
               headers.stream().noneMatch("column"::equalsIgnoreCase));
         check("the padlock column leads, and is headed with nothing: a blank header is why it must"
               + " not be sortable either",
               headers.get(0).isEmpty() && !fields.getColumns().get(0).isSortable());
+        // SECOND, and blank-headed for the padlock's reason. The two glyph columns sit together so a
+        // row reads as "read, then write" rather than with a word wedged between them.
+        check("the write ban follows it, headed with nothing and sortable by nothing either",
+              headers.get(1).isEmpty() && !fields.getColumns().get(1).isSortable());
+        check("and it is pinned to the padlock's width, so the constrained policy cannot stretch a"
+              + " 13px glyph across a quarter of the table: "
+              + fields.getColumns().get(1).getMinWidth() + "/" + fields.getColumns().get(1).getPrefWidth()
+              + "/" + fields.getColumns().get(1).getMaxWidth(),
+              fields.getColumns().get(1).getMinWidth() == 24
+              && fields.getColumns().get(1).getPrefWidth() == 24
+              && fields.getColumns().get(1).getMaxWidth() == 24
+              && !fields.getColumns().get(1).isResizable());
         check("the other three are spelled by the shared describer, in its order: "
-              + headers.subList(1, 4),
-              headers.get(1).equals(DomainModelDescription.FIELD_HEADERS[0])
-              && headers.get(2).equals(DomainModelDescription.FIELD_HEADERS[2])
-              && headers.get(3).equals(DomainModelDescription.FIELD_HEADERS[3]));
+              + headers.subList(2, 5),
+              headers.get(2).equals(DomainModelDescription.FIELD_HEADERS[0])
+              && headers.get(3).equals(DomainModelDescription.FIELD_HEADERS[2])
+              && headers.get(4).equals(DomainModelDescription.FIELD_HEADERS[3]));
         // THE DIVERGENCE, pinned on purpose. The terminal's `describe` still prints four columns, so
         // this is one front end choosing what to show and not the describer losing a field.
         check("and the describer still has it, because `describe` in the terminal still prints it",
               DomainModelDescription.FIELD_HEADERS.length == 4
               && "column".equals(DomainModelDescription.FIELD_HEADERS[1]));
+
+        section("A column no client may write is marked, and a column with no rule is left BLANK");
+        // DERIVED, like the deny pair below it: a class the model holds whose table is not denied
+        // whole, one column of it the write deny list names and one it does not. Typing a pair here
+        // would make the check a second copy of the mirror it is supposed to be independent of.
+        DomainClass writeTarget = null;
+        String writeDenied = null, writeFree = null;
+        for (DomainClass c : ((ListView<DomainClass>) list).getItems()) {
+            String table = c.getSqlTableName();
+            if (table == null || WriteColumnRules.deniedTables().contains(table))
+                continue;
+            String isDenied = null, notDenied = null;
+            for (DomainField f : c.getFields()) {
+                String column = f.getSqlColumnName();
+                if (column == null)
+                    continue;
+                if (WriteColumnRules.of(table, column).denied())
+                    isDenied = column;
+                else if (notDenied == null)
+                    notDenied = column;
+            }
+            if (isDenied != null && notDenied != null) {
+                writeTarget = c; writeDenied = isDenied; writeFree = notDenied;
+                break;
+            }
+        }
+        check("the model holds a class with a write-denied column and an ordinary one beside it: "
+              + (writeTarget == null ? "none found"
+                 : writeTarget.getName() + "." + writeDenied + " denied, " + writeFree + " not"),
+              writeTarget != null);
+        if (writeTarget != null) {
+            String table = writeTarget.getSqlTableName();
+            check("the denied column is refused as a COLUMN deny, not as a whole table",
+                  WriteColumnRules.of(table, writeDenied).rule()
+                      == WriteColumnRules.Rule.COLUMN_DENIED);
+            // THE WHOLE DESIGN, asserted: blank is not permission. A mark on the ordinary column
+            // would say "writable" about something only the row rules can answer, and somebody
+            // would read a clean row as a green light.
+            check("and the ordinary column beside it carries NO verdict at all, because 'no absolute"
+                  + " rule names this column' is not 'this caller may write it'",
+                  !WriteColumnRules.of(table, writeFree).denied()
+                  && WriteColumnRules.of(table, writeFree).rule() == WriteColumnRules.Rule.NONE
+                  && WriteColumnRules.of(table, writeFree).sentence() == null);
+            check("the denied column's sentence names the column, so the tooltip is not a generic"
+                  + " refusal: [" + WriteColumnRules.of(table, writeDenied).sentence() + "]",
+                  WriteColumnRules.of(table, writeDenied).sentence().contains(table + "." + writeDenied));
+        }
+        // A table denied WHOLE answers for every column of it, including one the model does not hold:
+        // the deny is on the table, so a column name cannot be what rescues a write.
+        String wholeDeniedTable = WriteColumnRules.deniedTables().stream().sorted().findFirst().orElse(null);
+        check("a table denied whole refuses a column nobody named: " + wholeDeniedTable,
+              wholeDeniedTable != null
+              && WriteColumnRules.of(wholeDeniedTable, "a_column_no_deny_names").rule()
+                  == WriteColumnRules.Rule.TABLE_DENIED);
+        // NO CALLER ANYWHERE ABOVE, which is the point and not an omission: the client write deny
+        // list is absolute, so the same table and column answer the same way for a visitor and for a
+        // verified back office. The read padlock beside it takes a caller; this one has none to take.
+        check("and the same column answers the same for every caller, there being no caller to pass",
+              wholeDeniedTable == null
+              || WriteColumnRules.of(wholeDeniedTable, "anything").rule()
+                  == WriteColumnRules.Rule.TABLE_DENIED);
 
         // THE PAIR, derived: a class the model holds, one column of it the deny list names, and one
         // it does not. Nothing here is typed, so the check follows the declaration rather than
@@ -133,7 +207,7 @@ public final class FieldRowCheck {
         check("by a real sort order on the `field` column, so the header carries the arrow and a"
               + " click can take the model's own order back",
               fields.getSortOrder().size() == 1
-              && fields.getSortOrder().get(0) == fields.getColumns().get(1));
+              && fields.getSortOrder().get(0) == fields.getColumns().get(2));
         List<String> asModelled = target.owner().getFields().stream().map(DomainField::getName).toList();
         // NOT VACUOUS: a class whose own order happens to be alphabetical would pass the assertion
         // above with no sorting at all, so the class is chosen for having one that is not.
@@ -268,6 +342,124 @@ public final class FieldRowCheck {
             check("and the field still agrees with its class, whatever that caller turned out to be",
                   asSlot.equals(classInk(classes, target.owner())));
             caller.getSelectionModel().select(KbsCliUiApplication.VISITOR_ITEM);
+        }
+
+        section("The ban is DRAWN on the denied column, and the free one stays empty");
+        // The wiring, not the rule: everything above asked WriteColumnRules and would pass with the
+        // cell factory pointed at the wrong column, or at nothing. Two rows laid out, for the reason
+        // the padlock's pair gives — a TableView builds cells only for what is on screen.
+        if (writeTarget != null) {
+            DomainField deniedField = null, freeField = null;
+            for (DomainField f : writeTarget.getFields()) {
+                if (writeDenied.equals(f.getSqlColumnName())) deniedField = f;
+                else if (writeFree.equals(f.getSqlColumnName())) freeField = f;
+            }
+            if (deniedField != null && freeField != null) {
+                classes.getSelectionModel().select(writeTarget);
+                fields.getItems().setAll(List.of(freeField, deniedField));
+                stage.getScene().getRoot().snapshot(null, null);
+                Map<String, TableRow<?>> writeRows = rowsByField(fields);
+                TableColumn<DomainField, ?> banColumn = fields.getColumns().get(1);
+                TableCell<?, ?> deniedCell = cellIn(writeRows.get(deniedField.getName()), banColumn);
+                TableCell<?, ?> freeCell = cellIn(writeRows.get(freeField.getName()), banColumn);
+                check("the denied field's ban cell carries a glyph: " + writeTarget.getName()
+                      + "." + writeDenied,
+                      deniedCell != null && deniedCell.getGraphic() != null);
+                check("and a tooltip that says the deny is absolute, so nobody reads the mark as"
+                      + " this caller's problem",
+                      deniedCell != null && deniedCell.getTooltip() != null
+                      && deniedCell.getTooltip().getText().contains("no session lifts it"));
+                // THE BLANK, asserted as a blank. This is the assertion that fails if somebody later
+                // decides an open mark would be friendlier.
+                check("the free field's ban cell is EMPTY — no glyph and no tooltip, because the"
+                      + " panel has nothing true to say about writing it: " + writeFree,
+                      freeCell != null && freeCell.getGraphic() == null
+                      && freeCell.getTooltip() == null);
+                check("and the padlock beside it is still drawn, so the ban did not take the read"
+                      + " column's place",
+                      cellIn(writeRows.get(deniedField.getName()), fields.getColumns().get(0)) != null
+                      && cellIn(writeRows.get(deniedField.getName()),
+                                fields.getColumns().get(0)).getGraphic() != null);
+            }
+            classes.getSelectionModel().select(target.owner());
+            fields.getItems().setAll(List.of(target.plain(), target.denied()));
+            stage.getScene().getRoot().snapshot(null, null);
+        }
+
+        section("A computed field is a DASH, because blank would be weaker than the truth");
+        // DERIVED, and deliberately on a table denied WHOLE: that is the case the dash exists for.
+        // There every real column carries a ban, so a computed field left blank would be the single
+        // most permissive-looking row on a table where nothing whatever is writable.
+        DomainClass exprOwner = null;
+        DomainField exprField = null, plainOnSameClass = null;
+        // FROM THE MODEL, not from the window's class list: by this point an earlier section has
+        // narrowed that list to a single class, and a derivation that read it would quietly find
+        // nothing and report "none found" about a model holding 189 computed fields.
+        for (DomainClass c : target.owner().getDomainModel().getAllClasses()) {
+            String t = c.getSqlTableName();
+            if (t == null || !WriteColumnRules.deniedTables().contains(t))
+                continue;
+            DomainField computed = null, ordinary = null;
+            for (DomainField f : c.getFields()) {
+                if (f.getSqlColumnName() == null) computed = f;
+                else if (ordinary == null) ordinary = f;
+            }
+            if (computed != null && ordinary != null) {
+                exprOwner = c; exprField = computed; plainOnSameClass = ordinary;
+                break;
+            }
+        }
+        check("the model holds a computed field on a table denied whole: "
+              + (exprOwner == null ? "none found"
+                 : exprOwner.getName() + "." + exprField.getName() + " beside "
+                   + plainOnSameClass.getName()),
+              exprOwner != null);
+        if (exprOwner != null) {
+            String exprTable = exprOwner.getSqlTableName();
+            WriteColumnRules.Verdict computedVerdict = WriteColumnRules.of(exprTable, null);
+            // THE ORDERING, asserted: no column beats table-denied. The deny list does not name this
+            // field and could not — there is no column to name — so reporting it as a deny would put
+            // a provenance on the mark that write-secrets-declare would be right to contradict.
+            check("it answers NO_COLUMN and not TABLE_DENIED, though its table is denied whole: "
+                  + computedVerdict.rule(),
+                  computedVerdict.rule() == WriteColumnRules.Rule.NO_COLUMN);
+            check("and that is NOT a deny — nothing declared it, there is simply nothing to write",
+                  !computedVerdict.denied() && computedVerdict.marked());
+            check("while the ordinary column beside it on that same table IS a deny",
+                  WriteColumnRules.of(exprTable, plainOnSameClass.getSqlColumnName()).denied());
+
+            classes.getSelectionModel().select(exprOwner);
+            fields.getItems().setAll(List.of(exprField, plainOnSameClass));
+            stage.getScene().getRoot().snapshot(null, null);
+            Map<String, TableRow<?>> exprRows = rowsByField(fields);
+            TableCell<?, ?> exprCell = cellIn(exprRows.get(exprField.getName()), fields.getColumns().get(1));
+            check("the computed field's cell carries a dash, not a blank and not a ban glyph",
+                  exprCell != null
+                  && exprCell.getGraphic() instanceof javafx.scene.control.Label dash
+                  && "—".equals(dash.getText()));
+            // NOT THE BAN, proven by the absence of a path rather than by the text alone: a glyph
+            // swapped in later would still have to answer this. The graphic must EXIST for this to
+            // say anything — a blank cell has no SVG either, and would otherwise pass it.
+            check("and it draws no SVG at all, so it cannot be the ban wearing different text",
+                  exprCell != null && exprCell.getGraphic() != null
+                  && WindowCheckSupport.svgOf(exprCell).isEmpty());
+            check("in the muted ink, which the red ban beside it is not",
+                  exprCell != null
+                  && exprCell.getGraphic() instanceof javafx.scene.control.Label inked
+                  && Theme.mutedMark().equals(inked.getTextFill()));
+            check("and it says why, so nobody reads the dash as a shrug",
+                  exprCell != null && exprCell.getTooltip() != null
+                  && exprCell.getTooltip().getText().contains("writable by nobody"));
+            TableCell<?, ?> banCell =
+                cellIn(exprRows.get(plainOnSameClass.getName()), fields.getColumns().get(1));
+            check("while the ordinary column beside it still draws the ban, so the two states are"
+                  + " told apart on one screen",
+                  banCell != null && banCell.getGraphic() != null
+                  && !WindowCheckSupport.svgOf(banCell).isEmpty());
+
+            classes.getSelectionModel().select(target.owner());
+            fields.getItems().setAll(List.of(target.plain(), target.denied()));
+            stage.getScene().getRoot().snapshot(null, null);
         }
 
         section("A pair nothing measured is grey, and a computed field has no column to deny");
@@ -444,6 +636,16 @@ public final class FieldRowCheck {
      * {@code DomainRowCheck.glyphOf} records: by index, a reorder fails every assertion at once and
      * every failure reads as a diagnosis of the wrong thing.
      */
+    /** The cell of one row in one column, by identity rather than by child order. */
+    private static TableCell<?, ?> cellIn(TableRow<?> row, TableColumn<?, ?> column) {
+        if (row == null)
+            return null;
+        for (Node node : row.getChildrenUnmodifiable())
+            if (node instanceof TableCell<?, ?> cell && cell.getTableColumn() == column)
+                return cell;
+        return null;
+    }
+
     private static TableCell<?, ?> cellWithGlyph(TableRow<?> row) {
         for (TableCell<?, ?> cell : cellsOf(row))
             if (!WindowCheckSupport.svgOf(cell).isEmpty())

@@ -31,6 +31,7 @@ import dev.webfx.stack.db.query.cli.DomainModelDescription;
 import dev.webfx.stack.orm.domainmodel.DomainClass;
 import dev.webfx.stack.orm.domainmodel.DomainField;
 import org.kadampabookings.kbs.cli.analyze.DqlAnalyze;
+import org.kadampabookings.kbs.cli.writescope.WriteColumnRules;
 import org.kadampabookings.kbs.cli.readscope.Invariant;
 import org.kadampabookings.kbs.cli.readscope.Probe;
 import org.kadampabookings.kbs.cli.readscope.Probes;
@@ -1365,6 +1366,7 @@ public final class KbsCliUiApplication extends Application {
         // rest. This loop escapes that today only because the policy is set on the next line rather than
         // before it — which is not a thing to leave resting on the order of two statements.
         fields.getColumns().add(fieldLockColumn());
+        fields.getColumns().add(fieldWriteColumn());
         fields.getColumns().addAll(built);
         // BY NAME, and as a real sort order rather than a sorted copy of the list: the header carries
         // the arrow, so the order is visible and somebody who wants the model's own order can take it
@@ -1624,6 +1626,75 @@ public final class KbsCliUiApplication extends Application {
             }
         });
         return lock;
+    }
+
+    /**
+     * The field table's ban: a column NO client may write, whatever session it has.
+     *
+     * <h3>Why it is not the padlock's second colour</h3>
+     *
+     * <p>The padlock beside it answers "may this caller READ the column", and it answers for the caller
+     * in the selector. This answers "may any client WRITE it", and it has no caller in it at all — the
+     * client write deny list is absolute, registered at boot, the same for a visitor and for a verified
+     * back office. Two questions that differ in both the verb and the subject do not belong in one glyph,
+     * so this is a ban in its own column rather than a second ink on the lock.
+     *
+     * <h3>Marked when denied, BLANK otherwise — which is the whole design</h3>
+     *
+     * <p>A column with no mark is not a column the caller may write. Whose row a client may write is
+     * decided per row and per session by the application's write rules, and the sweep is what measures
+     * that. Drawing an open mark here would turn "no absolute rule names this column" into "writable",
+     * and somebody would read a green row as permission. Blank says only what it knows: nothing
+     * unconditional refuses this one.
+     *
+     * <p>Narrow, pinned and unsortable for the reasons {@link #fieldLockColumn} gives, and second so the
+     * two glyph columns sit together rather than with a text column between them.
+     */
+    private TableColumn<DomainField, DomainField> fieldWriteColumn() {
+        TableColumn<DomainField, DomainField> ban = new TableColumn<>("");
+        ban.setCellValueFactory(f -> new SimpleObjectProperty<>(f.getValue()));
+        ban.setSortable(false);
+        ban.setResizable(false);
+        ban.setMinWidth(24);
+        ban.setPrefWidth(24);
+        ban.setMaxWidth(24);
+        ban.setCellFactory(column -> new TableCell<>() {
+            @Override
+            protected void updateItem(DomainField item, boolean empty) {
+                super.updateItem(item, empty);
+                if (empty || item == null) {
+                    setGraphic(null);
+                    setTooltip(null);
+                    return;
+                }
+                WriteColumnRules.Verdict verdict = WriteColumnRules.of(
+                    item.getDomainClass().getSqlTableName(), item.getSqlColumnName());
+                if (!verdict.marked()) {
+                    setGraphic(null);
+                    setTooltip(null);
+                    return;
+                }
+                if (verdict.rule() == WriteColumnRules.Rule.NO_COLUMN) {
+                    // A DASH, not a muted glyph. Muted in the padlock column beside this one means
+                    // "nobody swept it" — unknown — and a computed field is the most certain cell in
+                    // the table. A dash already means "not applicable" and borrows no other meaning.
+                    Label dash = new Label("—");
+                    dash.setTextFill(Theme.mutedMark());
+                    setGraphic(dash);
+                    setTooltip(new Tooltip(verdict.sentence()
+                        + "\n\nShown rather than left blank because blank means 'no absolute rule names"
+                        + " this column', and that is weaker than the truth here: an expression field is"
+                        + " writable by nobody, on any row, in any session."));
+                    return;
+                }
+                setGraphic(Icons.writeDenied(13, Theme.badMark()));
+                setTooltip(new Tooltip(verdict.sentence()
+                    + "\n\nThis is the client write deny list, which is absolute: no session lifts it."
+                    + " A field with no mark is not thereby writable — the row rules decide that, and"
+                    + " only a write sweep measures them."));
+            }
+        });
+        return ban;
     }
 
     /**
