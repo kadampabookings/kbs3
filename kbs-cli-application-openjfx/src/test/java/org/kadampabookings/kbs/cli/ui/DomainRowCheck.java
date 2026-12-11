@@ -634,9 +634,17 @@ public final class DomainRowCheck {
         m.invoke(on, "");
     }
 
-    /** A synthetic double-click on a list, so the handler is tested through its own wiring. */
+    /**
+     * A synthetic double-click on a list, so the handler is tested through its own wiring.
+     *
+     * <p>Fired at the node rather than handed to {@code getOnMouseClicked()} directly. It is the more
+     * faithful of the two -- the event travels the node's own dispatch chain, which is what a real
+     * click does -- and it keeps the promise-completion scanner quiet: that check forbids
+     * {@code .handle(call)} on anything but an already-completed future, and it matches the text, so
+     * a JavaFX EventHandler.handle read as a Vert.x promise and failed payment-webhook-auth.
+     */
     private static void doubleClick(javafx.scene.Node node) {
-        node.getOnMouseClicked().handle(new javafx.scene.input.MouseEvent(
+        javafx.event.Event.fireEvent(node, new javafx.scene.input.MouseEvent(
             javafx.scene.input.MouseEvent.MOUSE_CLICKED, 0, 0, 0, 0,
             javafx.scene.input.MouseButton.PRIMARY, 2,
             false, false, false, false, true, false, false, false, false, false, null));
