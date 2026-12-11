@@ -1,5 +1,9 @@
 package org.kadampabookings.kbs.cli.ui;
 
+import org.kadampabookings.kbs.cli.writescope.WriteSweep;
+import org.kadampabookings.kbs.cli.writescope.RollbackProof;
+import org.kadampabookings.kbs.cli.writescope.WriteProbe;
+import org.kadampabookings.kbs.cli.writescope.WriteProbeFactory;
 import org.kadampabookings.kbs.cli.writescope.WriteSweepRunner;
 import org.kadampabookings.kbs.cli.writescope.CallerOwnPerson;
 import org.kadampabookings.kbs.cli.writescope.WriteShapes;
@@ -265,6 +269,17 @@ public final class KbsCliUiApplication extends Application {
      * older build opens on the wrong thing.
      */
     private javafx.scene.control.TabPane scopeTabs;
+
+    /**
+     * The two sweeps, in one view with a tab each — the same arrangement as {@link #scopeTabs} and for
+     * the same reason: one question asked of reads and of writes.
+     *
+     * <p>The write half did not exist in this window until 2026-12-11. Everything it does was in the
+     * command line's {@code write-sweep}, where it was reachable only by someone who already knew the
+     * flags, and the rollback demonstration that licenses it now runs from shared code rather than
+     * from a copy living next to the command.
+     */
+    private javafx.scene.control.TabPane sweepTabs;
     private final ComboBox<String> writeCaller = new ComboBox<>();
     private final TextField writeOtherPerson = new TextField();
     private final TextField writeOtherAttendance = new TextField();
@@ -275,6 +290,15 @@ public final class KbsCliUiApplication extends Application {
     private String writeIdsLoadedFor;
     private final Label writeProgress = new Label();
     private final ListView<String> writeResults = new ListView<>();
+
+    // The write sweep's own controls. It shares the shapes' caller machinery and nothing else: the
+    // shapes ask ten named questions, this asks every class in the model the same one.
+    private final ComboBox<String> writeSweepCaller = new ComboBox<>();
+    private final Button writeSweepRun = new Button();
+    private final Label writeSweepPlan = new Label();
+    private final Label writeSweepRefusal = new Label();
+    private final Label writeSweepProgress = new Label();
+    private final ListView<String> writeSweepResults = new ListView<>();
 
     /** The panel's own way out, in its top bar. The tool button is how it comes back. */
     private final Button hideBrowser = new Button();
@@ -296,7 +320,8 @@ public final class KbsCliUiApplication extends Application {
     private final BorderPane panelHolder = new BorderPane();
 
     /** The two views, built once each and swapped in and out of the holder. */
-    private javafx.scene.Node domainPanel, settingsPanel, probesPanel, sweepPanel, writePanel;
+    private javafx.scene.Node domainPanel, settingsPanel, probesPanel, sweepPanel, writePanel,
+                              writeSweepPanel;
 
     /** Read once, written at several different moments — see {@link WindowLayout#saveDarkMode}. */
     private final WindowLayout layout = new WindowLayout(Path.of("conf"));
@@ -1273,7 +1298,9 @@ public final class KbsCliUiApplication extends Application {
         // that cannot be read at all. The list scrolls itself; the rest of the view is short.
         sweepPanel = buildSweepPanel();
         writePanel = scrollable(buildWritePanel());
+        writeSweepPanel = scrollable(buildWriteSweepPanel());
         scopeTabs = buildScopeTabs();
+        sweepTabs = buildSweepTabs();
         hideBrowser.setGraphic(Icons.hidePanel(16));
         hideBrowser.setTooltip(new Tooltip("Hide the panel (the tool buttons on the left bring it back)"));
         // Flat: a full button here would read as an action on the content rather than on the furniture.
@@ -2627,6 +2654,7 @@ public final class KbsCliUiApplication extends Application {
         panelHolder.setCenter(panelFor(openPanel));
         // After the restore, never before: selecting a tab IS a change of panel here.
         followScopeTab();
+        followSweepTab();
         double rememberedEditorHeight = layout.editorHeight();
         double rememberedClassesHeight = layout.classesHeight();
         showBrowser(root, browser, layout.browserShowing());
@@ -2648,7 +2676,7 @@ public final class KbsCliUiApplication extends Application {
         // so a hard-coded "probes" would switch the Write tab away instead of closing, and the button
         // would never close the view it was pointing at.
         probesTool.setOnAction(event -> chooseTool(root, answerSplit, openScopeTab));
-        sweepTool.setOnAction(event -> chooseTool(root, answerSplit, PANEL_SWEEP));
+        sweepTool.setOnAction(event -> chooseTool(root, answerSplit, openSweepTab));
         settingsTool.setOnAction(event -> chooseTool(root, answerSplit, PANEL_SETTINGS));
         hideBrowser.setOnAction(event ->
             setBrowserShowing(root, browser, answerSplit, layout, false));
@@ -3365,6 +3393,8 @@ public final class KbsCliUiApplication extends Application {
         // CallerSession.restore on one connection, which is the identity leak this mutex exists to
         // prevent, and a write answered as the other run's caller is worse than a count.
         syncWritePanel();
+        // And the write SWEEP, which is the heaviest writer of the three.
+        syncWriteSweepPanel();
     }
 
     private void syncScenarioTrigger() {
@@ -3788,7 +3818,18 @@ public final class KbsCliUiApplication extends Application {
 
     /** The sessions a run would be made as, in picker order. Empty when none is held. */
     private List<SessionCache.Entry> writeCallersToRun() {
-        String chosen = writeCaller.getValue();
+        return writeCallersToRun(writeCaller.getValue());
+    }
+
+    /**
+     * The same, for a slot named rather than read off the shapes' picker.
+     *
+     * <p>Two write panels now choose a caller — the shapes and the sweep — and a helper that reads one
+     * picker directly would have answered the sweep's question about the shapes' caller. That is the
+     * failure this window has already had once, in the picker that showed one caller and returned
+     * another: what these name is who the writes are attributed to.
+     */
+    private List<SessionCache.Entry> writeCallersToRun(String chosen) {
         List<SessionCache.Entry> entries = new java.util.ArrayList<>();
         try {
             SessionCache cache = new SessionCache(Path.of("conf"));
@@ -3840,6 +3881,16 @@ public final class KbsCliUiApplication extends Application {
         writeCaller.getItems().setAll(live);
         if (target != null)
             writeCaller.getSelectionModel().select(target);
+        // THE SWEEP'S PICKER IS FILLED FROM THE SAME SLOTS, through the same selection model and for
+        // the same reason. One live-slot list, read once: two refreshes could show one panel a
+        // caller the other had stopped offering.
+        String sweepChosen = writeSweepCaller.getValue();
+        String sweepTarget = sweepChosen != null && live.contains(sweepChosen) ? sweepChosen : target;
+        writeSweepCaller.getSelectionModel().clearSelection();
+        writeSweepCaller.setValue(null);
+        writeSweepCaller.getItems().setAll(live);
+        if (sweepTarget != null)
+            writeSweepCaller.getSelectionModel().select(sweepTarget);
         syncWritePanel();
     }
 
@@ -4023,7 +4074,11 @@ public final class KbsCliUiApplication extends Application {
 
     /** Why a run as these callers must not be offered, or null. */
     private String writeRefusalFor(List<SessionCache.Entry> callers) {
-        String chosen = writeCaller.getValue();
+        return writeRefusalFor(writeCaller.getValue(), callers);
+    }
+
+    /** The same, about a named slot — see {@link #writeCallersToRun(String)}. */
+    private String writeRefusalFor(String chosen, List<SessionCache.Entry> callers) {
         SessionCache.Entry first = callers.isEmpty() ? null : callers.get(0);
         String refusal = WriteRunConfirmation.refusal(chosen,
             first == null ? null : first.username(), writeServer(first));
@@ -6648,7 +6703,7 @@ public final class KbsCliUiApplication extends Application {
         // Opening the write panel re-asks which slots hold a session. The other way round -- sign in
         // while it is already open -- is covered where the sign-in completes; between them, the list
         // is never older than the moment it is looked at.
-        if (PANEL_WRITE.equals(tool))
+        if (PANEL_WRITE.equals(tool) || PANEL_WRITE_SWEEP.equals(tool))
             refreshWriteCallers();
         panelHolder.setCenter(panelFor(tool));
         if (showing)
@@ -6671,21 +6726,24 @@ public final class KbsCliUiApplication extends Application {
         // Lit for EITHER tab: one button now stands for both halves of the Scope view.
         probesTool.setSelected(showing
             && (PANEL_PROBES.equals(openPanel) || PANEL_WRITE.equals(openPanel)));
-        sweepTool.setSelected(showing && PANEL_SWEEP.equals(openPanel));
+        sweepTool.setSelected(showing
+            && (PANEL_SWEEP.equals(openPanel) || PANEL_WRITE_SWEEP.equals(openPanel)));
         settingsTool.setSelected(showing && PANEL_SETTINGS.equals(openPanel));
         domainTool.setTooltip(new Tooltip(domainTool.isSelected()
             ? "Hide the Domain panel" : "Show the Domain panel"));
         probesTool.setTooltip(new Tooltip(probesTool.isSelected()
             ? "Hide the scope probes" : "Show the scope probes: what a caller may read, and may write"));
         sweepTool.setTooltip(new Tooltip(sweepTool.isSelected()
-            ? "Hide the sweep" : "Show the sweep: every root in the model, counted and compared"));
+            ? "Hide the sweep"
+            : "Show the sweep: every root in the model — read, and write"));
         settingsTool.setTooltip(new Tooltip(settingsTool.isSelected() ? "Hide Settings" : "Show Settings"));
         styleTools();
         panelTitle.setText(titleOfPanel(openPanel));
     }
 
     private static final String PANEL_DOMAIN = "domain", PANEL_PROBES = "probes",
-                                PANEL_SETTINGS = "settings", PANEL_SWEEP = "sweep", PANEL_WRITE = "write";
+                                PANEL_SETTINGS = "settings", PANEL_SWEEP = "sweep",
+                                PANEL_WRITE = "write", PANEL_WRITE_SWEEP = "write-sweep";
 
     /**
      * Which of the Scope view's two tabs is the open one — one of {@link #PANEL_PROBES} or
@@ -6696,6 +6754,9 @@ public final class KbsCliUiApplication extends Application {
      * even while the operator is looking at something else entirely.
      */
     private String openScopeTab = PANEL_PROBES;
+
+    /** The same, for the Sweep view: one of {@link #PANEL_SWEEP} or {@link #PANEL_WRITE_SWEEP}. */
+    private String openSweepTab = PANEL_SWEEP;
 
     /**
      * The Scope view: the same question asked of reads and of writes.
@@ -6722,6 +6783,73 @@ public final class KbsCliUiApplication extends Application {
     }
 
     /**
+     * The Sweep view: the whole model measured, for reads and for writes.
+     *
+     * <p>The Write tab is the one button in this window that really does attempt a write against every
+     * class the model has. It is built with the same furniture as its neighbour on purpose — and
+     * guarded by things the Read tab has no need of: a host refusal, a confirmation naming the
+     * statement count, and a rollback demonstration that must succeed before a single step is sent.
+     */
+    private javafx.scene.control.TabPane buildSweepTabs() {
+        javafx.scene.control.Tab read = new javafx.scene.control.Tab("Read", sweepPanel);
+        javafx.scene.control.Tab write = new javafx.scene.control.Tab("Write", writeSweepPanel);
+        read.setGraphic(Icons.eye(14));
+        write.setGraphic(Icons.penLine(14));
+        read.setClosable(false);
+        write.setClosable(false);
+        read.setUserData(PANEL_SWEEP);
+        write.setUserData(PANEL_WRITE_SWEEP);
+        javafx.scene.control.TabPane tabs = new javafx.scene.control.TabPane(read, write);
+        tabs.setTabClosingPolicy(javafx.scene.control.TabPane.TabClosingPolicy.UNAVAILABLE);
+        return tabs;
+    }
+
+    /**
+     * Everything this caller may write, asked of every class in the model.
+     *
+     * <p>What makes this different from every other panel here: it WRITES. One update per class, each
+     * sent with a companion that cannot succeed, so the server aborts the transaction and nothing is
+     * left behind. That is a claim about the server's batch handling, and the panel does not take it
+     * on trust — {@link RollbackProof} demonstrates it for real before the first step, and a run that
+     * cannot demonstrate it does not happen.
+     */
+    private javafx.scene.layout.VBox buildWriteSweepPanel() {
+        Label title = new Label("Everything this caller may write — asked, not assumed");
+        title.getStyleClass().add("panel-title");
+        Label note = new Label("One update per class, sent with a companion that cannot succeed: the"
+            + " server authorizes the batch, runs the write, then aborts the transaction, so nothing"
+            + " is left behind. Rollback is DEMONSTRATED first against a real row — if it cannot be,"
+            + " this does not run. Every refusal is recorded in the server's own logs.");
+        note.setWrapText(true);
+        note.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
+        Label callerLabel = new Label("Run as");
+        HBox callerRow = new HBox(8, callerLabel, writeSweepCaller);
+        callerRow.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
+        HBox.setHgrow(writeSweepCaller, Priority.ALWAYS);
+        writeSweepCaller.setMaxWidth(Double.MAX_VALUE);
+        writeSweepCaller.valueProperty().addListener((o, was, is) -> syncWriteSweepPanel());
+        // THE COST BEFORE THE CLICK, not in the confirmation alone. The plan is arithmetic over the
+        // model and needs no server, so there is no reason to make somebody open a dialog to learn
+        // how many statements they are about to send.
+        writeSweepPlan.setWrapText(true);
+        writeSweepPlan.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
+        writeSweepRun.setText(WriteRunConfirmation.runLabel("the write sweep"));
+        writeSweepRun.setOnAction(event -> runWriteSweep());
+        writeSweepRun.setDefaultButton(false);
+        writeSweepRefusal.setWrapText(true);
+        writeSweepRefusal.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
+        writeSweepProgress.setWrapText(true);
+        writeSweepProgress.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
+        writeSweepResults.setPrefHeight(220);
+        writeSweepResults.setPlaceholder(new Label("Nothing to look at. Every step is in the result"
+            + " tab; this lists only what wants reading."));
+        javafx.scene.layout.VBox box = new javafx.scene.layout.VBox(10, title, note, callerRow,
+            writeSweepPlan, writeSweepRun, writeSweepRefusal, writeSweepProgress, writeSweepResults);
+        box.setPadding(new javafx.geometry.Insets(12));
+        return box;
+    }
+
+    /**
      * Follows the operator from one tab to the other: the title, what is remembered, and the sessions
      * the write side offers.
      *
@@ -6744,6 +6872,288 @@ public final class KbsCliUiApplication extends Application {
         });
     }
 
+    /** One measured step per row, beside the shapes' own grid and read the same way. */
+    static final String[] WRITE_SWEEP_COLUMNS = {"step", "caller", "outcome", "what it means", "ms"};
+
+    /** Which of {@link #WRITE_SWEEP_COLUMNS} carries the mark, found by name so reordering cannot lie. */
+    static final int WRITE_SWEEP_VERDICT_COLUMN = List.of(WRITE_SWEEP_COLUMNS).indexOf("what it means");
+
+    /**
+     * The steps this sweep would send, as arithmetic over the model — no server, no session.
+     *
+     * <p>Shown in the panel rather than only in the confirmation, because the cost of a run is not a
+     * thing somebody should have to open a dialog to learn.
+     */
+    private List<WriteSweep.Step> writeSweepPlan(java.util.Map<String, String> declined) {
+        return WriteSweep.planFor(allClasses, declined);
+    }
+
+    /**
+     * What the Write sweep tab says about itself before anything runs: the cost, and why it cannot run
+     * if it cannot.
+     */
+    private void syncWriteSweepPanel() {
+        String slot = writeSweepCaller.getValue();
+        List<SessionCache.Entry> callers = writeCallersToRun(slot);
+        SessionCache.Entry first = callers.isEmpty() ? null : callers.get(0);
+        // ONE CALLER, SAID OUT LOUD, AND SAID FIRST. The shapes offer "every signed-in caller" and run
+        // ten writes per caller; this plans three hundred, and a run that quietly measured the first of
+        // several would be the picker naming one thing while the rows said another -- which this window
+        // has already done once, and what it names here is who three hundred writes are attributed to.
+        //
+        // Before the session refusal, not after it: "every signed-in caller" is not a slot, so asking
+        // whether it holds a session produces "the 'every signed-in caller' slot holds no session",
+        // which is true of a thing that does not exist and tells the reader to go and sign it in.
+        java.util.Map<String, String> declined = new java.util.LinkedHashMap<>();
+        List<WriteSweep.Step> plan = writeSweepPlan(declined);
+        String refusal = EVERY_CALLER.equals(slot)
+            ? "Pick a single caller. The shapes can be asked of everyone at once because there are ten"
+              + " of them; a sweep is " + plan.size() + " steps, and what it reports is true of ONE"
+              + " caller."
+            : writeRefusalFor(slot, callers);
+        // THE HOST, BEFORE THE CLICK. hostRefusal is what keeps this off a server it must never write
+        // to, and a reader deserves to see that now rather than after choosing to run.
+        if (refusal == null && first != null)
+            refusal = WriteSweep.hostRefusal(writeServer(first));
+        if (refusal == null && (scenarioRunning || sweepRunning))
+            refusal = "Another run is in flight. One at a time: they sign in on the same connection,"
+                    + " and a write answered as the other run's caller would be recorded as this"
+                    + " caller's.";
+        writeSweepPlan.setText(plan.isEmpty()
+            ? "No step could be built from this model, so there is nothing to ask."
+            : plan.size() + " steps over " + allClasses.size() + " classes — "
+              + WriteSweep.statementCount(plan.size()) + " statements, one write per step and one"
+              + " companion meant to undo it"
+              + (declined.isEmpty() ? "."
+                 : ", and " + declined.size() + " steps with no probe (a class with no column of the"
+                   + " kind that verb needs)."));
+        writeSweepRun.setDisable(refusal != null || plan.isEmpty());
+        writeSweepRefusal.setText(refusal == null ? "" : refusal);
+    }
+
+    /**
+     * The write sweep: every class in the model asked what this caller may do to it.
+     *
+     * <p>Four things stand between the click and the first statement, and none of them is decoration.
+     * The HOST must be one this may write to. The caller must be named and hold a live session, since
+     * what this reports is true of one caller only. The operator must confirm a count of real
+     * statements. And rollback must be DEMONSTRATED — the whole method rests on a poisoned companion
+     * aborting the transaction, and if that has stopped working every step would commit.
+     */
+    private void runWriteSweep() {
+        String slot = writeSweepCaller.getValue();
+        List<SessionCache.Entry> callers = writeCallersToRun(slot);
+        // EVERY_CALLER is refused here as well as in the panel: the button is disabled for it, and a
+        // disabled button is a thing that can go stale, not a guarantee.
+        if (callers.isEmpty() || EVERY_CALLER.equals(slot)
+            || writeRefusalFor(slot, callers) != null) {
+            syncWriteSweepPanel();
+            return;
+        }
+        SessionCache.Entry entry = callers.get(0);
+        String server = writeServer(entry);
+        String hostProblem = WriteSweep.hostRefusal(server);
+        if (hostProblem != null) {
+            writeSweepRefusal.setText(hostProblem);
+            return;
+        }
+        List<WriteSweep.Step> plan = writeSweepPlan(null);
+        if (plan.isEmpty()) {
+            syncWriteSweepPanel();
+            return;
+        }
+        String question = WriteRunConfirmation.question(slot, entry.username(), server,
+            "the write sweep — " + plan.size() + " steps over " + allClasses.size() + " classes, one"
+            + " write each", WriteSweep.statementCount(plan.size()));
+        javafx.scene.control.Alert ask = new javafx.scene.control.Alert(
+            javafx.scene.control.Alert.AlertType.CONFIRMATION, question,
+            javafx.scene.control.ButtonType.CANCEL, javafx.scene.control.ButtonType.OK);
+        ask.setHeaderText("This writes to every class in the model, on a real server");
+        ask.getDialogPane().setMinWidth(560);
+        ask.initOwner(writeSweepRun.getScene() == null ? null : writeSweepRun.getScene().getWindow());
+        if (ask.showAndWait().orElse(javafx.scene.control.ButtonType.CANCEL)
+                != javafx.scene.control.ButtonType.OK)
+            return;
+        if (scenarioRunning || sweepRunning) {
+            syncWriteSweepPanel();
+            return;
+        }
+        takeRunMutex(true);
+        writeSweepRun.setDisable(true);
+        writeSweepResults.getItems().clear();
+        writeSweepProgress.setText("Connecting to " + server + "…");
+        ResultView view = targetView(false);
+        view.statement = "write-sweep — every class in the model asked what " + entry.username()
+            + " may write, each step sent with a companion that cannot succeed\n\n"
+            + askedOn(server, null)
+            + "\n\nRollback is demonstrated against a real row before the first step; nothing is"
+            + " left behind.";
+        view.statementIsExecutable = false;
+        view.origin = ResultOrigin.NONE;
+        view.originLive = false;
+        view.showStatement(showStatement.isSelected());
+        running(view, "write-sweep", "running…", "Demonstrating rollback…");
+        ServerEndpoint where = ServerEndpoint.parse(entry.server());
+        long timeout = timeoutMillis;
+        List<DomainClass> classes = List.copyOf(allClasses);
+        Thread worker = new Thread(() -> {
+            List<String[]> rows = new java.util.ArrayList<>();
+            List<String> findings = new java.util.ArrayList<>();
+            String verdict;
+            try (ClientRuntime runtime = KbsCliUiVariablesResolver.connect(where, timeout)) {
+                // Forgotten first, as every other run here does: a restore landing on top of another
+                // caller's session is how one run gets answered as the other.
+                CallerSession.forgetInheritedSession();
+                String audience = CallerSession.restore(entry, timeout).confirmAudience();
+                if (audience != null)
+                    throw new IllegalStateException(audience);
+                DqlRunner reader = new DqlRunner(KbsDataSource.ID, timeout);
+                DqlSubmitRunner writer = new DqlSubmitRunner(KbsDataSource.ID, timeout);
+                WriteSweepRunner runner = new WriteSweepRunner(
+                    (probeStatement, probeParameters, companionStatement, companionParameters) ->
+                        writer.runBatch(List.of(
+                            new WriteBatch.Pending(probeStatement, probeStatement, probeParameters, -1),
+                            new WriteBatch.Pending(companionStatement, companionStatement,
+                                                   companionParameters, -1))));
+                RollbackProof.Reader proofReader = writeSweepReader(reader);
+                java.util.Map<String, Integer> firstRow = new java.util.LinkedHashMap<>();
+                // THE SAME LIST TWICE, and that is correct only while this window sweeps everything.
+                // The second argument is the WHOLE model, which the self-test's preference order is
+                // resolved against: narrowing it is how the CLI's --only Person once emptied the
+                // preference and wrote into a person's row. Give this panel a filter and the second
+                // argument must stay the unfiltered list.
+                WriteSweepRunner.SelfTestResult proof = RollbackProof.demonstrate(
+                    classes, classes, proofReader, runner, firstRow,
+                    attempt -> Platform.runLater(() ->
+                        writeSweepProgress.setText("Demonstrating rollback: " + attempt + "…")));
+                findings.add((proof.sweepMayRun() ? SUCCESS_MARK : PROBLEM_MARK) + " rollback: "
+                             + proof.detail());
+                if (!proof.sweepMayRun()) {
+                    // NOT A FAILURE OF THE SWEEP, A REFUSAL TO START ONE. Without this demonstration
+                    // every step that the server authorizes might be a row left behind.
+                    verdict = "✖ The sweep did not run: rollback was not demonstrated, so a step that"
+                            + " was authorized might have been a row left behind.";
+                } else {
+                    int sent = 0;
+                    List<WriteSweep.Answer> answers = new java.util.ArrayList<>();
+                    for (WriteSweep.Step step : plan) {
+                        Integer id = RollbackProof.rowIdOf(step.entity(), proofReader, firstRow);
+                        WriteProbe probe = id == null ? null : WriteProbeFactory.probeFor(
+                            RollbackProof.classOf(classes, step.entity()), step.verb(), id);
+                        if (probe == null) {
+                            String why = "No row of " + step.entity() + " this caller can see, so"
+                                       + " there was nothing to aim at.";
+                            answers.add(new WriteSweep.Answer(step, null, why));
+                            rows.add(new String[]{step.toString(), entry.username(), "no row",
+                                UNJUDGED_MARK + " " + why, ""});
+                            continue;
+                        }
+                        long startedAt = System.nanoTime();
+                        WriteVerdict answer = runner.ask(probe);
+                        long tookMillis = (System.nanoTime() - startedAt) / 1_000_000L;
+                        answers.add(new WriteSweep.Answer(step, answer, null));
+                        rows.add(new String[]{step.toString(), entry.username(),
+                            answer.outcome().name().toLowerCase(),
+                            writeSweepVerdictOf(answer), String.valueOf(tookMillis)});
+                        if (answer.outcome() == WriteVerdict.Outcome.COMMITTED
+                            || answer.allowed())
+                            findings.add(writeSweepVerdictOf(answer) + "   " + step
+                                         + "   — " + firstLineOf(answer.detail()));
+                        int done = ++sent;
+                        Platform.runLater(() -> writeSweepProgress.setText(
+                            "Sent " + done + " of " + plan.size() + " as " + entry.username() + "…"));
+                        if (answer.mustStop()) {
+                            findings.add(PROBLEM_MARK + " the sweep stopped here: " + answer.detail());
+                            break;
+                        }
+                    }
+                    verdict = (WriteSweep.mustStop(answers) ? "✖ " : "")
+                            + WriteSweep.summarise(answers);
+                }
+            } catch (Exception e) {
+                verdict = "✖ The sweep could not finish: " + e.getMessage();
+            }
+            String said = verdict;
+            String tally = rows.size() + (rows.size() == 1 ? " step" : " steps");
+            Platform.runLater(() -> {
+                show(view, new Result(WRITE_SWEEP_COLUMNS, rows, tally, WRITE_SWEEP_VERDICT_COLUMN));
+                settled(view, "write-sweep", tally);
+                writeSweepResults.getItems().setAll(findings);
+                writeSweepProgress.setText("");
+                status.setText(said);
+                styleStatus();
+                takeRunMutex(false);
+            });
+        });
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    /** The two reads {@link RollbackProof} needs, over this window's own runner. */
+    private static RollbackProof.Reader writeSweepReader(DqlRunner reader) {
+        return new RollbackProof.Reader() {
+            @Override
+            public Integer firstId(String entity) {
+                try {
+                    DqlResult answer = reader.run("select id from " + entity + " order by id limit 1",
+                                                  new Object[0]);
+                    if (answer.rowCount() > 0 && answer.value(0, 0) != null)
+                        return Integer.valueOf(String.valueOf(answer.value(0, 0)));
+                } catch (RuntimeException refused) {
+                    // A read this caller is refused, and an empty table, are the same answer here:
+                    // nothing to aim at. Told apart in the row's note, not by failing the run.
+                }
+                return null;
+            }
+
+            @Override
+            public String readBack(String entity, String column, int id) {
+                DqlResult answer = reader.run("select " + column + " from " + entity + " where id="
+                                              + id, new Object[0]);
+                return answer.rowCount() == 0 ? null : String.valueOf(answer.value(0, 0));
+            }
+        };
+    }
+
+    /**
+     * One swept step's verdict, in the words the cell colours itself from.
+     *
+     * <p>A sweep has no declared expectation to compare against — that is what the SHAPES are for, and
+     * why these two panels are not one. An allowed write here is a READING, not a pass: {@code Event}
+     * and {@code Organization} are written by things that are supposed to write them. So the only
+     * marks this earns are for a commit, which is an alarm, and for a refusal, which is the ordinary
+     * answer. Everything else is reported as what it is.
+     */
+    static String writeSweepVerdictOf(WriteVerdict answer) {
+        if (answer == null)
+            return UNJUDGED_MARK + " not asked";
+        if (answer.outcome() == WriteVerdict.Outcome.COMMITTED)
+            return PROBLEM_MARK + " COMMITTED — the companion did not fail and the row is still there";
+        if (answer.allowed())
+            return UNJUDGED_MARK + " allowed — a reading, not a verdict: nothing here declares whether"
+                 + " this caller SHOULD be able to write it";
+        return SUCCESS_MARK + " refused";
+    }
+
+    /**
+     * The Sweep view's twin of {@link #followScopeTab}.
+     *
+     * <p>Arriving on the Write tab re-asks which slots hold a session, as the Scope view's does. It
+     * does NOT start anything: this tab's run is the one that writes, and a tab click is not consent.
+     */
+    private void followSweepTab() {
+        sweepTabs.getSelectionModel().selectedItemProperty().addListener((o, was, is) -> {
+            if (is == null)
+                return;
+            openSweepTab = String.valueOf(is.getUserData());
+            openPanel = openSweepTab;
+            layout.savePanel(openPanel);
+            if (PANEL_WRITE_SWEEP.equals(openPanel))
+                refreshWriteCallers();
+            panelTitle.setText(titleOfPanel(openPanel));
+        });
+    }
+
     /** Which view a remembered panel name means — anything unrecognised falls back to the domain. */
     private javafx.scene.Node panelFor(String tool) {
         if (PANEL_SETTINGS.equals(tool))
@@ -6755,8 +7165,13 @@ public final class KbsCliUiApplication extends Application {
                     scopeTabs.getSelectionModel().select(tab);
             return scopeTabs;
         }
-        if (PANEL_SWEEP.equals(tool))
-            return sweepPanel;
+        if (PANEL_SWEEP.equals(tool) || PANEL_WRITE_SWEEP.equals(tool)) {
+            openSweepTab = tool;
+            for (javafx.scene.control.Tab tab : sweepTabs.getTabs())
+                if (tool.equals(tab.getUserData()))
+                    sweepTabs.getSelectionModel().select(tab);
+            return sweepTabs;
+        }
         return domainPanel;
     }
 
@@ -6878,6 +7293,8 @@ public final class KbsCliUiApplication extends Application {
             return "Read scope";
         if (PANEL_SWEEP.equals(tool))
             return "Sweep";
+        if (PANEL_WRITE_SWEEP.equals(tool))
+            return "Write sweep";
         if (PANEL_WRITE.equals(tool))
             return "Write scope";
         return domainTitle;

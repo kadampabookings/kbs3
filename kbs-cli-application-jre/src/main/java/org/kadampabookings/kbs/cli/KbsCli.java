@@ -42,6 +42,7 @@ import org.kadampabookings.kbs.cli.writescope.WriteProbe;
 import org.kadampabookings.kbs.cli.writescope.WriteProbeFactory;
 import org.kadampabookings.kbs.cli.writescope.CallerOwnPerson;
 import org.kadampabookings.kbs.cli.writescope.WriteShapes;
+import org.kadampabookings.kbs.cli.writescope.RollbackProof;
 import org.kadampabookings.kbs.cli.writescope.WriteSweep;
 import org.kadampabookings.kbs.cli.writescope.WriteSweepRunner;
 import org.kadampabookings.kbs.cli.writescope.WriteVerdict;
@@ -1528,85 +1529,47 @@ public final class KbsCli {
      * rolled back by its own companion. If the very first one were to commit, that is exactly what the
      * self-test is looking for and it is reported rather than swallowed.
      */
+    /**
+     * The rollback demonstration, which now lives in {@link RollbackProof} so the window runs the same
+     * one. This keeps the printing, which is the only part that was ever a command's business.
+     */
     private static WriteSweepRunner.SelfTestResult demonstrateRollback(
             List<DomainClass> classes, List<DomainClass> allClasses, DqlRunner reader,
             WriteSweepRunner runner, Map<String, Integer> firstRow) {
-        WriteSweepRunner.SelfTestResult last = null;
-        // Reference tables first, then everything else -- see WriteSweep.SELF_TEST_PREFERENCE for why
-        // the one probe that is MEANT to execute should not land on a person if it does not have to.
-        // Resolved against the WHOLE model, not against what --only narrowed the sweep to. Resolving it
-        // against the filtered list meant 'write-sweep --only Person' left the preference empty and the
-        // self-test wrote into a person's row and printed that row's id -- the single thing the
-        // preference exists to prevent, defeated by the one flag most likely to be used with it.
-        List<DomainClass> order = new ArrayList<>();
-        for (String preferred : WriteSweep.SELF_TEST_PREFERENCE) {
-            DomainClass domainClass = classOf(allClasses, preferred);
-            if (domainClass != null)
-                order.add(domainClass);
-        }
-        classes.forEach(domainClass -> { if (!order.contains(domainClass)) order.add(domainClass); });
-        for (DomainClass domainClass : order) {
-            String column = WriteProbeFactory.updateColumn(domainClass);
-            if (column == null)
-                continue;
-            Integer id = rowIdOf(domainClass.getName(), reader, firstRow);
-            if (id == null)
-                continue;
-            WriteProbe probe = WriteProbeFactory.probeFor(domainClass, WriteProbe.Verb.UPDATE, id);
-            if (probe == null)
-                continue;
-            String read = "select " + column + " from " + domainClass.getName() + " where id=" + id;
-            WriteSweepRunner.SelfTestResult result = runner.selfTest(probe, () -> {
-                DqlResult answer = reader.run(read, new Object[0]);
-                return answer.rowCount() == 0 ? null : String.valueOf(answer.value(0, 0));
-            });
-            System.out.println("self-test " + domainClass.getName() + "." + column + " on row " + id
-                               + " — " + result.conclusion());
-            // STOP ON A COMMITTED PROBE, BEFORE TRYING ANOTHER CLASS. A committed verdict is not
-            // allowed(), so selfTest reports NOT_DEMONSTRATED -- which otherwise reads as "this caller
-            // could not write that one, try the next". It is the opposite: the write LANDED. Carrying
-            // on would have committed one real write per class, across the whole model, and said
-            // COMMITTED only in the summary once they had all landed.
-            if (result.verdict() != null && result.verdict().mustStop())
-                return result;
-            // A CLASS THIS CALLER CANNOT READ CANNOT HOST THE SELF-TEST -- it is not an answer about
-            // rollback, so keep looking. Aborting here stopped the whole fo sweep dead: the front
-            // office is refused on the eighteen classes tried before it, then Document.comment could
-            // not be read, and a run that had measured nothing reported a read refusal as its result.
-            // Only when NOTHING was written, though: selfTest reports NOT_READ with a verdict attached
-            // when the probe ALREADY EXECUTED and the read-back failed, and then whether it rolled back
-            // is genuinely unknown, which must stop the run rather than move on.
-            if (result.conclusion() == WriteSweepRunner.SelfTest.NOT_READ && result.verdict() == null) {
-                last = result;
-                continue;
+        return RollbackProof.demonstrate(classes, allClasses, proofReader(reader), runner, firstRow,
+            attempt -> System.out.println("self-test " + attempt));
+    }
+
+    /** The two reads {@link RollbackProof} needs, over this command's own runner. */
+    private static RollbackProof.Reader proofReader(DqlRunner reader) {
+        return new RollbackProof.Reader() {
+            @Override
+            public Integer firstId(String entity) {
+                try {
+                    DqlResult answer = reader.run("select id from " + entity + " order by id limit 1",
+                                                  new Object[0]);
+                    if (answer.rowCount() > 0 && answer.value(0, 0) != null)
+                        return Integer.valueOf(String.valueOf(answer.value(0, 0)));
+                } catch (RuntimeException e) {   // NumberFormatException is one of these
+                    // A read this caller is refused, and an empty table, are the same answer here.
+                }
+                return null;
             }
-            if (result.conclusion() != WriteSweepRunner.SelfTest.NOT_DEMONSTRATED)
-                return result;   // it executed, or the read-back failed after it: this is the answer
-            last = result;
-        }
-        return last != null ? last : new WriteSweepRunner.SelfTestResult(
-            WriteSweepRunner.SelfTest.NOT_DEMONSTRATED, null,
-            "No class offered a row this caller could both see and write, so rollback was never"
-            + " demonstrated and the sweep will not run.");
+
+            @Override
+            public String readBack(String entity, String column, int id) {
+                DqlResult answer = reader.run("select " + column + " from " + entity + " where id=" + id,
+                                              new Object[0]);
+                return answer.rowCount() == 0 ? null : String.valueOf(answer.value(0, 0));
+            }
+        };
     }
 
     /** The lowest id of this class the caller can see, or null; asked once per class. */
+    /** The first id of a table, memoised — {@link RollbackProof}'s, so the sweep and the
+     * demonstration cannot disagree about which row they aimed at. */
     private static Integer rowIdOf(String entity, DqlRunner reader, Map<String, Integer> cache) {
-        if (cache.containsKey(entity))
-            return cache.get(entity);
-        Integer id = null;
-        try {
-            DqlResult answer = reader.run("select id from " + entity + " order by id limit 1",
-                                          new Object[0]);
-            if (answer.rowCount() > 0 && answer.value(0, 0) != null)
-                id = Integer.valueOf(String.valueOf(answer.value(0, 0)));
-        } catch (RuntimeException e) {   // NumberFormatException is one of these
-            // A read this caller is refused, and an empty table, are the same answer here: nothing to
-            // aim at. Told apart in the report by the note, not by failing the run.
-            id = null;
-        }
-        cache.put(entity, id);
-        return id;
+        return RollbackProof.rowIdOf(entity, proofReader(reader), cache);
     }
 
     private static DomainClass classOf(List<DomainClass> classes, String name) {
