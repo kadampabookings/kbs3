@@ -257,6 +257,27 @@ public final class WindowCheckSupport {
     }
 
     /**
+     * A private method of the application, for the state a check cannot read off a field.
+     *
+     * <p>The cause is unwrapped on the way out: everything inside the window arrives as an
+     * InvocationTargetException otherwise, and a check that reported that would be naming the
+     * reflection rather than the thing that broke.
+     */
+    public static Object call(Object on, String name, Object... args) throws Exception {
+        for (java.lang.reflect.Method method : on.getClass().getDeclaredMethods())
+            if (method.getName().equals(name) && method.getParameterCount() == args.length) {
+                method.setAccessible(true);
+                try {
+                    return method.invoke(on, args);
+                } catch (java.lang.reflect.InvocationTargetException wrapped) {
+                    Throwable cause = wrapped.getCause();
+                    throw cause instanceof Exception ? (Exception) cause : new RuntimeException(cause);
+                }
+            }
+        throw new NoSuchMethodException(name + "/" + args.length + " on " + on.getClass().getSimpleName());
+    }
+
+    /**
      * A private STATIC of a window class — the marks and column indexes a check must not re-spell.
      *
      * <p>Read rather than copied: a check that wrote "✖" of its own would keep passing on the day

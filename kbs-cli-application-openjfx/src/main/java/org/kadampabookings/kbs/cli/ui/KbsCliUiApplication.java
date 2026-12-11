@@ -1448,7 +1448,8 @@ public final class KbsCliUiApplication extends Application {
         TextField filter = new TextField();
         filter.setPromptText("filter classes…");
         classFilter = filter;
-        onlyReadable = new javafx.scene.control.CheckBox("only readable");
+        onlyReadable = new javafx.scene.control.CheckBox("Only readable");
+        onlyReadable.setSelected(layout.onlyReadable());
         onlyReadable.setTooltip(new Tooltip(
             "Shows only the classes the caller in the selector below is DECLARED to read.\n\n"
             + "The declaration, not a measurement: 545 answers were recorded for 96 of 109 classes,"
@@ -1635,8 +1636,16 @@ public final class KbsCliUiApplication extends Application {
         List<DomainClass> all = DomainModelDescription.classes(KbsDataSource.ID);
         allClasses = all;
         filter.textProperty().addListener((o, was, is) -> applyClassFilter());
-        onlyReadable.selectedProperty().addListener((o, was, is) -> applyClassFilter());
+        onlyReadable.selectedProperty().addListener((o, was, is) -> {
+            layout.saveOnlyReadable(is);
+            applyClassFilter();
+        });
         classes.getItems().setAll(all);
+        // A RESTORED TICK HAS TO TAKE EFFECT. The box is set before these listeners exist -- so that the
+        // panel never shows itself unticked while remembering otherwise -- which means nothing has run
+        // the filter, and the line above has just put all 109 classes in the list. Without this the
+        // window would open ticked and unfiltered, each half contradicting the other.
+        applyClassFilter();
 
         caveat = new Label("The MODEL, not the database: a table with no entity is absent here, and a"
                                  + " column missing from the snapshot does not resolve in DQL. For the"

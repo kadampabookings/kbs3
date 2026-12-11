@@ -322,6 +322,16 @@ public final class DomainRowCheck {
         check("the panel offers the box, and it starts unticked — the list is the MODEL until"
               + " somebody says otherwise",
               onlyReadable != null && !onlyReadable.isSelected());
+        check("it is labelled like every other control in this window, which starts with a capital",
+              onlyReadable != null && "Only readable".equals(onlyReadable.getText()));
+        // Ticking it is a preference and not a gesture: somebody working through one caller's reach
+        // will want the next window to open the same way. Asserted through the layout the window
+        // actually holds, so a listener that forgot to write fails here rather than on a restart.
+        Object layout = WindowCheckSupport.field(app, "layout");
+        onlyReadable.setSelected(true);
+        check("ticking it is written down", (boolean) WindowCheckSupport.call(layout, "onlyReadable"));
+        onlyReadable.setSelected(false);
+        check("and so is unticking it", !(boolean) WindowCheckSupport.call(layout, "onlyReadable"));
         if (onlyReadable != null) {
             // The six crafted roots keep their crafted answers: the filter rebuilds from the whole
             // model, so the other classes come in with whatever they really declare, and these six
