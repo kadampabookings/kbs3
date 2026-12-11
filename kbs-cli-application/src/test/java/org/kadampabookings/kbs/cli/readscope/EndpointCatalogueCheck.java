@@ -190,6 +190,10 @@ public final class EndpointCatalogueCheck {
         System.out.println();
         System.out.println(fail == 0 ? "✅ endpoint catalogue: all " + pass + " checks passed"
                                      : "❌ endpoint catalogue: " + fail + " check(s) failed");
+        // The tally in the shape every other check prints it, because the runner now requires one: a
+        // check that exits 0 having printed no tally did not finish, and the status code alone cannot
+        // tell the two apart. This was the only one of the sixty-one with nothing to find.
+        System.out.println("EndpointCatalogueCheck: " + pass + " passed, " + fail + " failed");
         if (fail > 0)
             System.exit(1);
     }
