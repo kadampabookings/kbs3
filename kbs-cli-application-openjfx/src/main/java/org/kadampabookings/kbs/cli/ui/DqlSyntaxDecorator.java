@@ -45,11 +45,33 @@ final class DqlSyntaxDecorator implements SyntaxDecorator {
         return StyleAttributeMap.builder().setTextColor(Theme.plain()).build();
     }
 
-    private static StyleAttributeMap styleOf(DqlColouring.Kind kind) {
+    /**
+     * Whether the caller a statement will RUN as may not read a class, by name.
+     *
+     * <p>Supplied by the window, which is the only thing that knows who is connected and what the
+     * census says about them. Nothing by default, so an editor built before any of that exists --
+     * or one in a window with no census at all -- simply colours a class as a class.
+     *
+     * <p>ONLY CLASSES CAN BE ASKED THIS. A class name means one class wherever it appears, so the
+     * name is the whole question; a field name does not. `name` belongs to a dozen classes, and
+     * which one THIS `name` belongs to is not something this colourer knows -- it holds one flat
+     * set of every field in the model. Marking a field red would need the statement's root class
+     * resolved first, which is a different piece of work and not this one.
+     */
+    private java.util.function.Predicate<String> refusedClass = name -> false;
+
+    /** Tells this decorator who to ask. Takes effect at the next decoration — see DqlEditor#refreshColours. */
+    void setRefusedClass(java.util.function.Predicate<String> refused) {
+        this.refusedClass = refused == null ? name -> false : refused;
+    }
+
+    private StyleAttributeMap styleOf(DqlColouring.Kind kind, String text) {
         Theme.Syntax palette = Theme.syntax();
         Color colour = switch (kind) {
             case KEYWORD -> palette.keyword();
-            case CLASS -> palette.entity();
+            // RED OUTRANKS WHAT KIND OF NAME IT IS, and in the padlock's own ink, so the statement
+            // pane answers the same question the panel does and answers it the same way.
+            case CLASS -> refusedClass.test(text) ? Theme.badMark() : palette.entity();
             case FIELD -> palette.field();
             case PARAMETER -> palette.parameter();
             case COMMENT -> palette.comment();
@@ -100,7 +122,8 @@ final class DqlSyntaxDecorator implements SyntaxDecorator {
                 DqlColouring.spans(line, vocabulary(), startsInsideBlockComment(model, index))) {
             if (span.start() > at)
                 paragraph.addSegment(line.substring(at, span.start()), plainStyle());
-            paragraph.addSegment(line.substring(span.start(), span.end()), styleOf(span.kind()));
+            String text = line.substring(span.start(), span.end());
+            paragraph.addSegment(text, styleOf(span.kind(), text));
             at = span.end();
         }
         if (at < line.length())

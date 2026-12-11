@@ -983,6 +983,16 @@ public final class KbsCliUiApplication extends Application {
         // renders what it is showing with a button cell of its own, so a cell factory alone would put
         // icons in the list and leave the thing you actually look at text-only.
         slotPicker.setCellFactory(list -> callerCell());
+        // BOTH EDITORS, because the preview shows a statement that will be run the same way.
+        statementBox.setRefusedClass(this::refusedToTheRunningCaller);
+        probePreview.setRefusedClass(this::refusedToTheRunningCaller);
+        // A DECORATOR IS ONLY ASKED ABOUT A PARAGRAPH THAT CHANGED, so text already on screen keeps
+        // the colours of the caller it was drawn for until a keystroke touches it. Signing in as
+        // somebody else has to repaint it, or the pane would be answering for whoever was there
+        // before -- which is worse than not answering at all. On the VALUE rather than at the two
+        // places that set it: one of those is the startup restore, which runs before a picker's
+        // action handler would be listening.
+        slotPicker.valueProperty().addListener((o, was, is) -> repaintStatementColours());
         slotPicker.setButtonCell(callerCell());
         // Re-read as the list DROPS DOWN, not once at startup: the terminal beside this window signs in and
         // out while it is open, and a picker that offers a session which expired twenty minutes ago is worse
@@ -2520,6 +2530,24 @@ public final class KbsCliUiApplication extends Application {
         // The field padlocks read the same census through the same class, so they go stale on the same
         // events: switching host is the one that matters, since it replaces every recorded answer.
         fields.refresh();
+        // The statement pane reads the same census, and it is the one place that would otherwise go
+        // on showing the answers of whatever was loaded when its text was last touched.
+        repaintStatementColours();
+    }
+
+    /**
+     * Re-draws both editors in the colours of the caller now connected.
+     *
+     * <p>Guarded on the text being non-empty: refreshColours hands the document back to the model,
+     * which costs a caret position, and doing that to an empty preview on every census reload is
+     * churn for nothing.
+     */
+    private void repaintStatementColours() {
+        for (DqlEditor editor : new DqlEditor[]{statementBox, probePreview}) {
+            String text = editor.getText();
+            if (text != null && !text.isEmpty())
+                editor.refreshColours();
+        }
     }
 
     /**
@@ -6584,10 +6612,41 @@ public final class KbsCliUiApplication extends Application {
      * anybody would catch by looking, because each half looks right on its own.
      */
     private VisibilityMark.Mark classMark(DomainClass item) {
-        String caller = chosenCaller();
-        SweepCensus.Answer answer = census.get(keyFor(item.getName(), caller));
-        return VisibilityMark.of(declaration, item.getName(), caller,
+        return classMarkFor(item.getName(), chosenCaller());
+    }
+
+    /**
+     * The same mark, for a caller named rather than chosen.
+     *
+     * <p>The panel asks about the caller in its own selector, which is a WHAT-IF; the editor asks
+     * about the one at the top of the window, which is who a statement will actually run as. They
+     * usually agree -- the selector follows the session picker -- and the whole point of being able
+     * to ask separately is the times they do not.
+     */
+    private VisibilityMark.Mark classMarkFor(String className, String caller) {
+        SweepCensus.Answer answer = census.get(keyFor(className, caller));
+        return VisibilityMark.of(declaration, className, caller,
                                  censusArmFor(caller, answer), answer);
+    }
+
+    /**
+     * Whether the caller a statement will RUN as may not read a class — what paints its name red in
+     * the editor.
+     *
+     * <p>The SESSION picker and not the census selector, decided deliberately: the editor's red is a
+     * prediction about pressing Run, and a red keyed to a what-if would be telling somebody their
+     * statement will be refused when it will not. While nobody has moved the census selector by hand
+     * the two are the same answer anyway.
+     *
+     * <p>Only SHUT is red. A class nothing has judged, or one no declaration covers, keeps its
+     * ordinary colour: this window's standing rule is that an unmeasured thing is not reported as a
+     * finding, and a red name is a finding.
+     */
+    private boolean refusedToTheRunningCaller(String className) {
+        Caller running = slotPicker.getValue();
+        String caller = running == null || running.anonymous() ? null : running.name();
+        VisibilityMark.Mark mark = classMarkFor(className, caller);
+        return mark != null && mark.access() == VisibilityMark.Access.SHUT;
     }
 
     /**

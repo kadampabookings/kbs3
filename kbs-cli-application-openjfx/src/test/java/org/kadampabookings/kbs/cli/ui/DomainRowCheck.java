@@ -392,6 +392,16 @@ public final class DomainRowCheck {
                   shutLabel != null && shutLabel.getStyle().contains(redHex));
             check("and a readable one still says what KIND of name it is",
                   openLabel != null && openLabel.getStyle().contains(expected));
+            // THE SAME QUESTION THE STATEMENT PANE ASKS, through the window rather than the
+            // decorator: EditorRefusalColourCheck proves the colour follows the answer, and this
+            // proves the answer is the right one. Those are two different ways to be wrong, and the
+            // wiring between them -- a census lookup keyed on the CONNECTED caller rather than the
+            // panel's what-if -- is the half no amount of colour-checking would catch. Both callers
+            // are the signed-out visitor in a check, so the two agree here by construction.
+            check("the statement pane would call " + shutRow + " refused for the running caller",
+                  (boolean) WindowCheckSupport.call(app, "refusedToTheRunningCaller", shutRow));
+            check("and would leave " + openRow + " alone",
+                  !(boolean) WindowCheckSupport.call(app, "refusedToTheRunningCaller", openRow));
         }
 
         section("The readable filter hides what is shut, and NEVER hides a finding");

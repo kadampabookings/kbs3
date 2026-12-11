@@ -111,6 +111,18 @@ final class DqlEditor extends CodeArea {
             select(caret);
     }
 
+    /**
+     * Tells the colourer which classes the running caller may not read, so their names go red.
+     *
+     * <p>Does not redraw by itself: a SyntaxDecorator is asked for a paragraph only when that
+     * paragraph changes, so this is set once and {@link #refreshColours()} is what makes a change of
+     * caller show on text that is already on screen.
+     */
+    void setRefusedClass(java.util.function.Predicate<String> refused) {
+        if (getSyntaxDecorator() instanceof DqlSyntaxDecorator decorator)
+            decorator.setRefusedClass(refused);
+    }
+
     /** The point size the statement is drawn at. Monospaced throughout: this is code, not prose. */
     void setFontSize(int points) {
         setFont(Font.font("Monospaced", points));
