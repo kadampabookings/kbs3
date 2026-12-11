@@ -1,0 +1,135 @@
+package org.kadampabookings.kbs.cli;
+
+import dev.webfx.stack.db.query.QueryResult;
+import dev.webfx.stack.db.query.QueryResultBuilder;
+import dev.webfx.stack.db.query.cli.DqlEntityTable;
+import dev.webfx.stack.orm.domainmodel.DataSourceModel;
+import dev.webfx.stack.orm.datasourcemodel.service.DataSourceModelService;
+import dev.webfx.stack.orm.dql.sqlcompiler.sql.SqlCompiled;
+import dev.webfx.stack.orm.entity.Entity;
+import dev.webfx.stack.orm.entity.EntityList;
+import dev.webfx.stack.orm.entity.EntityStore;
+import dev.webfx.stack.orm.entity.query_result_to_entities.QueryResultToEntitiesMapper;
+import dev.webfx.stack.orm.expression.Expression;
+import dev.webfx.stack.orm.expression.terms.Select;
+import org.kadampabookings.kbs.cli.config.KbsDataSource;
+
+/**
+ * A computed field draws the value, whichever end of the wire computed it.
+ *
+ * <h3>The bug this exists for</h3>
+ *
+ * <p>{@code select price_balance from Document limit 1} drew an EMPTY cell, while the same rows shown raw
+ * held the answer: {@code 164477 | 0}. Told the client has no DQL runtime, the server compiles the field
+ * into {@code t1.price_net-t1.price_deposit as price_balance} and sends the answer; the mapping puts it on
+ * the entity; and the table then threw it away by recomputing the expression from terminals that were
+ * never fetched. Turn the DQL runtime ON and the same statement drew 0, because then the terminals ARE
+ * what arrives — so the feature that made the second mode reachable is what made the first one's failure
+ * visible.
+ *
+ * <p>It drew correctly whenever the statement happened to select the terminals too, which is why this
+ * survived: {@code select siteOrd from DocumentLine} was blank and {@code select siteOrd, site.ord ...}
+ * was not, and the difference looks like noise until you know what to look for.
+ *
+ * <h3>Why the fixtures are shaped like this</h3>
+ *
+ * <p>Two columns in one mode and three in the other, because that is what each mode actually sends — the
+ * two-column row is the one measured on staging. A fixture of the wrong width would not test the rule, it
+ * would test the mapper's behaviour when asked for a column that is not there, which is a different
+ * question and one that already has its own answer (a warning, and nulls).
+ *
+ * @author Claude Code
+ */
+public final class DqlEntityTableCellCheck {
+
+    private static int pass, fail;
+
+    public static void main(String[] args) {
+        dev.webfx.platform.reflect.RArray.injectJavaArrayNewInstanceMethod(java.lang.reflect.Array::newInstance);
+        new dev.webfx.stack.com.serial.SerialCodecModuleBooter().bootModule();
+        DataSourceModel model = DataSourceModelService.getDataSourceModel(KbsDataSource.ID);
+        // Without this nothing below means anything: of() returns null for an unresolved model, every
+        // assertion would read "no table", and a check that reported that as a pass would be worse than
+        // no check. The two boot lines above are what make it resolve.
+        check("the domain model resolved — otherwise every assertion here is vacuous", model != null);
+        if (model == null) {
+            report();
+            return;
+        }
+
+        String statement = "select price_balance from Document limit 1";
+
+        section("The server computed it (no DQL runtime — this tool's ordinary mode)");
+        // The row the server actually sent for this statement, read off staging as super: id, then the
+        // computed balance.
+        QueryResult sent = row(164477, 0);
+        String drawn = cell(DqlEntityTable.of(KbsDataSource.ID, statement, sent, false));
+        check("the cell holds what the server worked out: " + quoted(drawn), "0".equals(drawn));
+        // The premise, demonstrated rather than asserted from memory: the entity cannot work this field
+        // out, and the table must therefore not ask it to.
+        check("while evaluating the expression on the entity yields nothing, which is what drew the blank",
+            evaluated(model, statement, sent, true) == null);
+
+        section("The client would have to compute it (DQL runtime claimed)");
+        // Same statement, the other shape: id and the two terminals, 120 - 45.
+        QueryResult terminals = row(164477, 120, 45);
+        String computed = cell(DqlEntityTable.of(KbsDataSource.ID, statement, terminals, true));
+        check("the cell holds what the entity works out: " + quoted(computed), "75".equals(computed));
+        // Compared as text, not as Integer: what evaluate() returns here is a number of whatever type
+        // the arithmetic produced, and pinning that type would be asserting something this check does
+        // not care about and does not own.
+        Object worked = evaluated(model, statement, terminals, false);
+        check("and here the expression IS evaluable, so the fallback is doing the work: "
+              + worked + " (" + (worked == null ? "null" : worked.getClass().getSimpleName()) + ")",
+            "75".equals(String.valueOf(worked)));
+
+        section("A table is still a table");
+        DqlEntityTable.Table table = DqlEntityTable.of(KbsDataSource.ID, statement, sent, false);
+        check("one column, headed by what was asked for",
+            table != null && table.headers().length == 1 && "price_balance".equals(table.headers()[0]));
+        check("and one row of it", table != null && table.cells().length == 1);
+        report();
+    }
+
+    /** The value the entity can work out on its own, which is what the table used to draw. */
+    private static Object evaluated(DataSourceModel model, String statement, QueryResult result,
+                                    boolean compileExpressions) {
+        Select<?> select = model.parseSelect(statement);
+        SqlCompiled compiled = model.compileSelect(select, compileExpressions);
+        EntityList<Entity> entities = QueryResultToEntitiesMapper.mapQueryResultToEntities(
+            result, compiled.getQueryMapping(), EntityStore.create(model), "check");
+        Expression<?> field = select.getFields().getExpressions()[0];
+        return entities.isEmpty() ? null : entities.get(0).evaluate((Expression) field);
+    }
+
+    private static QueryResult row(Object... values) {
+        QueryResultBuilder builder = QueryResultBuilder.create(1, values.length);
+        for (int c = 0; c < values.length; c++)
+            builder.setValue(0, c, values[c]);
+        return builder.build();
+    }
+
+    private static String cell(DqlEntityTable.Table table) {
+        return table == null || table.cells().length == 0 ? null : table.cells()[0][0];
+    }
+
+    private static String quoted(String value) {
+        return value == null ? "(no table)" : "\"" + value + "\"";
+    }
+
+    private static void section(String title) {
+        System.out.println();
+        System.out.println(title);
+    }
+
+    private static void check(String what, boolean ok) {
+        if (ok) { pass++; System.out.println("  ok   " + what); }
+        else    { fail++; System.out.println("  FAIL " + what); }
+    }
+
+    private static void report() {
+        System.out.println();
+        System.out.println("DqlEntityTableCellCheck: " + pass + " passed, " + fail + " failed");
+        System.exit(fail == 0 ? 0 : 1);
+    }
+}
