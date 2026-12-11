@@ -4212,7 +4212,7 @@ public final class KbsCliUiApplication extends Application {
                     long startedAt = System.nanoTime();
                     WriteVerdict answer = runner.ask(shape.probe());
                     long tookMillis = (System.nanoTime() - startedAt) / 1_000_000L;
-                    boolean ok = shape.matched(answer);
+                    boolean ok = writeRowIsClean(shape, answer);
                     if (!memberCaller)
                         matched++;              // counted as asked, judged as neither
                     else if (ok)
@@ -4335,11 +4335,57 @@ public final class KbsCliUiApplication extends Application {
         if (!memberCaller)
             return UNJUDGED_MARK + " " + (answer.allowed() ? "allowed" : "refused")
                  + " — not a verdict: this shape declares what a MEMBER may write";
-        if (shape.matched(answer))
+        // A KNOWN GAP THAT IS STILL OPEN IS NOT A PASS. It agreed with the declaration, which is all
+        // `matched` can mean; what it agreed to is that the write is permitted and should not be.
+        // Marking that green is how a gap stops being counted -- so the row asks the same question the
+        // tally does, through writeRowIsClean, rather than asking `matched` and re-deciding here.
+        if (writeRowIsClean(shape, answer))
             return SUCCESS_MARK + " " + (shape.expectAllowed() ? "allowed" : "refused")
                  + ", as the rule says: " + shape.why();
-        return PROBLEM_MARK + " expected " + (shape.expectAllowed() ? "allowed" : "refused")
-             + ", because " + shape.why();
+        if (shape.matched(answer))
+            return PROBLEM_MARK + " " + (shape.expectAllowed() ? "allowed" : "refused")
+                 + ", and still should not be — " + shape.why();
+        // THE TWO DISAGREEMENTS ARE NOT THE SAME EVENT, which is what the coverage was added to say.
+        // Both used to read "expected allowed/refused"; a reader had to know the shape to know whether
+        // they were looking at a hole or at a feature that stopped working.
+        return PROBLEM_MARK + " " + writeMismatchKind(shape) + " — expected "
+             + (shape.expectAllowed() ? "allowed" : "refused") + ", because " + shape.why();
+    }
+
+    /**
+     * Whether a shape's answer is one nobody needs to look at — the ONE source the tally, the findings
+     * list and the row's own mark all read.
+     *
+     * <p>Three readings of "fine" would be three chances to disagree, and the disagreement this exists
+     * to prevent has a shape: {@code matched} asks only whether the server agreed with the
+     * declaration, and a KNOWN GAP that is still open agrees with it perfectly. Counted through
+     * {@code matched} alone, the bar would go green while the row beside it wore the problem mark —
+     * each half right on its own, which is the kind of contradiction nobody catches by looking.
+     */
+    static boolean writeRowIsClean(WriteShapes.Shape shape, WriteVerdict answer) {
+        if (answer == null || answer.outcome() == WriteVerdict.Outcome.COMMITTED)
+            return false;
+        return shape.matched(answer) && shape.coverage() != Probe.Coverage.KNOWN_GAP;
+    }
+
+    /**
+     * What a shape disagreeing with the server MEANS, in the words the finding leads with.
+     *
+     * <p>Four events wear one word without this. A control that let a write through is a hole and the
+     * reason this tool exists. A control that refused a write it is supposed to admit is a feature
+     * broken, worth fixing and not worth alarm. A deliberate permission that has gone is a decision
+     * somebody reversed without saying. And a known gap that has CLOSED is good news arriving as a
+     * mismatch, which is the one case where the right response is to update the declaration rather
+     * than the server.
+     */
+    static String writeMismatchKind(WriteShapes.Shape shape) {
+        if (shape.coverage() == Probe.Coverage.KNOWN_GAP)
+            return "a KNOWN GAP HAS CLOSED: the declaration is out of date, in the good direction";
+        if (shape.expectAllowed())
+            return shape.coverage() == Probe.Coverage.BY_DESIGN
+                   ? "A DELIBERATE PERMISSION IS GONE: a write allowed on purpose is now refused"
+                   : "A LEGITIMATE WRITE IS REFUSED: the rule no longer admits what it is for";
+        return "A CONTROL LET THIS THROUGH: a write that must be refused was authorized";
     }
 
     /**

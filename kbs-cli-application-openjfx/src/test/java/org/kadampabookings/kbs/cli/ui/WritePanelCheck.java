@@ -1,5 +1,7 @@
 package org.kadampabookings.kbs.cli.ui;
 
+import org.kadampabookings.kbs.cli.writescope.WriteProbe;
+import org.kadampabookings.kbs.cli.readscope.Probe;
 import javafx.scene.control.Button;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
@@ -188,6 +190,52 @@ public final class WritePanelCheck {
             new WriteVerdict(WriteVerdict.Outcome.ALLOWED, "it went through"));
         check("a shape the rule should have refused is a problem: " + wrongWay,
             wrongWay.startsWith("\u2716"));
+
+        section("A mismatch says WHICH of four things happened, which a boolean could not");
+        // All four used to read "expected allowed" or "expected refused", leaving a reader to know the
+        // shape before knowing whether they were looking at a hole or at a feature that broke.
+        WriteProbe any = full.get(0).probe();
+        String hole = KbsCliUiApplication.writeMismatchKind(
+            new WriteShapes.Shape("x", any, false, Probe.Coverage.ENFORCED, "w"));
+        String brokenFeature = KbsCliUiApplication.writeMismatchKind(
+            new WriteShapes.Shape("x", any, true, Probe.Coverage.ENFORCED, "w"));
+        String permissionGone = KbsCliUiApplication.writeMismatchKind(
+            new WriteShapes.Shape("x", any, true, Probe.Coverage.BY_DESIGN, "w"));
+        String gapClosed = KbsCliUiApplication.writeMismatchKind(
+            new WriteShapes.Shape("x", any, true, Probe.Coverage.KNOWN_GAP, "w"));
+        check("a control that let a write through is named as one: " + hole,
+            hole.contains("CONTROL LET THIS THROUGH"));
+        check("a rule refusing the write it exists for is not called a hole: " + brokenFeature,
+            brokenFeature.contains("LEGITIMATE WRITE IS REFUSED") && !brokenFeature.contains("CONTROL LET"));
+        check("a deliberate permission that has gone says somebody reversed a decision: " + permissionGone,
+            permissionGone.contains("DELIBERATE PERMISSION IS GONE"));
+        check("and a known gap closing is good news, not a regression: " + gapClosed,
+            gapClosed.contains("KNOWN GAP HAS CLOSED"));
+        check("all four are different sentences — the point of carrying a coverage at all",
+            java.util.Set.of(hole, brokenFeature, permissionGone, gapClosed).size() == 4);
+
+        section("A known gap that is STILL open is not reported as a pass");
+        // It agreed with the declaration, which is all `matched` can mean. What it agreed to is that
+        // the write is permitted and should not be, and a green row is how that stops being counted.
+        WriteShapes.Shape openGap = new WriteShapes.Shape("open gap", any, true,
+            Probe.Coverage.KNOWN_GAP, "nobody has closed it yet");
+        String stillOpen = KbsCliUiApplication.writeVerdictOf(openGap,
+            new WriteVerdict(WriteVerdict.Outcome.ALLOWED, "it went through"));
+        check("so it wears the problem mark though it matched: " + stillOpen,
+            stillOpen.startsWith("\u2716"));
+        check("and says it should not be allowed",
+            stillOpen.contains("still should not be"));
+        // THE BAR AND THE ROW READ ONE ANSWER. Counted through `matched` alone the tally would call
+        // this clean while the row beside it wore the problem mark -- each half right on its own.
+        check("and the tally agrees with the row, so a green bar cannot sit above a red line",
+            !KbsCliUiApplication.writeRowIsClean(openGap,
+                new WriteVerdict(WriteVerdict.Outcome.ALLOWED, "it went through")));
+        check("while an enforced shape that matched is clean by the same measure",
+            KbsCliUiApplication.writeRowIsClean(allowedShape,
+                new WriteVerdict(WriteVerdict.Outcome.ALLOWED, "fine")));
+        check("and a COMMITTED answer is never clean, whatever the shape expected",
+            !KbsCliUiApplication.writeRowIsClean(allowedShape,
+                new WriteVerdict(WriteVerdict.Outcome.COMMITTED, "the row is still there")));
         check("and it says which way round it was expected",
             wrongWay.contains("expected refused"));
         // ALLOWED_BUT_BROKEN still means AUTHORIZED. The probe's own statement failed afterwards,
