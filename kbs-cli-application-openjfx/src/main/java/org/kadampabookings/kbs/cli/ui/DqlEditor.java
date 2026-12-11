@@ -123,6 +123,12 @@ final class DqlEditor extends CodeArea {
             decorator.setRefusedClass(refused);
     }
 
+    /** Tells the colourer which columns are refused to the running caller, so their names go red. */
+    void setRefusedField(java.util.function.BiPredicate<String, String> refused) {
+        if (getSyntaxDecorator() instanceof DqlSyntaxDecorator decorator)
+            decorator.setRefusedField(refused);
+    }
+
     /** The point size the statement is drawn at. Monospaced throughout: this is code, not prose. */
     void setFontSize(int points) {
         setFont(Font.font("Monospaced", points));

@@ -52,11 +52,8 @@ final class DqlSyntaxDecorator implements SyntaxDecorator {
      * census says about them. Nothing by default, so an editor built before any of that exists --
      * or one in a window with no census at all -- simply colours a class as a class.
      *
-     * <p>ONLY CLASSES CAN BE ASKED THIS. A class name means one class wherever it appears, so the
-     * name is the whole question; a field name does not. `name` belongs to a dozen classes, and
-     * which one THIS `name` belongs to is not something this colourer knows -- it holds one flat
-     * set of every field in the model. Marking a field red would need the statement's root class
-     * resolved first, which is a different piece of work and not this one.
+     * <p>A class name means one class wherever it appears, so the name is the whole question. A
+     * field name does not, which is why {@link #refusedField} is asked two things.
      */
     private java.util.function.Predicate<String> refusedClass = name -> false;
 
@@ -65,14 +62,35 @@ final class DqlSyntaxDecorator implements SyntaxDecorator {
         this.refusedClass = refused == null ? name -> false : refused;
     }
 
-    private StyleAttributeMap styleOf(DqlColouring.Kind kind, String text) {
+    /**
+     * Whether a field of a named class is one the running caller may not read — asked of the CLASS and
+     * the field together, since a field name alone names nothing.
+     *
+     * <p>Only answerable for a field the colourer resolved against a class, which is why the span
+     * carries its owner. In a statement whose scope could not be told — an alias, a subquery — fields
+     * are not resolved at all and this is never asked, so they stay the colour they always were.
+     *
+     * <p><b>A column's own denial, not a class the caller cannot read.</b> The red says: this column
+     * is refused though the class around it is readable, which is exactly what nothing else on the
+     * line would tell you. Where the class itself is refused, its name is already red beside the
+     * field and painting every field red too would bury the rarer signal in the commoner one.
+     */
+    private java.util.function.BiPredicate<String, String> refusedField = (owner, field) -> false;
+
+    /** Tells this decorator who to ask about a field. Takes effect at the next decoration. */
+    void setRefusedField(java.util.function.BiPredicate<String, String> refused) {
+        this.refusedField = refused == null ? (owner, field) -> false : refused;
+    }
+
+    private StyleAttributeMap styleOf(DqlColouring.Kind kind, String text, String owner) {
         Theme.Syntax palette = Theme.syntax();
         Color colour = switch (kind) {
             case KEYWORD -> palette.keyword();
             // RED OUTRANKS WHAT KIND OF NAME IT IS, and in the padlock's own ink, so the statement
             // pane answers the same question the panel does and answers it the same way.
             case CLASS -> refusedClass.test(text) ? Theme.badMark() : palette.entity();
-            case FIELD -> palette.field();
+            case FIELD -> owner != null && refusedField.test(owner, text)
+                          ? Theme.badMark() : palette.field();
             case PARAMETER -> palette.parameter();
             case COMMENT -> palette.comment();
         };
@@ -124,7 +142,7 @@ final class DqlSyntaxDecorator implements SyntaxDecorator {
             if (span.start() > at)
                 paragraph.addSegment(line.substring(at, span.start()), plainStyle());
             String text = line.substring(span.start(), span.end());
-            paragraph.addSegment(text, styleOf(span.kind(), text));
+            paragraph.addSegment(text, styleOf(span.kind(), text, span.owner()));
             at = span.end();
         }
         if (at < line.length())

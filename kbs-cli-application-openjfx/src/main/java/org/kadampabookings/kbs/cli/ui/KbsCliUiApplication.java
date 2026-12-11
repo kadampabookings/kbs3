@@ -986,6 +986,8 @@ public final class KbsCliUiApplication extends Application {
         // BOTH EDITORS, because the preview shows a statement that will be run the same way.
         statementBox.setRefusedClass(this::refusedToTheRunningCaller);
         probePreview.setRefusedClass(this::refusedToTheRunningCaller);
+        statementBox.setRefusedField(this::refusedColumnToTheRunningCaller);
+        probePreview.setRefusedField(this::refusedColumnToTheRunningCaller);
         // A DECORATOR IS ONLY ASKED ABOUT A PARAGRAPH THAT CHANGED, so text already on screen keeps
         // the colours of the caller it was drawn for until a keystroke touches it. Signing in as
         // somebody else has to repaint it, or the pane would be answering for whoever was there
@@ -2109,12 +2111,43 @@ public final class KbsCliUiApplication extends Application {
      * a map would be a second thing to keep in step with {@code allClasses} for no measurable gain.
      */
     private VisibilityMark.Mark markOfClassNamed(String name) {
+        DomainClass found = classNamed(name);
+        return found == null ? null : classMark(found);
+    }
+
+    private DomainClass classNamed(String name) {
         if (name == null || name.isEmpty() || allClasses == null)
             return null;
         for (DomainClass candidate : allClasses)
             if (name.equals(candidate.getName()))
-                return classMark(candidate);
+                return candidate;
         return null;
+    }
+
+    /**
+     * Whether a column is refused to the running caller BY ITS OWN RULE, with the class around it
+     * readable — what paints a field name red in the editor.
+     *
+     * <p>The narrow question on purpose, and not {@code fieldMark}'s. A field's mark inherits its
+     * class's, so "refused" there covers two situations that look alike and are not: a column denied
+     * on a class the caller reads (bunnyApiKey on Organization — nothing else on the line says so),
+     * and every field of a class the caller cannot read at all (whose name is already red beside
+     * them). Painting both would bury the rare signal in the common one, so only the first is red.
+     *
+     * <p>Staff is the back-office arm and nothing else, as {@code fieldMark} has it: the server tests
+     * the staff-only columns with isVerifiedBackoffice. The arm is read for the class the field
+     * actually belongs to, which after a hop is not the statement's root.
+     */
+    private boolean refusedColumnToTheRunningCaller(String className, String fieldName) {
+        DomainClass owner = classNamed(className);
+        DomainField field = owner == null ? null : owner.getFieldSilently(fieldName);
+        if (field == null || owner.getSqlTableName() == null || field.getSqlColumnName() == null)
+            return false;
+        Caller running = slotPicker.getValue();
+        String caller = running == null || running.anonymous() ? null : running.name();
+        SweepCensus.Answer answer = census.get(keyFor(className, caller));
+        boolean staff = censusArmFor(caller, answer) == VisibilityDeclaration.Arm.BACK_OFFICE;
+        return ColumnRules.of(owner.getSqlTableName(), field.getSqlColumnName()).refuses(staff);
     }
 
     private VisibilityMark.Mark fieldMark(DomainField field) {

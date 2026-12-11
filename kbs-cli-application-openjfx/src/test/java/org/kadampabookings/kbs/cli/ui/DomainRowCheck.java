@@ -402,6 +402,27 @@ public final class DomainRowCheck {
                   (boolean) WindowCheckSupport.call(app, "refusedToTheRunningCaller", shutRow));
             check("and would leave " + openRow + " alone",
                   !(boolean) WindowCheckSupport.call(app, "refusedToTheRunningCaller", openRow));
+            // A FIELD'S RED IS A DIFFERENT QUESTION, asked here against the real model and the real
+            // column rules rather than a fixture, because the answer is a fact about this build.
+            check("bunnyApiKey on Organization is refused by its own column rule",
+                  (boolean) WindowCheckSupport.call(app, "refusedColumnToTheRunningCaller",
+                                                    "Organization", "bunnyApiKey"));
+            check("while name, on the same class, is not",
+                  !(boolean) WindowCheckSupport.call(app, "refusedColumnToTheRunningCaller",
+                                                     "Organization", "name"));
+            // THE DELIBERATE NON-RED, asserted so it is not mistaken later for a gap. Every field of a
+            // class the caller cannot read is unreadable too, and none of them goes red: the class
+            // name beside them already says it, and a wall of red would hide the single denied column
+            // in an otherwise readable statement, which is the only thing this colour can tell you
+            // that nothing else on the line does.
+            Object shutClass = WindowCheckSupport.call(app, "classNamed", shutRow);
+            String someField = shutClass == null ? null
+                : ((dev.webfx.stack.orm.domainmodel.DomainClass) shutClass).getFields()
+                      .iterator().next().getName();
+            check("a field of " + shutRow + " (" + someField + ") is refused, but not BY ITS COLUMN",
+                  someField != null
+                  && !(boolean) WindowCheckSupport.call(app, "refusedColumnToTheRunningCaller",
+                                                        shutRow, someField));
         }
 
         section("The readable filter hides what is shut, and NEVER hides a finding");

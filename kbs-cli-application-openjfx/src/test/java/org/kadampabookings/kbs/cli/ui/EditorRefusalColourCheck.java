@@ -9,23 +9,22 @@ import static org.kadampabookings.kbs.cli.ui.WindowCheckSupport.check;
 import static org.kadampabookings.kbs.cli.ui.WindowCheckSupport.section;
 
 /**
- * A class the running caller cannot read is red in the statement pane too, and a field never is.
+ * A name the running caller cannot read is red in the statement pane, and which names those are.
  *
- * <h3>The second half is the point</h3>
+ * <h3>Two different refusals, and only one of them is red</h3>
  *
- * <p>The first is easy to believe and easy to check. The second is a LIMIT, and limits are what get
- * quietly removed by somebody who thinks they are an oversight.
+ * <p>A CLASS is red when the caller cannot read it. A FIELD is red when its own column rule refuses
+ * it — bunnyApiKey on Organization, a denied column on a class the caller reads perfectly well.
  *
- * <p>It was first written because the colourer could not know: it held one flat set of every field in
- * the model, `name` belongs to a dozen classes, and a red field would have been a guess. That reason
- * EXPIRED when the colourer learnt to resolve a field against its statement's class — inside
- * DqlColouring the owner of a resolved field is now known, which is what makes `name` on
- * AllocationRule draw plain.
+ * <p>A field of a class the caller cannot read at all is NOT red, and that is a decision rather than
+ * an omission. Its class name is already red beside it, so the line says so once; painting every
+ * field red as well would turn a refused select into a wall of red and bury the rarer signal —
+ * a single denied column inside an otherwise readable statement — in the commoner one. Asserted
+ * below, in the window, where that choice is actually made.
  *
- * <p>What keeps it true today is narrower and worth stating exactly, so nobody takes this check for a
- * stale one: the decision made here is handed a Kind and the span's text, and not the class the span
- * resolved against. Red fields are now a short piece of work rather than an impossible one — but they
- * are work, not an oversight, and until it is done a field is never red.
+ * <p>Both reds need the field RESOLVED to a class first: `name` alone names nothing, and belongs to
+ * a dozen classes. A statement whose scope could not be told — an alias, a subquery — resolves no
+ * fields, so none of them is red there either. That is the same timidity the colouring itself has.
  *
  * <h3>Why it reaches for a private method</h3>
  *
@@ -53,9 +52,19 @@ public final class EditorRefusalColourCheck {
         check("and Book, which it may read, still says it is a class",
               Theme.syntax().entity().equals(colourOf(decorator, DqlColouring.Kind.CLASS, "Book")));
 
-        section("A field is never red, because nothing here knows whose field it is");
-        check("name keeps the field colour even while a class beside it is refused",
-              Theme.syntax().field().equals(colourOf(decorator, DqlColouring.Kind.FIELD, "name")));
+        section("A field is red when its own column is denied, and knows whose field it is");
+        decorator.setRefusedField((owner, field) ->
+            "Organization".equals(owner) && "bunnyApiKey".equals(field));
+        check("Organization.bunnyApiKey is drawn in the refusal red",
+              Theme.badMark().equals(colourOf(decorator, DqlColouring.Kind.FIELD, "bunnyApiKey", "Organization")));
+        check("while name, on the same readable class, is an ordinary field",
+              Theme.syntax().field().equals(colourOf(decorator, DqlColouring.Kind.FIELD, "name", "Organization")));
+        check("the same spelling on another class is a different question, and not refused",
+              Theme.syntax().field().equals(colourOf(decorator, DqlColouring.Kind.FIELD, "bunnyApiKey", "Book")));
+
+        section("A field the colourer could not resolve is never asked about");
+        check("so an unscoped statement's fields keep the colour they always had",
+              Theme.syntax().field().equals(colourOf(decorator, DqlColouring.Kind.FIELD, "bunnyApiKey")));
 
         section("Nothing else about the span changes");
         check("a refused class is still bold, like every other coloured span",
@@ -75,11 +84,21 @@ public final class EditorRefusalColourCheck {
 
     private static javafx.scene.paint.Color colourOf(DqlSyntaxDecorator decorator,
                                                      DqlColouring.Kind kind, String text) throws Exception {
-        return styleOf(decorator, kind, text).getTextColor();
+        return colourOf(decorator, kind, text, null);
+    }
+
+    private static javafx.scene.paint.Color colourOf(DqlSyntaxDecorator decorator, DqlColouring.Kind kind,
+                                                     String text, String owner) throws Exception {
+        return styleOf(decorator, kind, text, owner).getTextColor();
     }
 
     private static StyleAttributeMap styleOf(DqlSyntaxDecorator decorator,
                                              DqlColouring.Kind kind, String text) throws Exception {
-        return (StyleAttributeMap) WindowCheckSupport.call(decorator, "styleOf", kind, text);
+        return styleOf(decorator, kind, text, null);
+    }
+
+    private static StyleAttributeMap styleOf(DqlSyntaxDecorator decorator, DqlColouring.Kind kind,
+                                             String text, String owner) throws Exception {
+        return (StyleAttributeMap) WindowCheckSupport.call(decorator, "styleOf", kind, text, owner);
     }
 }
