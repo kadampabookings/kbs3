@@ -76,6 +76,7 @@ import javafx.scene.control.Tooltip;
 import javafx.scene.control.SplitPane;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.Region;
+import javafx.scene.layout.StackPane;
 import javafx.scene.layout.FlowPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
@@ -1475,7 +1476,35 @@ public final class KbsCliUiApplication extends Application {
                 // 49,667" -- and leading with the lock is how every file browser states the same
                 // thing; what the panel is a list of is roots, not answers. The answer still lines up
                 // on its own, right-aligned against the cell's edge by the spacer.
-                HBox row = new HBox(4, mark.glyph(), name, gap, recorded);
+                // THE WRITE BAN, from the DECLARATION and not computed. A class is marked when
+                // ClientWriteSecrets.denyTable names its table — the same sentence its field rows
+                // carry — rather than when every column of it happens to be denied. The two pick out
+                // the same eleven classes today (nothing reaches "all columns denied" by accumulation;
+                // FrontendAccount comes closest at 14 of 17), but they are different claims: a class
+                // that became fully denied column by column would light up as though its TABLE were
+                // denied, and the next column added to it would be writable with the mark still on.
+                // That is the whole-table trap the anonymiser classification warns about, drawn in a
+                // list.
+                //
+                // A SLOT of fixed width, not a glyph added only when there is one: the names have to
+                // line up down 109 rows, and a child present on eleven of them would shift every name
+                // beside it — undoing exactly what the padlock's position note above is about.
+                StackPane writeSlot = new StackPane();
+                writeSlot.setMinWidth(13);
+                writeSlot.setPrefWidth(13);
+                writeSlot.setMaxWidth(13);
+                if (item.getSqlTableName() != null
+                    && WriteColumnRules.deniedTables().contains(item.getSqlTableName())) {
+                    writeSlot.getChildren().add(Icons.writeDenied(13, Theme.badMark()));
+                    // ON THE SLOT, not on the row: the row's tooltip is about reading, and merging the
+                    // two would make one paragraph answer two different questions.
+                    Tooltip.install(writeSlot, new Tooltip(
+                        "No client may write the " + item.getSqlTableName() + " table at all — the"
+                        + " server writes it, through the flows that prove who is asking.\n\nAn"
+                        + " unmarked class is NOT thereby writable: whose row a client may write is"
+                        + " decided per row and per session, and only a write sweep measures that."));
+                }
+                HBox row = new HBox(4, mark.glyph(), writeSlot, name, gap, recorded);
                 row.setAlignment(Pos.CENTER_LEFT);
                 setText(null);
                 setGraphic(row);

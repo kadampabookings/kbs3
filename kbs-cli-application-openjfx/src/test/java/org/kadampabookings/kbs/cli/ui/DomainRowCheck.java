@@ -5,6 +5,7 @@ import javafx.scene.Node;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListCell;
+import org.kadampabookings.kbs.cli.writescope.WriteColumnRules;
 import javafx.scene.control.ListView;
 import javafx.scene.layout.HBox;
 import javafx.stage.Stage;
@@ -241,6 +242,72 @@ public final class DomainRowCheck {
               drawn.get(shutAsDeclared).getTooltip() != null
               && drawn.get(shutAsDeclared).getTooltip().getText().contains("refused"));
 
+        section("The class ban follows the DECLARATION, not an arithmetic of its columns");
+        // FROM THE MODEL, not from the list above: this check narrows that list to six crafted rows,
+        // and a derivation reading it would quietly find nothing and pass by saying so.
+        DomainClass declaredWhole = null, partlyDenied = null;
+        int markedInModel = 0, classesInModel = 0;
+        for (DomainClass c : rows.get(0).getDomainModel().getAllClasses()) {
+            classesInModel++;
+            String t = c.getSqlTableName();
+            if (t == null)
+                continue;
+            if (WriteColumnRules.deniedTables().contains(t)) {
+                markedInModel++;
+                if (declaredWhole == null) declaredWhole = c;
+                continue;
+            }
+            int cols = 0, denied = 0;
+            for (dev.webfx.stack.orm.domainmodel.DomainField f : c.getFields()) {
+                if (f.getSqlColumnName() == null) continue;
+                cols++;
+                if (WriteColumnRules.of(t, f.getSqlColumnName()).denied()) denied++;
+            }
+            // THE CASE THE RULE IS ABOUT: denied in part, so an "all columns denied" predicate would
+            // one day mark it and a declaration-reading one never will.
+            if (denied > 0 && denied < cols && (partlyDenied == null
+                    || denied > countDenied(partlyDenied)))
+                partlyDenied = c;
+        }
+        check("the declaration marks eleven of the model's classes: " + markedInModel
+              + " of " + classesInModel, markedInModel == 11 && classesInModel == 109);
+        check("and a class denied only in PART is not among them: "
+              + (partlyDenied == null ? "none found"
+                 : partlyDenied.getName() + " at " + countDenied(partlyDenied) + " columns"),
+              partlyDenied != null
+              && !WriteColumnRules.deniedTables().contains(partlyDenied.getSqlTableName()));
+        if (declaredWhole != null && partlyDenied != null) {
+            classes.getItems().setAll(List.of(declaredWhole, partlyDenied));
+            stage.getScene().getRoot().snapshot(null, null);
+            Map<String, ListCell<?>> banRows = cellsByName(classes);
+            ListCell<?> marked = banRows.get(declaredWhole.getName());
+            ListCell<?> unmarked = banRows.get(partlyDenied.getName());
+            check("both rows drew: " + banRows.keySet(), marked != null && unmarked != null);
+            if (marked != null && unmarked != null) {
+                Node markedSlot = rowOf(marked).getChildren().get(1);
+                Node unmarkedSlot = rowOf(unmarked).getChildren().get(1);
+                check("the padlock still leads, and the ban sits in the slot after it",
+                      rowOf(marked).getChildren().indexOf(glyphOf(marked)) == 0
+                      && markedSlot instanceof javafx.scene.layout.StackPane);
+                check("the declared class draws a ban there: " + declaredWhole.getName(),
+                      !WindowCheckSupport.svgOf(markedSlot).isEmpty());
+                check("the partly-denied class draws NOTHING there, though most of its columns are"
+                      + " denied: " + partlyDenied.getName(),
+                      WindowCheckSupport.svgOf(unmarkedSlot).isEmpty());
+                // THE SLOT'S OWN JOB. A glyph added only to marked rows would shift the name beside
+                // it, and 109 names that start at two different x are what the padlock's position
+                // note above exists to prevent.
+                check("and the names still start at one x, which is why the slot is kept even when"
+                      + " empty",
+                      Math.abs(nameOf(marked).localToScene(nameOf(marked).getBoundsInLocal()).getMinX()
+                               - nameOf(unmarked).localToScene(
+                                   nameOf(unmarked).getBoundsInLocal()).getMinX()) < 0.5);
+            }
+            classes.getItems().setAll(rows);
+            stage.getScene().getRoot().snapshot(null, null);
+            drawn = cellsByName(classes);
+        }
+
         section("A recycled cell carries nothing onto the next row");
         // THE ONE BUG A BACKGROUND INTRODUCES, and the reason the empty branch clears the style as
         // well as the graphic. A ListCell is reused down the list as it scrolls, so a red set on a
@@ -303,6 +370,16 @@ public final class DomainRowCheck {
 
     /** The class name: the FIRST label, the recorded answer being the last. Found by what it is, for
      *  the reason {@link #glyphOf} gives. */
+    /** How many of a class's real columns the write deny list names. */
+    private static int countDenied(DomainClass c) {
+        int denied = 0;
+        for (dev.webfx.stack.orm.domainmodel.DomainField f : c.getFields())
+            if (f.getSqlColumnName() != null
+                && WriteColumnRules.of(c.getSqlTableName(), f.getSqlColumnName()).denied())
+                denied++;
+        return denied;
+    }
+
     private static Label nameOf(ListCell<?> cell) {
         return labelsOf(cell).get(0);
     }
