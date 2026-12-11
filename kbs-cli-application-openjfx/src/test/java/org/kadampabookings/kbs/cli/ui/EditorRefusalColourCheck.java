@@ -14,12 +14,18 @@ import static org.kadampabookings.kbs.cli.ui.WindowCheckSupport.section;
  * <h3>The second half is the point</h3>
  *
  * <p>The first is easy to believe and easy to check. The second is a LIMIT, and limits are what get
- * quietly removed by somebody who thinks they are an oversight: a field name cannot be marked red
- * here, because the colourer holds one flat set of every field in the model and `name` belongs to a
- * dozen classes. Which class THIS `name` is reached through is not a question it can answer, so a
- * red field would be a guess — and this window's whole claim is that it does not guess about the
- * model. Asserted so that the day somebody wires fields up, they have to come and delete a check
- * that says why not.
+ * quietly removed by somebody who thinks they are an oversight.
+ *
+ * <p>It was first written because the colourer could not know: it held one flat set of every field in
+ * the model, `name` belongs to a dozen classes, and a red field would have been a guess. That reason
+ * EXPIRED when the colourer learnt to resolve a field against its statement's class — inside
+ * DqlColouring the owner of a resolved field is now known, which is what makes `name` on
+ * AllocationRule draw plain.
+ *
+ * <p>What keeps it true today is narrower and worth stating exactly, so nobody takes this check for a
+ * stale one: the decision made here is handed a Kind and the span's text, and not the class the span
+ * resolved against. Red fields are now a short piece of work rather than an impossible one — but they
+ * are work, not an oversight, and until it is done a field is never red.
  *
  * <h3>Why it reaches for a private method</h3>
  *

@@ -118,8 +118,9 @@ final class DqlSyntaxDecorator implements SyntaxDecorator {
         if (line == null || line.isEmpty())
             return paragraph.build();
         int at = 0;
+        String root = rootClassOf(model, index);
         for (DqlColouring.Span span :
-                DqlColouring.spans(line, vocabulary(), startsInsideBlockComment(model, index))) {
+                DqlColouring.spans(line, vocabulary(), startsInsideBlockComment(model, index), root)) {
             if (span.start() > at)
                 paragraph.addSegment(line.substring(at, span.start()), plainStyle());
             String text = line.substring(span.start(), span.end());
@@ -140,6 +141,41 @@ final class DqlSyntaxDecorator implements SyntaxDecorator {
      * line and keeping it right across edits — is the kind of bookkeeping that is wrong for a week
      * before anybody notices a line is the wrong colour.
      */
+    /**
+     * The class the fields on this line belong to, from the statement the line is part of.
+     *
+     * <p>A decorator is handed ONE LINE, and the {@code from} that says what the line is about may be
+     * on another: {@code select name} above {@code from AllocationRule} is two paragraphs and one
+     * question. So the statement is gathered first — blank lines are what separate statements in this
+     * editor, the same rule {@code StatementBlocks} applies to the text as a whole — and the root is
+     * read from that.
+     *
+     * <p>Costs a walk over the statement per line decorated, which is a few short lines of text; a
+     * decorator is asked only about paragraphs that changed, so this is a keystroke's worth of work on
+     * the statement being typed, not on the editor's whole contents.
+     */
+    private String rootClassOf(CodeTextModel model, int index) {
+        int first = index, last = index, count = model.size();
+        while (first > 0 && !isBlank(model, first - 1))
+            first--;
+        while (last + 1 < count && !isBlank(model, last + 1))
+            last++;
+        StringBuilder statement = new StringBuilder();
+        for (int i = first; i <= last; i++) {
+            if (i > first)
+                statement.append('\n');
+            String text = model.getPlainText(i);
+            if (text != null)
+                statement.append(text);
+        }
+        return DqlColouring.rootClassOf(statement.toString(), vocabulary());
+    }
+
+    private static boolean isBlank(CodeTextModel model, int index) {
+        String text = model.getPlainText(index);
+        return text == null || text.isBlank();
+    }
+
     private static boolean startsInsideBlockComment(CodeTextModel model, int index) {
         if (index <= 0)
             return false;
