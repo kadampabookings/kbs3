@@ -141,6 +141,41 @@ public class HistoryPanelCheck {
               note.getStyle().contains(Theme.muted()));
         Theme.DARK.set(false);
 
+        section("The filter narrows the list, and keeps saying what Clear would reach");
+        store.clear();
+        store.record(new StatementHistory.Entry(70L, "s", "bo", "u", "bo",
+            "select name from Organization order by name", List.of()), 100);
+        store.record(new StatementHistory.Entry(71L, "s", "bo", "u", "bo",
+            "select count(1) from Person", List.of()), 100);
+        store.record(new StatementHistory.Entry(72L, "s", "bo", "u", "bo",
+            "select organization.name from Event where id=2000", List.of()), 100);
+        refresh.invoke(app);
+        check("with no filter the whole history is shown", list.getItems().size() == 3);
+
+        javafx.scene.control.TextField filter =
+            (javafx.scene.control.TextField) WindowCheckSupport.field(app, "historyFilter");
+        filter.setText("Organization");
+        check("only the statements naming it survive", list.getItems().size() == 2);
+        check("and the one that does not is really gone", list.getItems().stream()
+              .noneMatch(e -> e.statement().contains("Person")));
+        // The second match is "organization.name" in lower case: typing a class name should find the
+        // hop through it as well as the select from it.
+        check("case is ignored, so a hop through it matches too", list.getItems().stream()
+              .anyMatch(e -> e.statement().contains("organization.name")));
+        filter.setText("oRGANIZATION");
+        check("typed in any case at all", list.getItems().size() == 2);
+
+        // THE ONE THAT MATTERS. A panel showing 2 rows with a Clear button over it must say what
+        // Clear would take, or the filter becomes a way to delete rows you had forgotten were there.
+        check("the note gives both numbers: " + note.getText(),
+              note.getText().contains("2 of 3") && note.getText().contains("all 3"));
+
+        filter.setText("no statement says this");
+        check("a filter matching nothing empties the list rather than ignoring itself",
+              list.getItems().isEmpty());
+        filter.setText("");
+        check("and clearing the filter brings every row back", list.getItems().size() == 3);
+
         section("A narrow panel eats the text, never the buttons");
         // The panel used to stop narrowing while the statement was already clipped and the buttons
         // were cut off behind a horizontal scrollbar -- it was wide BECAUSE its contents did not fit.

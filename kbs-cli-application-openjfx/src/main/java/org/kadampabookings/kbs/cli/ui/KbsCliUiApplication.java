@@ -193,6 +193,7 @@ public final class KbsCliUiApplication extends Application {
     private final ListView<StatementHistory.Entry> historyList = new ListView<>();
 
     private Label historyNote;
+    private TextField historyFilter;
 
     private javafx.scene.Node historyPanel;
 
@@ -7641,7 +7642,11 @@ public final class KbsCliUiApplication extends Application {
             // file's only deletion path do nothing, silently, while rows sat on disk. The count in the
             // question would understate what goes, too.
             refreshHistory();
-            int kept = historyList.getItems().size();
+            // THE FILE'S COUNT, not the list's. The list shows what survived the filter, and a
+            // confirmation reading "forget all 2" in front of a button that deletes 97 would be the
+            // one lie this dialog cannot afford -- it is the only irreversible thing in the panel.
+            int kept = statementHistory.load().size();
+            int hidden = kept - historyList.getItems().size();
             if (kept == 0) {
                 status.setText("The history is empty — there is nothing to clear.");
                 return;
@@ -7651,7 +7656,9 @@ public final class KbsCliUiApplication extends Application {
             javafx.scene.control.Alert confirm = new javafx.scene.control.Alert(
                 javafx.scene.control.Alert.AlertType.CONFIRMATION,
                 "Forget all " + kept + " statement" + (kept == 1 ? "" : "s") + " in the history,"
-                + " along with the values bound to them?\n\nThis deletes the file. It cannot be undone.",
+                + " along with the values bound to them?"
+                + (hidden > 0 ? "\n\nThat includes " + hidden + " the filter is hiding." : "")
+                + "\n\nThis deletes the file. It cannot be undone.",
                 javafx.scene.control.ButtonType.CANCEL, javafx.scene.control.ButtonType.OK);
             confirm.setHeaderText("Clear the whole history");
             confirm.setOnShowing(e2 -> Theme.applyOnce(confirm.getDialogPane().getScene()));
@@ -7668,7 +7675,23 @@ public final class KbsCliUiApplication extends Application {
         historyList.setPlaceholder(new Label("Nothing has been run from this window yet."));
         VBox.setVgrow(historyList, Priority.ALWAYS);
 
-        HBox head = new HBox(8, clearAll);
+        historyFilter = new TextField();
+        historyFilter.setPromptText("filter statements…");
+        historyFilter.setTooltip(new Tooltip(
+            "Shows only the statements containing what you type, ignoring case.\n\n"
+            + "The STATEMENT TEXT — a class, a field, a literal. Not the caller or the server: those"
+            + " are short words that occur inside statements too, and a filter that quietly matched"
+            + " both would hide rows for a reason you could not see."));
+        // It must give way like everything else in this panel, or the search box becomes the new
+        // reason the divider will not travel.
+        historyFilter.setMinWidth(0);
+        HBox.setHgrow(historyFilter, Priority.ALWAYS);
+        historyFilter.textProperty().addListener((o, was, is) -> refreshHistory());
+
+        // Same preference as a row: the control keeps its size and the typing room gives way, so a
+        // narrow panel never leaves the only button that empties this file half off the edge.
+        clearAll.setMinWidth(Region.USE_PREF_SIZE);
+        HBox head = new HBox(8, historyFilter, clearAll);
         head.setAlignment(Pos.CENTER_LEFT);
         VBox box = new VBox(8, head, historyNote, historyList);
         box.setPadding(new Insets(10));
@@ -7681,13 +7704,23 @@ public final class KbsCliUiApplication extends Application {
         if (historyNote == null)
             return;
         List<StatementHistory.Entry> entries = statementHistory.load();
-        historyList.getItems().setAll(entries);
+        String wanted = historyFilter == null || historyFilter.getText() == null
+            ? "" : historyFilter.getText().trim().toLowerCase();
+        List<StatementHistory.Entry> shown = wanted.isEmpty() ? entries
+            : entries.stream().filter(e -> e.statement().toLowerCase().contains(wanted)).toList();
+        historyList.getItems().setAll(shown);
         int limit = layout.statementHistoryLimit();
         historyNote.setText(entries.isEmpty()
             ? "The last " + limit + " statements are kept, with the values bound to them, in "
               + StatementHistory.FILE_NAME + " beside this window's other settings."
-            : entries.size() + " of the last " + limit + " kept. The values bound to each are kept"
-              + " too, so a repeat is a repeat — which is why Clear is here.");
+            : wanted.isEmpty()
+              ? entries.size() + " of the last " + limit + " kept. The values bound to each are kept"
+                + " too, so a repeat is a repeat — which is why Clear is here."
+              // BOTH NUMBERS WHILE FILTERING. A panel showing 2 rows out of 97 with a Clear button
+              // over it must say what Clear would reach, or the filter becomes a way to delete 95
+              // rows you had forgotten were there.
+              : shown.size() + " of " + entries.size() + " shown. Clear still removes all "
+                + entries.size() + ", filtered or not.");
         historyNote.setStyle("-fx-text-fill: " + Theme.muted() + ";");
     }
 
