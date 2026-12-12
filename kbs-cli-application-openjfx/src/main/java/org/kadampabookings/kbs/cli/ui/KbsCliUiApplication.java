@@ -170,6 +170,18 @@ public final class KbsCliUiApplication extends Application {
     private volatile boolean anonymousCaller;
 
     /**
+     * The band around the pad, carrying the colour of the server a statement would be sent to.
+     *
+     * <p>A container rather than a border on the editor, for the reason given where it is built: a
+     * tight saturated frame on a text input reads as "invalid input", which is a meaning this window
+     * already spends red on.
+     */
+    private StackPane serverBand;
+
+    /** The pad itself -- caller row, editor, buttons -- which takes the wash of the server's kind. */
+    private VBox serverPanel;
+
+    /**
      * Says which KIND of server everything here would be sent to -- the word beside the server box.
      *
      * <p>A field rather than a local because the word changes: it is the part of the server mark that
@@ -1245,11 +1257,23 @@ public final class KbsCliUiApplication extends Application {
         // An HBox aligns TOP_LEFT by default, which left the result note floating above the buttons
         // rather than reading as their answer.
         runRow.setAlignment(Pos.CENTER_LEFT);
-        VBox top = new VBox(6, callerRow, statementBox, runRow);
+        // THE BAND, not a border on the editor. A saturated frame drawn tight around a text input is
+        // the universal idiom for "this input is invalid" -- and in this window red already has that
+        // job, marking a class or column the caller may not read and a refusal in the status bar. A
+        // band in the chrome says environment instead, which is where environment belongs, and it adds
+        // presence without putting one pixel of colour behind the text the editor's measured contrast
+        // ratios depend on.
+        serverBand = new StackPane(statementBox);
+        // THE WHOLE PAD takes the wash: the caller row, the editor's surround and the Run/Analyze row.
+        // Asked for on 2026-12-12 after a band round the editor alone proved too easy to not notice.
+        serverPanel = new VBox(6, callerRow, serverBand, runRow);
+        VBox top = serverPanel;
         top.setPadding(new Insets(10));
         // The editor takes whatever the bar gives the top half; the caller row and the buttons keep their
-        // own height, so dragging down grows the place you type rather than the space around it.
-        VBox.setVgrow(statementBox, Priority.ALWAYS);
+        // own height, so dragging down grows the place you type rather than the space around it. On the
+        // BAND now, because the band is what the VBox lays out -- left on the editor it would have grown
+        // a child whose parent kept its own height, and the pad would have stopped filling the pane.
+        VBox.setVgrow(serverBand, Priority.ALWAYS);
         // Two lines' worth. The bar can be dragged to the top, and an editor shrunk to nothing would have
         // no handle of its own to come back from -- unlike the browser, which has its own button.
         statementBox.setMinHeight(40);
@@ -6740,7 +6764,6 @@ public final class KbsCliUiApplication extends Application {
     }
 
     private void restyleChrome() {
-        styleServerMark();
         restyleResultBar();
         restyleToolBar();
         styleTools();
@@ -6758,6 +6781,9 @@ public final class KbsCliUiApplication extends Application {
         // A refusal already on screen keeps the colours it was drawn in, so it is re-stated here --
         // otherwise the one red thing in the window stays light-theme red on a dark bar.
         styleStatus();
+        // LAST: it re-states the caret line's ink, which restyleMutedLabels above has just set to the
+        // value that does not survive the wash.
+        styleServerMark();
     }
 
     /**
@@ -6781,8 +6807,21 @@ public final class KbsCliUiApplication extends Application {
             return;
         ServerEnvironment environment = ServerEnvironment.of(serverBox.getEditor().getText());
         String colour = Theme.serverFrame(environment);
-        statementBox.setStyle("-fx-border-color: " + colour + "; -fx-border-width: "
-                              + Theme.serverFrameWidth(environment) + "; -fx-border-radius: 3;");
+        if (serverPanel != null)
+            serverPanel.setStyle("-fx-background-color: " + Theme.serverPanel(environment) + ";");
+        // The one muted thing standing ON the wash. Re-stated here rather than in restyleMutedLabels,
+        // which cannot know which server the pad points at; styleServerMark runs after it.
+        if (caretPosition != null)
+            caretPosition.setStyle("-fx-text-fill: " + Theme.mutedOnServerPanel() + ";");
+        if (serverBand != null) {
+            double width = Theme.serverFrameWidth(environment);
+            serverBand.setStyle("-fx-background-color: " + colour + "; -fx-background-radius: 3;");
+            // The band IS the padding: the editor sits inside it, so the colour shows as a margin all
+            // round and nowhere else. Production's wider band is the channel that survives a reader who
+            // cannot tell the two colours apart; the few pixels the editor gives up for it are the
+            // cheapest thing in this window.
+            serverBand.setPadding(new Insets(width));
+        }
         serverLabel.setText(environment == ServerEnvironment.UNKNOWN ? "server" : environment.label());
         // The word takes the frame's colour only when there IS one. On UNKNOWN the frame is the ordinary
         // hairline, and a label painted hairline-grey would be the least readable thing in the row.

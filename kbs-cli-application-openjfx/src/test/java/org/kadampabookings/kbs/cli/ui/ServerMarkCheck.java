@@ -42,6 +42,14 @@ public class ServerMarkCheck {
         // the one control it writes into supplied here.
         Label serverLabel = new Label("server");
         WindowCheckSupport.set(app, "serverLabel", serverLabel);
+        // The band the pad sits in, which in the window wraps the editor. Supplied here for the same
+        // reason the label is: start() builds them, and start() wants a Stage.
+        javafx.scene.layout.StackPane band = new javafx.scene.layout.StackPane();
+        WindowCheckSupport.set(app, "serverBand", band);
+        javafx.scene.layout.VBox panel = new javafx.scene.layout.VBox();
+        WindowCheckSupport.set(app, "serverPanel", panel);
+        Label caret = new Label("Ln 1, Col 1");
+        WindowCheckSupport.set(app, "caretPosition", caret);
         ComboBox<?> serverBox = (ComboBox<?>) WindowCheckSupport.field(app, "serverBox");
         Method mark = KbsCliUiApplication.class.getDeclaredMethod("styleServerMark");
         mark.setAccessible(true);
@@ -61,18 +69,60 @@ public class ServerMarkCheck {
         say(serverBox, "wss://a-host-nobody-listed.example.org", mark, app);
         check("it is named production", "PRODUCTION".equals(serverLabel.getText()));
 
-        section("The frame draws it too, and production draws THICKER");
+        section("The band draws it too, and production draws WIDER");
         say(serverBox, "wss://kadampabookings.org:443", mark, app);
         String production = frameOf(app);
         double productionWidth = widthOf(app);
         say(serverBox, "wss://staging.kadampabookings.org:443", mark, app);
         String staging = frameOf(app);
         double stagingWidth = widthOf(app);
-        check("the two frames are different colours", !production.equals(staging));
-        check("production is the thicker of the two", productionWidth > stagingWidth);
+        check("the two bands are different colours", !production.equals(staging));
+        check("production is the wider of the two", productionWidth > stagingWidth);
         say(serverBox, "", mark, app);
-        check("an empty box gets the ordinary hairline, not a warning frame",
+        check("an empty box gets the ordinary hairline, not a warning band",
               frameOf(app).equals(Theme.hairline()));
+        // The band is a MARGIN: the editor sits inside it. If the editor ever carried the colour
+        // itself the text's measured contrast ratios would be measuring the wrong background.
+        check("the editor itself is left unpainted, so nothing is drawn behind the text",
+              !((javafx.scene.Node) WindowCheckSupport.field(app, "statementBox")).getStyle()
+                  .contains("-fx-background-color"));
+        check("and the band holds the editor, rather than sitting beside it",
+              band.getChildren().isEmpty() || band.getChildren().get(0)
+                  == WindowCheckSupport.field(app, "statementBox"));
+
+        section("The whole pad takes the wash, not just the band");
+        say(serverBox, "wss://kadampabookings.org:443", mark, app);
+        check("the pad is washed", panel.getStyle().contains("rgba("));
+        String washed = panel.getStyle();
+        say(serverBox, "wss://staging.kadampabookings.org:443", mark, app);
+        check("and a different server washes it differently", !panel.getStyle().equals(washed));
+        say(serverBox, "", mark, app);
+        check("an empty box leaves the pad alone",
+              panel.getStyle().contains("transparent"));
+
+        section("The text standing ON the wash still reads");
+        // The constraint that set the wash's strength. The dark panel's ordinary muted ink is 4.63:1
+        // on the bare panel, so a wash obvious enough to be worth having takes the caret line under
+        // 4.5:1 -- 3.73:1 under staging. Asserted against the composited wash, in both themes, because
+        // this is the number a later "let's make it a bit stronger" would quietly break.
+        for (boolean dark : new boolean[]{false, true}) {
+            Theme.DARK.set(dark);
+            String base = dark ? "#3c3f41" : "#f4f4f4";     // the themes' own panel colours
+            check((dark ? "dark" : "light") + ": the caret line reads on the bare pad",
+                  contrast(Theme.mutedOnServerPanel(), base) >= 4.5);
+            for (ServerEnvironment e : new ServerEnvironment[]{ServerEnvironment.PRODUCTION,
+                                                               ServerEnvironment.STAGING,
+                                                               ServerEnvironment.LOCAL}) {
+                double onWash = contrast(Theme.mutedOnServerPanel(), over(Theme.serverFrame(e), base, 0.12));
+                check((dark ? "dark" : "light") + ": the caret line reads on the "
+                      + e.name().toLowerCase() + " wash, at " + String.format("%.2f", onWash) + ":1",
+                      onWash >= 4.5);
+            }
+            check((dark ? "dark" : "light") + ": the wash is the band's own colour, not a second red",
+                  Theme.serverPanel(ServerEnvironment.PRODUCTION)
+                      .contains(rgbOf(Theme.serverFrame(ServerEnvironment.PRODUCTION))));
+        }
+        Theme.DARK.set(false);
 
         section("And they differ WITHOUT their hue, in both themes");
         // The channel that survives a red-green deficiency, measured rather than hoped for. 1.5:1 is
@@ -106,13 +156,16 @@ public class ServerMarkCheck {
     }
 
     private static String frameOf(KbsCliUiApplication app) throws Exception {
-        String style = ((javafx.scene.Node) WindowCheckSupport.field(app, "statementBox")).getStyle();
-        return between(style, "-fx-border-color:", ";");
+        javafx.scene.layout.StackPane band =
+            (javafx.scene.layout.StackPane) WindowCheckSupport.field(app, "serverBand");
+        return between(band.getStyle(), "-fx-background-color:", ";");
     }
 
+    /** How much of the band shows round the editor, which is its padding. */
     private static double widthOf(KbsCliUiApplication app) throws Exception {
-        String style = ((javafx.scene.Node) WindowCheckSupport.field(app, "statementBox")).getStyle();
-        return Double.parseDouble(between(style, "-fx-border-width:", ";"));
+        javafx.scene.layout.StackPane band =
+            (javafx.scene.layout.StackPane) WindowCheckSupport.field(app, "serverBand");
+        return band.getPadding().getTop();
     }
 
     private static String between(String style, String key, String end) {
@@ -122,6 +175,21 @@ public class ServerMarkCheck {
         from += key.length();
         int to = style.indexOf(end, from);
         return (to < 0 ? style.substring(from) : style.substring(from, to)).trim();
+    }
+
+    /** The colour an alpha wash actually becomes once it is composited over the panel behind it. */
+    private static String over(String wash, String base, double alpha) {
+        javafx.scene.paint.Color w = javafx.scene.paint.Color.web(wash), b = javafx.scene.paint.Color.web(base);
+        return String.format("#%02X%02X%02X",
+            Math.round((w.getRed() * alpha + b.getRed() * (1 - alpha)) * 255),
+            Math.round((w.getGreen() * alpha + b.getGreen() * (1 - alpha)) * 255),
+            Math.round((w.getBlue() * alpha + b.getBlue() * (1 - alpha)) * 255));
+    }
+
+    private static String rgbOf(String hex) {
+        javafx.scene.paint.Color c = javafx.scene.paint.Color.web(hex);
+        return String.format("%d, %d, %d", Math.round(c.getRed() * 255),
+            Math.round(c.getGreen() * 255), Math.round(c.getBlue() * 255));
     }
 
     /** WCAG relative luminance contrast, the same arithmetic the colours were chosen with. */

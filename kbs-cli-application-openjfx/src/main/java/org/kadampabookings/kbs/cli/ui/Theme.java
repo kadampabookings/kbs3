@@ -388,6 +388,50 @@ final class Theme {
         };
     }
 
+    /**
+     * The wash over the whole pad -- the caller row, the editor's surround and the Run/Analyze row --
+     * so the environment is ambient rather than a detail at one edge.
+     *
+     * <h3>Twelve per cent, and the ceiling is text</h3>
+     *
+     * <p>Derived from {@link #serverFrame} rather than stated, so the wash and the band cannot drift
+     * into two different reds. Expressed with an alpha so it composites over whatever the theme puts
+     * behind it, instead of assuming a panel colour that a later theme change would falsify silently.
+     *
+     * <p>The alpha is set by the dimmest text standing on it. The dark panel's muted ink measures
+     * 4.63:1 on #3c3f41 -- already within a tenth of the 4.5:1 WCAG asks of body text -- so a wash
+     * strong enough to be obvious takes it under: at 12% the caret line would read 4.36:1 in the
+     * production wash and 3.73:1 in the staging one. That is why {@link #mutedOnServerPanel} exists,
+     * and the pair is measured together: 12% with that lifted ink is 4.55:1 at worst.
+     *
+     * <h3>What this channel does NOT carry</h3>
+     *
+     * <p>A wash is a HUE shift at nearly equal luminance -- 1.06:1 for production against the bare
+     * panel -- so to a reader who cannot separate the hues it is not there at all. That is deliberate
+     * and it is why it was added to the band and the word rather than instead of them. Making it
+     * carry its own weight would mean a luminance step big enough to drag every control on the pad
+     * with it.
+     */
+    static String serverPanel(ServerEnvironment environment) {
+        if (environment == ServerEnvironment.UNKNOWN)
+            return "transparent";
+        Color c = Color.web(serverFrame(environment));
+        return String.format("rgba(%d, %d, %d, 0.12)",
+            Math.round(c.getRed() * 255), Math.round(c.getGreen() * 255), Math.round(c.getBlue() * 255));
+    }
+
+    /**
+     * The muted ink for text standing on a washed pad -- in practice the caret line.
+     *
+     * <p>Lifted in the dark theme only, where {@link #muted}'s #a6acb2 is 4.63:1 on the bare panel and
+     * falls to 3.73:1 under the staging wash. #B8BEC4 holds 4.55:1 across all three washes AND on the
+     * bare panel, so one value serves whether the pad is washed or not and nothing flickers as the
+     * server changes. The light theme needs no lift: #555555 is 5.58:1 at worst under a wash.
+     */
+    static String mutedOnServerPanel() {
+        return DARK.get() ? "#B8BEC4" : muted();
+    }
+
     /** Production draws thicker, so the difference survives a reader who cannot see the colour. */
     static double serverFrameWidth(ServerEnvironment environment) {
         return environment.dangerous() ? 3 : environment == ServerEnvironment.UNKNOWN ? 1 : 1.5;
