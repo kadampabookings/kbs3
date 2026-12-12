@@ -652,6 +652,36 @@ public final class KbsCliUiApplication extends Application {
          */
         final javafx.scene.control.TextArea statementView = new javafx.scene.control.TextArea();
 
+        /**
+         * The identity line, kept OUT of the coloured statement.
+         *
+         * <p>"anonymous — a signed-out visitor · wss://…" is prose, and prose fed to a DQL decorator is
+         * lexed as DQL: a host name becomes a path of identifiers, "no session" becomes two unknown
+         * words. Worse, this is the line the whole window is arranged around — a result read as
+         * somebody else's is the failure it exists to prevent — and it should not be made to look like
+         * part of the query it labels.
+         */
+        final Label statementWho = new Label();
+
+        /**
+         * The statement itself, in the same control as the pad and the probe preview.
+         *
+         * <p>What a result came from IS DQL, and the class and field names in it are the thing being
+         * read — which class, which hop, which column. Plain text was the one place left in this window
+         * where a statement was shown without the colours that make it legible.
+         *
+         * <p><b>No refusal red here, deliberately.</b> The editor's red is a PREDICTION: this caller
+         * will be refused that name. A result tab has the answer underneath it, so red over a statement
+         * that returned eighteen hundred rows would contradict the rows. The decorator's refusal
+         * predicates are therefore left at their default of "never", which is what makes this syntax
+         * colouring and not a verdict.
+         */
+        final DqlEditor statementCode = new DqlEditor(KbsDataSource.ID, "");
+
+        /** The identity over the statement, whichever form the statement takes. */
+        private final javafx.scene.layout.VBox statementStrip =
+            new javafx.scene.layout.VBox(statementWho);
+
         private final BorderPane planPane;
         private final BorderPane holder = new BorderPane();
 
@@ -868,6 +898,16 @@ public final class KbsCliUiApplication extends Application {
             planPane = new BorderPane(capturePane);
             planPane.setTop(captureHeader);
             statementView.setEditable(false);
+            // The probe preview's recipe, for the same reason it has one: a statement to READ, in the
+            // editor's own colours, that cannot be typed into and does not take focus from the grid.
+            statementCode.setEditable(false);
+            statementCode.setHighlightCurrentParagraph(false);
+            statementCode.setFocusTraversable(false);
+            // NOT wrapped: a statement's lines are its own, and a wrapped line is a lie about where the
+            // line ended. The same judgement the TextArea above makes for the same text.
+            statementCode.setWrapText(false);
+            statementWho.setWrapText(true);
+            statementWho.setPadding(new Insets(4, 8, 2, 8));
             // Re-measured when the strip's width changes, because how many lines WRAPPED prose takes is
             // a fact about the window, not about the text. A statement is not re-measured: its lines are
             // its own and no width changes them.
@@ -894,14 +934,26 @@ public final class KbsCliUiApplication extends Application {
             // window is arranged to prevent, so the identity is the first line and the statement is
             // under it.
             String who = origin.describe();
-            String text = who.isEmpty() ? statement : who + "\n" + statement;
-            statementView.setText(text);
-            // Monospace is for a statement, where column alignment carries meaning and a wrapped line is
-            // a lie about where the line ended. Prose wants neither.
-            statementView.setWrapText(!statementIsExecutable);
-            statementView.setStyle(statementIsExecutable ? "-fx-font-family: monospace" : "");
-            sizeStatement();
-            holder.setTop(showing && !text.isBlank() ? statementView : null);
+            statementWho.setText(who);
+            statementWho.setManaged(!who.isEmpty());
+            statementWho.setVisible(!who.isEmpty());
+            // TWO FORMS, AND ONLY ONE OF THEM IS DQL. A write run puts prose here -- "write-sweep --
+            // every class in the model asked what fo may write" -- and prose lexed as DQL is a line of
+            // arbitrary words in field amber. Executable statements get the editor; prose keeps the
+            // wrapped text area it always had.
+            if (statementIsExecutable) {
+                statementCode.setText(statement);
+                sizeStatementCode();
+                statementStrip.getChildren().setAll(statementWho, statementCode);
+            } else {
+                statementView.setText(statement);
+                statementView.setWrapText(true);
+                statementView.setStyle("");
+                sizeStatement();
+                statementStrip.getChildren().setAll(statementWho, statementView);
+            }
+            boolean blank = who.isBlank() && statement.isBlank();
+            holder.setTop(showing && !blank ? statementStrip : null);
         }
 
         /**
@@ -918,6 +970,34 @@ public final class KbsCliUiApplication extends Application {
                 ? text.split("\n", -1).length
                 : wrappedLines(text, statementView.getWidth() - 24, statementView.getFont());
             statementView.setPrefRowCount(Math.min(5, Math.max(1, lines)));
+        }
+
+        /**
+         * The same five-line cap for the coloured statement, measured rather than guessed.
+         *
+         * <p>The editor has no row count, so the height is lines × the font's own line height. Measured
+         * from the font in use, because the size follows the spinner: a constant right for 13pt clips
+         * its last line at 16. Longer statements scroll, as they did in the text area — the cap is
+         * there so a twenty-line statement does not leave no room for the answer it labels.
+         */
+        private void sizeStatementCode() {
+            javafx.scene.text.Text ruler = new javafx.scene.text.Text("X");
+            ruler.setFont(statementCode.getFont());
+            double lineHeight = Math.max(12, ruler.getLayoutBounds().getHeight());
+            int lines = Math.min(5, Math.max(1, statementCode.getText().split("\n", -1).length));
+            statementCode.setPrefHeight(lines * lineHeight + 12);
+        }
+
+        /** Re-paints the statement after a theme flip, as every other coloured thing here is. */
+        void refreshStatementColours() {
+            if (statementIsExecutable && !statementCode.getText().isEmpty())
+                statementCode.refreshColours();
+        }
+
+        /** The font size follows the spinner, as the pad and the probe preview do. */
+        void setStatementFontSize(int points) {
+            statementCode.setFontSize(points);
+            sizeStatementCode();
         }
 
         void showRows() {
@@ -1352,8 +1432,12 @@ public final class KbsCliUiApplication extends Application {
             // would be hardest to see. refresh() re-runs updateItem for every visible cell, which is the
             // only thing that re-asks Theme.
             for (javafx.scene.control.Tab each : results.getTabs())
-                if (each.getUserData() instanceof ResultView view)
+                if (each.getUserData() instanceof ResultView view) {
                     view.table.refresh();
+                    // And the statement above it, which is painted from Theme exactly as the pad is.
+                    // Left out, a pinned tab keeps the other theme's palette over the new background.
+                    view.refreshStatementColours();
+                }
         });
         stage.setScene(scene);
         stage.show();
@@ -2925,6 +3009,11 @@ public final class KbsCliUiApplication extends Application {
         font.valueProperty().addListener((o, was, points) -> {
             statementBox.setFontSize(points);
             probePreview.setFontSize(points);
+            // Every result tab's statement too: they are the same control, and a strip left at the old
+            // size next to a resized pad is the kind of thing nobody reports and everybody squints at.
+            for (javafx.scene.control.Tab each : results.getTabs())
+                if (each.getUserData() instanceof ResultView view)
+                    view.setStatementFontSize(points);
             layout.saveEditorFontSize(points);
         });
 
@@ -7819,6 +7908,10 @@ public final class KbsCliUiApplication extends Application {
      */
     private ResultView addView() {
         ResultView view = new ResultView();
+        // AT BIRTH, not only when the spinner next moves. A tab opened after the size was changed
+        // would otherwise show its statement at the default while the pad above it is at 17 -- and
+        // the setting is remembered, so it would be wrong from the first tab of every session.
+        view.setStatementFontSize(layout.editorFontSize());
         view.showStatement(showStatement.isSelected());
         retitle(view);
         // Dark until something lands, as Copy is. Set here as well as in showCurrentView, because the
