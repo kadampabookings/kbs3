@@ -31,7 +31,7 @@ import java.util.Map;
 public final class WriteSweep {
 
     /** One question: this class, this verb. */
-    public record Step(String entity, Verb verb, Target target) {
+    public record Step(String entity, Verb verb, Target target, String column) {
 
         /**
          * What the step writes, since the verdict belongs to the COLUMN and not only to the table.
@@ -55,11 +55,26 @@ public final class WriteSweep {
         public enum Target { COLUMN, FLAG }
 
         /** The ordinary probe, which is what every caller that does not say otherwise means. */
-        public Step(String entity, Verb verb) { this(entity, verb, Target.COLUMN); }
+        public Step(String entity, Verb verb) { this(entity, verb, Target.COLUMN, null); }
 
+        /** A step whose column is worked out when the probe is built. */
+        public Step(String entity, Verb verb, Target target) { this(entity, verb, target, null); }
+
+        /**
+         * What a report shows, and for a flag that MUST include the column.
+         *
+         * <p>The first version of the flag step printed only " (flag)". A sweep on staging on
+         * 2026-12-12 came back with sixty such rows, of which exactly one could be read: the
+         * FrontendAccount row, because a check pins its column to {@code backoffice}. "UPDATE Rate
+         * (flag) allowed" says nothing at all without knowing which flag -- and this file's own factory
+         * argues the point in its header: the verdict belongs to the field, not only to the entity. A
+         * report that drops the field implies the answer covers them all.
+         */
         @Override
         public String toString() {
-            return verb + " " + entity + (target == Target.FLAG ? " (flag)" : "");
+            if (target != Target.FLAG)
+                return verb + " " + entity;
+            return verb + " " + entity + (column == null ? "" : "." + column) + " (flag)";
         }
     }
 
@@ -150,8 +165,9 @@ public final class WriteSweep {
             // that sets a single boolean and leaves every other NOT NULL column empty fails on the
             // constraint, which the ordinary insert probe already measures, and a delete names no
             // column at all. So a flag step is an update or it is nothing.
-            if (WriteProbeFactory.flagProbeFor(domainClass, 1) != null)
-                steps.add(new Step(domainClass.getName(), Verb.UPDATE, Step.Target.FLAG));
+            String flag = WriteProbeFactory.flagColumnOf(domainClass);
+            if (flag != null)
+                steps.add(new Step(domainClass.getName(), Verb.UPDATE, Step.Target.FLAG, flag));
             else if (declined != null) {
                 String why = WriteProbeFactory.flagRefusalFor(domainClass);
                 if (why != null)

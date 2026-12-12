@@ -92,7 +92,9 @@ public final class WriteProbeFactory {
      */
     public static WriteProbe sweepProbe(DomainClass domainClass, WriteSweep.Step step, Integer visibleRow) {
         if (step.target() == WriteSweep.Step.Target.FLAG)
-            return visibleRow == null ? null : flagProbeFor(domainClass, visibleRow);
+            // The step's own column, not a fresh choice: what a report shows and what the statement
+            // writes are then the same string by construction, and cannot drift apart.
+            return visibleRow == null ? null : flagProbeFor(domainClass, step.column(), visibleRow);
         return sweepProbe(domainClass, step.verb(), visibleRow);
     }
 
@@ -125,7 +127,28 @@ public final class WriteProbeFactory {
      *                 answer vacuously, and this tool records an allow as an allow
      */
     public static WriteProbe flagProbeFor(DomainClass domainClass, int targetId) {
+        return flagProbeFor(domainClass, null, targetId);
+    }
+
+    /** The name of the flag this class would be asked about, or null when it has none. */
+    public static String flagColumnOf(DomainClass domainClass) {
         DomainField field = undeclaredFlagField(domainClass);
+        return field == null ? null : field.getName();
+    }
+
+    /**
+     * The same, writing a NAMED flag: the one the plan recorded.
+     *
+     * <p>The name is checked rather than trusted. A plan built before the deny list grew could name a
+     * column no client may write any more, and a probe that wrote it anyway would be asking a question
+     * the planner never meant to ask. So a named column has to pass the same test the chooser applies;
+     * one that does not yields no probe, which the sweep reports as a step it could not build.
+     *
+     * @param column the flag to write, or null to choose one
+     */
+    public static WriteProbe flagProbeFor(DomainClass domainClass, String column, int targetId) {
+        DomainField field = column == null ? undeclaredFlagField(domainClass)
+                                           : eligibleFlagNamed(domainClass, column);
         if (field == null)
             return null;
         String name = domainClass.getName();
@@ -156,15 +179,29 @@ public final class WriteProbeFactory {
      * set, and a probe that wrote false could be allowed for being harmless.
      */
     private static DomainField undeclaredFlagField(DomainClass domainClass) {
+        return firstField(domainClass, eligibleFlag(domainClass));
+    }
+
+    /** The named field, but only if it would have been eligible anyway. */
+    private static DomainField eligibleFlagNamed(DomainClass domainClass, String column) {
         if (domainClass == null)
             return null;
-        String table = domainClass.getSqlTableName();
+        java.util.function.Predicate<DomainField> eligible = eligibleFlag(domainClass);
+        for (DomainField field : domainClass.getFields())
+            if (field != null && column.equals(field.getName()) && field.isPersistent()
+                && field.getSqlColumnName() != null && eligible.test(field))
+                return field;
+        return null;
+    }
+
+    /** Boolean, not a foreign key, and on no deny the server has already declared. */
+    private static java.util.function.Predicate<DomainField> eligibleFlag(DomainClass domainClass) {
+        String table = domainClass == null ? null : domainClass.getSqlTableName();
         if (table == null || WriteColumnRules.deniedTables().contains(table))
-            return null;
-        return firstField(domainClass, field ->
-            field.getForeignClass() == null
+            return field -> false;
+        return field -> field.getForeignClass() == null
             && Types.isBooleanType(typeOf(field))
-            && WriteColumnRules.of(table, field.getSqlColumnName()).rule() == WriteColumnRules.Rule.NONE);
+            && WriteColumnRules.of(table, field.getSqlColumnName()).rule() == WriteColumnRules.Rule.NONE;
     }
 
     /**

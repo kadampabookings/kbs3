@@ -137,9 +137,34 @@ public class SweepProbeCheck {
         check("the two-argument step is still the ordinary one",
               new WriteSweep.Step("Person", WriteProbe.Verb.UPDATE).target()
                   == WriteSweep.Step.Target.COLUMN);
-        check("FrontendAccount's flag step is in the plan",
+        check("FrontendAccount's flag step is in the plan, and it names backoffice",
               plan.contains(new WriteSweep.Step("FrontendAccount", WriteProbe.Verb.UPDATE,
-                                                WriteSweep.Step.Target.FLAG)));
+                                                WriteSweep.Step.Target.FLAG, "backoffice")));
+        check("a flag step reads as the column it writes: "
+              + plan.stream().filter(st -> st.target() == WriteSweep.Step.Target.FLAG)
+                    .map(Object::toString).findFirst().orElse("—"),
+              plan.stream().filter(st -> st.target() == WriteSweep.Step.Target.FLAG)
+                  .allMatch(st -> st.column() != null
+                                  && st.toString().contains("." + st.column() + " (flag)")));
+
+        section("What the report shows is what the statement writes");
+        // The two had no reason to agree while the step carried no column and the probe chose its own.
+        // Now the step's column IS the probe's, and this is what holds them together.
+        int mismatched = 0;
+        for (WriteSweep.Step st : plan) {
+            if (st.target() != WriteSweep.Step.Target.FLAG)
+                continue;
+            WriteProbe p = WriteProbeFactory.sweepProbe(classOf(classes, st.entity()), st, 4242);
+            if (p == null || !p.statement().contains("set " + st.column() + "="))
+                mismatched++;
+        }
+        check("every flag step in the plan sends a statement writing the column it shows: "
+              + (flags - mismatched) + " of " + flags, mismatched == 0);
+        check("a step naming a column the deny list covers builds nothing, rather than writing"
+              + " something else instead",
+              account == null || WriteProbeFactory.flagProbeFor(account, "admin", 4242) == null);
+        check("and so does one naming a column that is not a flag at all",
+              account == null || WriteProbeFactory.flagProbeFor(account, "lang", 4242) == null);
 
         section("How many questions this recovers");
         int inserts = 0;
