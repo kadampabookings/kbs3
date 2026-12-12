@@ -94,7 +94,9 @@ public final class WriteColumnRules {
         "money_account",         // MoneyAccount
         "money_transfer",        // MoneyTransfer
         "person",                // Person
-        "smtp_account"           // SmtpAccount
+        "person_account_move",   // PersonAccountMove — the account change log, written by the server
+        "smtp_account",          // SmtpAccount
+        "video"                  // Video
     );
 
     /** Columns refused on a table a client may otherwise write. */
@@ -126,7 +128,10 @@ public final class WriteColumnRules {
             "error",
             "magic_link_id",
             "transmission_date",
-            "transmitted")
+            "transmitted"),
+        // Site
+        "site", Set.of(
+            "asks_for_passport")
     );
 
     /** What this build says about a client writing {@code table.column}. */
