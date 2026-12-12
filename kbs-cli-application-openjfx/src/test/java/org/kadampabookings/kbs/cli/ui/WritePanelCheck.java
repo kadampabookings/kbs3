@@ -334,6 +334,50 @@ public final class WritePanelCheck {
         cache.clear("bo");
         refresh.invoke(app);
 
+        section("A sign-in becomes the caller, because the status bar has just said it is");
+        // Reported on 2026-12-12: sign in a second user and Run as did not move. The bar said "'bo' is
+        // now this window's caller" while the picker went on naming fo -- and what the picker names is
+        // who the writes are attributed to.
+        Method refreshPreferring = KbsCliUiApplication.class
+            .getDeclaredMethod("refreshWriteCallers", String.class);
+        refreshPreferring.setAccessible(true);
+        ComboBox<?> sweepCaller = (ComboBox<?>) WindowCheckSupport.field(app, "writeSweepCaller");
+        cache.store("fo", new SessionCache.Entry("t1", "member@kbs-check.invalid",
+            Audience.FRONT_OFFICE, "wss://staging.kadampabookings.org:443",
+            System.currentTimeMillis()));
+        refreshPreferring.invoke(app, "fo");
+        check("the first sign-in is the caller: " + caller.getValue(),
+              "fo".equals(caller.getValue()));
+        cache.store("bo", new SessionCache.Entry("t2", "staff@kbs-check.invalid",
+            Audience.BACK_OFFICE, "wss://staging.kadampabookings.org:443",
+            System.currentTimeMillis()));
+        refreshPreferring.invoke(app, "bo");
+        check("signing in a second user moves Run as to it: " + caller.getValue(),
+              "bo".equals(caller.getValue()));
+        check("and NOT to \"every signed-in caller\", which no one chose and which multiplies what"
+            + " the next press sends",
+              !KbsCliUiApplication.EVERY_CALLER.equals(caller.getValue()));
+        check("the sweep's picker follows the same sign-in: " + sweepCaller.getValue(),
+              "bo".equals(sweepCaller.getValue()));
+
+        section("Every other refresh leaves the choice alone");
+        // Opening a panel learns nothing about who the caller should be, and neither does a sign-out.
+        pick(caller, "fo");
+        refresh.invoke(app);
+        check("a plain refresh keeps the slot that was chosen by hand: " + caller.getValue(),
+              "fo".equals(caller.getValue()));
+        pick(caller, KbsCliUiApplication.EVERY_CALLER);
+        refresh.invoke(app);
+        check("including \"every signed-in caller\", once it IS chosen deliberately",
+              KbsCliUiApplication.EVERY_CALLER.equals(caller.getValue()));
+        // A slot that is not there cannot become the caller however loudly it is preferred.
+        refreshPreferring.invoke(app, "a-slot-that-never-signed-in");
+        check("a preference naming no live slot changes nothing",
+              KbsCliUiApplication.EVERY_CALLER.equals(caller.getValue()));
+        cache.clear("fo");
+        cache.clear("bo");
+        refresh.invoke(app);
+
         section("A dropped half says WHICH of the two reasons it was");
         // The trap of asking several callers with one set of ids: what is somebody else's row for the
         // first caller can be the second's own. The shape is dropped for that caller -- and a row

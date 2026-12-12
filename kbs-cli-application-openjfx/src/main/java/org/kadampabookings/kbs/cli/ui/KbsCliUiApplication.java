@@ -3942,6 +3942,35 @@ public final class KbsCliUiApplication extends Application {
 
     /** The slots holding a live session, which are the only callers a write run can be made as. */
     private void refreshWriteCallers() {
+        refreshWriteCallers(null);
+    }
+
+    /**
+     * The same, after a sign-in, which is the one event that knows better than the picker does.
+     *
+     * <h3>Why a sign-in moves it and nothing else does</h3>
+     *
+     * <p>Signing in sets {@code selectedSlot} and says so in the status bar: "'bo' is now this window's
+     * caller". Until 2026-12-12 this list did not hear it. Sign in a second user and the bar named one
+     * caller while Run as went on naming the first -- and what Run as names is who the writes are
+     * attributed to. The same disease as the button cell below, from the other end: two controls
+     * disagreeing about whose session a run will use.
+     *
+     * <p>EVERY OTHER REFRESH STILL PRESERVES THE CHOICE. Opening a panel learns nothing about who the
+     * caller should be, and neither does a sign-out; only a sign-in carries that. So the preference is
+     * passed in rather than read from {@code selectedSlot}, which would let an unrelated refresh drag
+     * the picker along behind a slot chosen elsewhere.
+     *
+     * <h3>Not to "every signed-in caller"</h3>
+     *
+     * <p>That entry exists in the list only BECAUSE a second slot appeared, so selecting it would mean
+     * the event that created the option also chose it, landing the operator in a mode nobody picked.
+     * And it multiplies what the next press sends -- the sweep is 367 steps and 734 statements per
+     * caller. For a tool that writes, the broadest setting is the one that must always be deliberate.
+     *
+     * @param prefer the slot that has just signed in, or null to keep the current choice
+     */
+    private void refreshWriteCallers(String prefer) {
         String chosen = writeCaller.getValue();
         List<String> live = new java.util.ArrayList<>();
         try {
@@ -3958,7 +3987,8 @@ public final class KbsCliUiApplication extends Application {
         // does the same thing.
         if (live.size() > 1)
             live.add(0, EVERY_CALLER);
-        String target = chosen != null && live.contains(chosen) ? chosen
+        String target = prefer != null && live.contains(prefer) ? prefer
+                      : chosen != null && live.contains(chosen) ? chosen
                       : live.isEmpty() ? null : live.get(0);
         // THROUGH THE SELECTION MODEL, and cleared first. Replacing the items under a ComboBox leaves
         // its button cell rendering a ROW while the value is still the old object -- so inserting
@@ -3976,7 +4006,8 @@ public final class KbsCliUiApplication extends Application {
         // the same reason. One live-slot list, read once: two refreshes could show one panel a
         // caller the other had stopped offering.
         String sweepChosen = writeSweepCaller.getValue();
-        String sweepTarget = sweepChosen != null && live.contains(sweepChosen) ? sweepChosen : target;
+        String sweepTarget = prefer != null && live.contains(prefer) ? prefer
+                           : sweepChosen != null && live.contains(sweepChosen) ? sweepChosen : target;
         writeSweepCaller.getSelectionModel().clearSelection();
         writeSweepCaller.setValue(null);
         writeSweepCaller.getItems().setAll(live);
@@ -7826,7 +7857,9 @@ public final class KbsCliUiApplication extends Application {
             // appeared. Built once at startup it would stay empty for the whole run -- which
             // is what the sweep panel's own listeners were added to stop, and what this
             // panel did on its first outing: signed in as 'fo', offered nothing.
-            refreshWriteCallers();
+            // AND IT BECOMES THE CALLER, because the line above has just said it is. A picker left
+            // on the previous slot would contradict the status bar about who a run writes as.
+            refreshWriteCallers(slotName);
         }, this::openInBrowser);
         if (remembered != null)
             dialog.resume(remembered.name(), remembered.identity());
