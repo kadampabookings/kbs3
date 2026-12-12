@@ -624,26 +624,57 @@ public final class KbsCliUiApplication extends Application {
      */
     private final ToggleButton showStatement = new ToggleButton("Statement");
 
+    /** Which of the three shapes an answer is being read in. */
+    private enum ResultShape { TREE, TABLE, RAW }
+
     /**
-     * Raw reading, or the table a client would draw from the same rows.
+     * One answer, three shapes: the graph, the table a client draws from the rows, and the columns the
+     * server actually sent.
      *
-     * <p>Two answers to two questions -- what the server SENT, and what a client MAKES of it -- and the
-     * gap between them is where a mapping bug lives. One was reachable only when the other failed,
-     * until a disagreement about which compilation to map against drew blanks for every expression
-     * field that reaches through a foreign key. Comparing the two is how that was found; this is that
-     * comparison, on demand, from rows already fetched.
+     * <p>TWO TOGGLES BECAME THREE SEGMENTS, because two toggles could not name the third state. Tree
+     * and Raw were independent switches over a mode that is not independent — an answer is drawn as
+     * exactly one of these at a time — so the pair said so by going dead: Raw disabled itself whenever
+     * the tree was up, there being no grid underneath for it to re-read. That left "the table a client
+     * draws", the ordinary state this window spends its life in, as the thing you reached by switching
+     * Tree OFF rather than something with a name you could point at. Here all three are named, the one
+     * you are in is lit, and graph to raw columns is one click instead of two.
      *
-     * <p>Per tab, because it describes the answer rather than the operator -- {@link
-     * ResultView#alternate} says why, and disables this where there is no second reading.
+     * <p>Raw is worth its segment for the reason it was built: two answers to two questions — what the
+     * server SENT, and what a client MAKES of it — and the gap between them is where a mapping bug
+     * lives. One was reachable only when the other failed, until a disagreement about which compilation
+     * to map against drew blanks for every expression field reaching through a foreign key. Comparing
+     * the two is how that was found; this is that comparison, on demand, from rows already in hand.
+     *
+     * <p>Which segments are offered is per tab, because it describes the answer and not the operator:
+     * an aggregate has no entities to walk and no second reading, and says so by lighting Raw with the
+     * other two dead. Why both tables wear the same glyph is in {@link Icons#table}; why the two
+     * remembered preferences behind three segments are still two is in {@link #chooseShape}.
      */
+    private final ToggleButton treeShape = new ToggleButton("Tree");
+
+    private final ToggleButton tableShape = new ToggleButton("Table");
+
+    private final ToggleButton rawShape = new ToggleButton("Raw");
+
     /**
-     * Puts the objects behind the rows on screen, in place of the table.
+     * The ink each segment's glyph is drawn in — one property per segment, because they differ.
      *
-     * <p>Like the plan and unlike Raw: it TAKES the table's place rather than offering a second opinion
-     * about it. The rows and the tree are the same answer seen as a grid and as a graph, and a grid is
-     * the better answer right up to the moment the question is "what is this row actually linked to".
+     * <p>A glyph bound to {@link Theme#INK} like every other icon in this window would be the wrong
+     * colour on exactly one segment: the chosen one, whose words switch to {@code toolSelectedInk} for
+     * contrast against the fill. Two inks inside one button is the kind of thing nobody reports and
+     * everybody sees.
      */
-    private final ToggleButton explorer = new ToggleButton("Tree");
+    private final javafx.beans.property.ObjectProperty<javafx.scene.paint.Color> treeInk =
+        new javafx.beans.property.SimpleObjectProperty<>(javafx.scene.paint.Color.BLACK);
+
+    private final javafx.beans.property.ObjectProperty<javafx.scene.paint.Color> tableInk =
+        new javafx.beans.property.SimpleObjectProperty<>(javafx.scene.paint.Color.BLACK);
+
+    private final javafx.beans.property.ObjectProperty<javafx.scene.paint.Color> rawInk =
+        new javafx.beans.property.SimpleObjectProperty<>(javafx.scene.paint.Color.BLACK);
+
+    /** The three segments joined into one control, built by {@link #buildShapeChoice}. */
+    private HBox shapeChoice;
 
     /**
      * Whether a new answer opens as the tree, remembered across answers and across restarts.
@@ -654,8 +685,6 @@ public final class KbsCliUiApplication extends Application {
      * the raw reading's preference is written down for, and the same place it is written.
      */
     private boolean preferExplorer;
-
-    private final ToggleButton rawReading = new ToggleButton("Raw");
 
     /**
      * Whether the operator's statement claims a DQL runtime, which changes what the SERVER does.
@@ -1352,7 +1381,8 @@ public final class KbsCliUiApplication extends Application {
         // which is long, and is exactly when you want to press one of them -- squeezed the three of them
         // to "...", "<> ..." and a pin with no word. A new control in these rows belongs here too.
         for (javafx.scene.control.Labeled fixed : new javafx.scene.control.Labeled[]{
-                run, analyze, copy, rerun, explorer, rawReading, showStatement, pin, dqlRuntime})
+                run, analyze, copy, rerun, treeShape, tableShape, rawShape, showStatement, pin,
+                dqlRuntime})
             fixed.setMinWidth(javafx.scene.layout.Region.USE_PREF_SIZE);
         status.setMinWidth(0);
         // The same shapes the React back office uses, so the two tools read as one: /monitor's Analyze
@@ -1432,23 +1462,28 @@ public final class KbsCliUiApplication extends Application {
         HBox.setHgrow(resultSlack, Priority.ALWAYS);
         // The two ACTIONS together on the left, the two toggles on the right, with the message between
         // them: Copy and Rerun do something, Statement and Pin say how things are.
-        rawReading.setTooltip(new Tooltip("Raw reading: the columns the server actually sent, in the"
-                                          + " order it sent them, instead of the table a client draws"
-                                          + " from them. The same rows either way — no second query."));
+        treeShape.setTooltip(new Tooltip("Tree: the entities this answer was drawn from, as a graph."
+                                         + " Shows only what the query loaded — a field it never fetched"
+                                         + " is absent, not blank. Nothing is read from the server."));
+        tableShape.setTooltip(new Tooltip("Table: the answer as a client draws it — the columns a"
+                                          + " client asked for, in the order it asked for them."));
+        rawShape.setTooltip(new Tooltip("Raw: the columns the server actually sent, in the"
+                                        + " order it sent them, instead of the table a client draws"
+                                        + " from them. The same rows either way — no second query."));
         preferRawReading = layout.rawReading();
-        rawReading.setOnAction(e -> toggleRawReading());
-        explorer.setTooltip(new Tooltip("Tree: the entities this answer was drawn from, as a graph."
-                                        + " Shows only what the query loaded — a field it never fetched"
-                                        + " is absent, not blank. Nothing is read from the server."));
         preferExplorer = layout.explorerTree();
-        explorer.setOnAction(e -> toggleExplorer());
-        resultBar = new HBox(8, copy, rerun, status, resultSlack, explorer, rawReading, showStatement,
+        treeShape.setOnAction(e -> chooseShape(ResultShape.TREE));
+        tableShape.setOnAction(e -> chooseShape(ResultShape.TABLE));
+        rawShape.setOnAction(e -> chooseShape(ResultShape.RAW));
+        shapeChoice = buildShapeChoice();
+        resultBar = new HBox(8, copy, rerun, status, resultSlack, shapeChoice, showStatement,
                              pin);
         // Listened for rather than called from each place the state changes: selection is set from
         // syncPin, syncRawReading, applyShowStatement and the buttons themselves, and a repaint threaded
         // through all of them is one someone adds a fifth path and forgets. Focus is here for the reason
         // styleResultToggles gives — a stated background takes Modena's ring away.
-        for (ToggleButton toggle : new ToggleButton[]{explorer, rawReading, showStatement, pin, dqlRuntime}) {
+        for (ToggleButton toggle : new ToggleButton[]{treeShape, tableShape, rawShape, showStatement,
+                                                      pin, dqlRuntime}) {
             toggle.selectedProperty().addListener((o, was, is) -> styleResultToggles());
             toggle.focusedProperty().addListener((o, was, is) -> styleResultToggles());
         }
@@ -7067,7 +7102,8 @@ public final class KbsCliUiApplication extends Application {
     }
 
     /**
-     * Paints the result bar's three toggles so that pressed and unpressed are told apart.
+     * Paints the result bar's stand-alone toggles so that pressed and unpressed are told apart, and
+     * hands the three joined segments to {@link #styleShapeChoice}.
      *
      * <p>Modena derives a pressed ToggleButton from {@code -fx-base}, which in the dark theme lands
      * within a few percent of the bar behind it: Raw, Statement and Pin sat side by side saying nothing
@@ -7083,7 +7119,8 @@ public final class KbsCliUiApplication extends Application {
      * than one that looks slightly busier.
      */
     private void styleResultToggles() {
-        for (ToggleButton toggle : new ToggleButton[]{explorer, rawReading, showStatement, pin, dqlRuntime}) {
+        styleShapeChoice();
+        for (ToggleButton toggle : new ToggleButton[]{showStatement, pin, dqlRuntime}) {
             if (toggle == null)   // called from restyleChrome, which runs while the bar is being built
                 continue;
             if (!toggle.isSelected()) {
@@ -7104,6 +7141,92 @@ public final class KbsCliUiApplication extends Application {
                 : "-fx-background-color: " + fill + "; -fx-background-insets: 0;"
                   + " -fx-background-radius: 4" + ink);
         }
+    }
+
+    /**
+     * Joins the three segments into one control.
+     *
+     * <p>NO {@link javafx.scene.control.ToggleGroup}. A group lets a click on the chosen member
+     * deselect it, which here would mean clicking "Table" while on Table to arrive at no shape at all.
+     * Selection is not the operator's to set directly in any case: it follows what is actually on
+     * screen, which {@link #syncShapes} decides and re-asserts after every click — including the click
+     * that asked for something this answer cannot give.
+     */
+    private HBox buildShapeChoice() {
+        HBox joined = new HBox();
+        joined.setAlignment(Pos.CENTER_LEFT);
+        // The padding is the border's thickness, so the segments sit INSIDE the ring styleShapeChoice
+        // paints rather than over it.
+        joined.setPadding(new Insets(1));
+        treeShape.setGraphic(Icons.listTree(14, treeInk));
+        tableShape.setGraphic(Icons.table(14, tableInk));
+        rawShape.setGraphic(Icons.table(14, rawInk));
+        for (ToggleButton segment : new ToggleButton[]{treeShape, tableShape, rawShape}) {
+            segment.setGraphicTextGap(5);
+            if (!joined.getChildren().isEmpty())
+                joined.getChildren().add(segmentDivider());
+            joined.getChildren().add(segment);
+        }
+        return joined;
+    }
+
+    /**
+     * A hairline between two segments.
+     *
+     * <p>Without them the unchosen segments have no edges and the control reads as one wide button
+     * with a lit patch in it. The divider is what says these are three places you can be.
+     */
+    private Region segmentDivider() {
+        Region line = new Region();
+        line.setMinWidth(1);
+        line.setPrefWidth(1);
+        line.setMaxWidth(1);
+        line.setMaxHeight(Double.MAX_VALUE);
+        return line;
+    }
+
+    /**
+     * Paints the segmented control: a ring around the three, a fill under the chosen one.
+     *
+     * <p>The ring is why this is separate from {@link #styleResultToggles}. Those toggles stand alone
+     * beside Copy and Rerun and keep Modena's chrome when they are off; these have to read as ONE
+     * control, which means the border belongs to the group and not to its members — three bordered
+     * buttons touching each other is a row of buttons, not a segmented control.
+     */
+    private void styleShapeChoice() {
+        if (shapeChoice == null)   // called from restyleChrome, which runs while the bar is being built
+            return;
+        shapeChoice.setStyle("-fx-background-color: " + Theme.hairline() + ", "
+                             + Theme.toolBarBackground()
+                             + "; -fx-background-insets: 0, 1; -fx-background-radius: 5, 4;");
+        styleSegment(treeShape, treeInk, "3 0 0 3");
+        styleSegment(tableShape, tableInk, "0");
+        styleSegment(rawShape, rawInk, "0 3 3 0");
+        for (javafx.scene.Node child : shapeChoice.getChildren())
+            if (!(child instanceof ToggleButton))
+                child.setStyle("-fx-background-color: " + Theme.hairline() + ";");
+    }
+
+    /**
+     * One segment: rounded only on the end it is at, filled only when it is the shape on screen.
+     *
+     * <p>The focus ring is a background LAYER rather than a border for the reason {@link
+     * #styleResultToggles} gives at length — a border takes part in layout, so drawing one on focus
+     * grew the button and pushed the status bar down with it.
+     */
+    private void styleSegment(ToggleButton segment,
+                              javafx.beans.property.ObjectProperty<javafx.scene.paint.Color> ink,
+                              String corners) {
+        boolean on = segment.isSelected();
+        String fill = on ? Theme.toolSelected() : "transparent";
+        String style = segment.isFocused()
+            ? "-fx-background-color: " + Theme.focusRing() + ", " + fill + "; -fx-background-insets: 0, 2;"
+              + " -fx-background-radius: " + corners + ", " + corners + ";"
+            : "-fx-background-color: " + fill + "; -fx-background-insets: 0;"
+              + " -fx-background-radius: " + corners + ";";
+        segment.setStyle(on ? style + " -fx-text-fill: " + Theme.toolSelectedInk() + ";" : style);
+        // The GLYPH follows the words. See the ink fields for what goes wrong when it does not.
+        ink.set(on ? javafx.scene.paint.Color.web(Theme.toolSelectedInk()) : Theme.INK.get());
     }
 
     /**
@@ -9320,7 +9443,9 @@ public final class KbsCliUiApplication extends Application {
         if (view == null)
             return;
         syncPin(view);   // which disables it too, so there is one place that decides that
-        syncRawReading(view);
+        // SHAPES TOO, which this used to leave alone: it synced Raw and not Tree, so stepping from a
+        // tab showing a tree to one showing a grid left Tree lit over a table.
+        syncShapes(view);
         copy.setDisable(!view.hasSomethingToCopy());
         refreshRerunable();
         status.setText(view.message);
@@ -10848,12 +10973,11 @@ public final class KbsCliUiApplication extends Application {
         // reason the line above gives: a tab that kept the previous answer's store would open a tree of
         // one answer's entities underneath another answer's rows.
         view.entities = result.entities();
-        syncRawReading(view);
-        syncExplorer(view);
+        syncShapes(view);
         // THE PREFERENCE IS APPLIED HERE, where every answer passes, rather than where answers are
         // built: a plan and a write receipt come through too, and both have nothing to walk, so the
         // same line that honours the preference is the one that declines to for them.
-        if (preferExplorer && !view.treeShown && !explorer.isDisabled())
+        if (preferExplorer && !view.treeShown && !treeShape.isDisabled())
             showExplorer(view);
         copy.setDisable(!view.hasSomethingToCopy());
     }
@@ -10931,12 +11055,7 @@ public final class KbsCliUiApplication extends Application {
      * is rewritten with it, because a bar still reading "as a client draws them" over the raw columns
      * would be the plausible-text-from-the-wrong-place failure this window is arranged against.
      */
-    private void toggleRawReading() {
-        ResultView view = currentView();
-        if (view == null || view.shown == null || view.alternate == null) {
-            syncRawReading(view);   // nothing to swap: put the button back where it was
-            return;
-        }
+    private void swapReading(ResultView view) {
         Result other = view.alternate.withAlternate(view.shown);
         show(view, other);
         describe(view, other.note + view.noteSuffix);
@@ -10944,20 +11063,6 @@ public final class KbsCliUiApplication extends Application {
         // window, for the reason the field's javadoc gives.
         preferRawReading = other.rawReading();
         layout.saveRawReading(preferRawReading);
-    }
-
-    /**
-     * Points the toggle at the tab in front: pressed when the raw reading is the one on screen,
-     * disabled when this answer has only one reading.
-     *
-     * <p>A plan counts as no reading at all. It takes the table's place rather than sitting beside it,
-     * so a toggle offering to redraw rows that are not on screen would promise something it cannot do.
-     */
-    private void syncRawReading(ResultView view) {
-        boolean swappable = view != null && !view.planShown && !view.treeShown
-                            && view.alternate != null;
-        rawReading.setDisable(!swappable);
-        rawReading.setSelected(view != null && view.shown != null && view.shown.rawReading());
     }
 
     /**
@@ -11157,37 +11262,102 @@ public final class KbsCliUiApplication extends Application {
         // BOTH BUTTONS, HERE, because putting the graph on screen is what changes what either of them
         // means -- and a path that showed the tree without saying so left Tree unpressed and Raw still
         // offering to re-read a grid that was no longer in front of anybody.
-        syncExplorer(view);
-        syncRawReading(view);
+        syncShapes(view);
     }
 
-    /** Swaps the grid for the graph and back. */
-    private void toggleExplorer() {
+    /**
+     * Draws this answer in the shape the operator asked for.
+     *
+     * <p>THREE SEGMENTS, TWO REMEMBERED PREFERENCES, and that is not an oversight. "Which reading" and
+     * "graph or grid" really are two questions: the entities are the same objects whichever reading
+     * their rows came from — {@code bothReadings} puts the same graph on both on purpose — so the tree
+     * sits over either, and leaving it carries you back to the reading you were in rather than to a
+     * default. Collapsing them into one stored mode would make Tree forget which table it came from.
+     *
+     * <p>The preference is written down BEFORE anything is drawn, because {@link #show} consults it to
+     * decide whether an incoming answer opens as a tree. Choosing Table and having the answer redrawn
+     * as a tree by the preference it just replaced is the kind of fight between two states that a
+     * single ordering settles.
+     *
+     * <p>A request this answer cannot grant leaves the screen alone and the control is put back where
+     * it was. That is not dead code for disabled segments: a disabled button can still be reached by
+     * keyboard in some skins, and this is the one place that decides what is possible.
+     */
+    private void chooseShape(ResultShape wanted) {
         ResultView view = currentView();
-        if (view == null || view.planShown || view.entities == null || view.entities.isEmpty()) {
-            syncExplorer(view);   // nothing to walk: put the button back where it was
+        if (view == null || view.planShown) {
+            syncShapes(view);
             return;
         }
+        preferExplorer = wanted == ResultShape.TREE;
+        layout.saveExplorerTree(preferExplorer);
+        if (wanted == ResultShape.TREE) {
+            if (view.entities != null && !view.entities.isEmpty())
+                showExplorer(view);
+            syncShapes(view);
+            return;
+        }
+        boolean wantRaw = wanted == ResultShape.RAW;
+        if (view.shown == null) {
+            // NOTHING RUN YET, so the click is not about this answer -- it is about where the next one
+            // will open. Recorded rather than acted on, which is the whole of what it can mean here.
+            preferRawReading = wantRaw;
+            layout.saveRawReading(wantRaw);
+        } else if (view.shown.rawReading() != wantRaw) {
+            if (view.alternate == null) {   // an aggregate has one reading and no other to offer
+                syncShapes(view);
+                return;
+            }
+            swapReading(view);
+        }
+        // AFTER the swap, not before: show() redraws the grid behind the tree without disturbing which
+        // of the two is in front, so leaving the graph is this line and this line only.
         if (view.treeShown)
             view.showRows();
-        else
-            showExplorer(view);
-        // The operator just said which shape they want. Remembered for the next answer and the next
-        // window, for the reason the field's javadoc gives.
-        preferExplorer = view.treeShown;
-        layout.saveExplorerTree(preferExplorer);
-        syncExplorer(view);
-        // Raw offers a second reading OF THE GRID. While the graph is up there is no grid to re-read,
-        // so the button stands down rather than swapping a table nobody can see.
-        syncRawReading(view);
+        syncShapes(view);
     }
 
-    /** Points the toggle at the tab in front: dead where the answer has no entities behind it. */
-    private void syncExplorer(ResultView view) {
-        boolean walkable = view != null && !view.planShown
-                           && view.entities != null && !view.entities.isEmpty();
-        explorer.setDisable(!walkable);
-        explorer.setSelected(view != null && view.treeShown);
+    /**
+     * Points the control at the tab in front: lights the shape on screen, and offers only the shapes
+     * this answer can actually be drawn in.
+     *
+     * <p>A plan is none of the three. It takes the table's place rather than sitting beside it, so
+     * every segment stands down, lit by none — an offer to redraw rows that are not on screen is an
+     * offer that cannot be kept. An EMPTY tab is the opposite case and is handled first: there is no
+     * answer to describe, so the control shows the choice it is holding for the next one.
+     *
+     * <p>An aggregate is the interesting case: no entities to walk and only the raw reading to show,
+     * so Raw is lit with the other two dead. Lit AND unavailable is the honest pair there — it says
+     * "this is what you are looking at, and there is nothing else to look at" where a dark control
+     * would have said neither.
+     */
+    private void syncShapes(ResultView view) {
+        boolean plan = view == null || view.planShown;
+        // NOTHING RUN YET is its own state, and it used to fall through to the one below and light
+        // Table: an operator who left the window in Tree found it saying Table on the way back in, and
+        // then watched it jump to Tree the moment they ran anything. The preference had been kept
+        // correctly all along -- the control was describing an answer that did not exist. With no
+        // answer on screen the segments are not reading anything, they are choosing where the next
+        // answer will open, so what they show is the preference itself and all three stay live.
+        if (!plan && view.shown == null) {
+            treeShape.setDisable(false);
+            tableShape.setDisable(false);
+            rawShape.setDisable(false);
+            treeShape.setSelected(preferExplorer);
+            tableShape.setSelected(!preferExplorer && !preferRawReading);
+            rawShape.setSelected(!preferExplorer && preferRawReading);
+            return;
+        }
+        boolean walkable = !plan && view.entities != null && !view.entities.isEmpty();
+        boolean raw = !plan && view.shown != null && view.shown.rawReading();
+        boolean hasOther = !plan && view.alternate != null;
+        treeShape.setDisable(!walkable);
+        tableShape.setDisable(plan || (raw && !hasOther));
+        rawShape.setDisable(plan || (!raw && !hasOther));
+        boolean tree = !plan && view.treeShown;
+        treeShape.setSelected(tree);
+        tableShape.setSelected(!plan && !tree && !raw);
+        rawShape.setSelected(!plan && !tree && raw);
     }
 
     /**

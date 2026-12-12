@@ -142,6 +142,37 @@ final class Icons {
         "m16 15-3-3 3-3"};
 
     /**
+     * lucide-react v0.474.0 "table" — a result read as rows and columns.
+     *
+     * <p>Its {@code <rect x=3 y=3 w=18 h=18 rx=2>} is written out as a path for the reason {@link #COPY}
+     * explains — the same frame {@link #PANEL_LEFT_CLOSE} uses, with lucide's own ruling inside it.
+     *
+     * <p>Worn by BOTH table segments, which is deliberate: the drawn table and the raw one are the same
+     * shape of answer read two ways, and giving one of them a different glyph would claim a difference
+     * in kind that is not there. The word beside it is what distinguishes them, and in a segmented
+     * control the word is always on screen.
+     */
+    private static final String[] TABLE = {
+        "M5 3 h14 a2 2 0 0 1 2 2 v14 a2 2 0 0 1 -2 2 h-14 a2 2 0 0 1 -2 -2 v-14 a2 2 0 0 1 2 -2 z",
+        "M12 3v18",
+        "M3 9h18",
+        "M3 15h18"};
+
+    /**
+     * lucide-react v0.474.0 "list-tree" — the same answer read as a graph.
+     *
+     * <p>Three rows with two of them indented behind an elbow: the indent IS the icon, because what the
+     * tree offers over the table is depth. A glyph of three flat rows would be the list icon again, and
+     * would say the same thing as the table beside it.
+     */
+    private static final String[] LIST_TREE = {
+        "M21 12h-8",
+        "M21 6H8",
+        "M21 18h-8",
+        "M3 6v4c0 1.1.9 2 2 2h3",
+        "M3 10v6c0 1.1.9 2 2 2h3"};
+
+    /**
      * lucide-react v0.474.0 "server" — beside the field naming which server everything talks to.
      *
      * <p>Two {@code <rect>}s written out as paths, as {@link #COPY} explains. Its two indicator lights are
@@ -515,6 +546,22 @@ final class Icons {
     /** Ask this tab's own statement again. */
     static Node rerun(double size) {
         return icon(size, false, ROTATE_CW);
+    }
+
+    /**
+     * A result read as rows and columns, in whichever ink its segment is wearing.
+     *
+     * <p>The ink is passed in rather than taken from {@link Theme#INK} because these ride INSIDE a
+     * segmented control: on the chosen segment the words switch to {@code toolSelectedInk} for
+     * contrast, and a glyph left on the ordinary ink beside them would be two inks in one button.
+     */
+    static Node table(double size, javafx.beans.value.ObservableValue<Color> ink) {
+        return icon(size, false, ink, TABLE);
+    }
+
+    /** The same answer read as a graph, in whichever ink its segment is wearing. */
+    static Node listTree(double size, javafx.beans.value.ObservableValue<Color> ink) {
+        return icon(size, false, ink, LIST_TREE);
     }
 
     /** Show or hide the statement that produced the result. */

@@ -46,7 +46,9 @@ public final class RawReadingToggleCheck {
         app.start(stage);
         stage.show();
 
-        ToggleButton raw = (ToggleButton) field(app, "rawReading");
+        ToggleButton raw = (ToggleButton) field(app, "rawShape");
+        ToggleButton drawnShape = (ToggleButton) field(app, "tableShape");
+        ToggleButton treeShape = (ToggleButton) field(app, "treeShape");
         Object view = call(app, "currentView");
 
         section("1. Before anything has been read");
@@ -54,7 +56,33 @@ public final class RawReadingToggleCheck {
             raw != null && "Raw".equals(raw.getText()));
         check("it has a tooltip, because 'Raw' alone does not say no second query is made",
             raw.getTooltip() != null && raw.getTooltip().getText().contains("no second query"));
-        check("nothing to swap yet, so it is disabled", raw.isDisabled());
+        // THE BUG THIS REPLACED, reported from a real window: with nothing run yet the control fell
+        // through to the branch that describes an ANSWER, found no raw reading and no alternate, and
+        // lit Table. So a window left in Tree came back saying Table, and then jumped to Tree the
+        // moment anything was run -- the preference had been kept correctly the whole time, and the
+        // control was describing a result that did not exist.
+        check("there is a tab, with nothing in it yet", view != null);
+        set(app, "preferExplorer", true);
+        call(app, "syncShapes", view);
+        check("a window left in Tree comes back saying Tree",
+            treeShape.isSelected() && !drawnShape.isSelected() && !raw.isSelected());
+        set(app, "preferExplorer", false);
+        set(app, "preferRawReading", true);
+        call(app, "syncShapes", view);
+        check("one left in Raw says Raw", raw.isSelected() && !treeShape.isSelected());
+        set(app, "preferRawReading", false);
+        call(app, "syncShapes", view);
+        check("and the ordinary one says Table", drawnShape.isSelected());
+        // Live, not dead: with no answer to re-read, a press is about where the NEXT one opens.
+        check("all three are live", !raw.isDisabled() && !drawnShape.isDisabled()
+            && !treeShape.isDisabled());
+        treeShape.fire();
+        check("pressing one before any run records it", (boolean) field(app, "preferExplorer"));
+        raw.fire();
+        check("and Raw records the reading too, with nothing on screen to swap",
+            (boolean) field(app, "preferRawReading") && !(boolean) field(app, "preferExplorer"));
+        set(app, "preferRawReading", false);
+        call(app, "syncShapes", view);
 
         section("2. An answer with two readings");
         Object drawn = result("siteOrd", "1", "2 rows, as a client draws them",
@@ -70,7 +98,7 @@ public final class RawReadingToggleCheck {
         check("the bar names that reading", message(view).contains("as a client draws them"));
 
         section("3. Swapping to what the server sent");
-        call(app, "toggleRawReading");
+        raw.fire();
         check("the raw reading is on screen", note(view).contains("raw result set"));
         check("the heading is the server's column, not the field's",
             headers(view).length == 1 && "col1".equals(headers(view)[0]));
@@ -81,12 +109,12 @@ public final class RawReadingToggleCheck {
             message(view).endsWith(" · statement 3 of 4"));
 
         section("4. Swapping back, as many times as asked");
-        call(app, "toggleRawReading");
+        drawnShape.fire();
         check("the drawn reading is back", note(view).contains("as a client draws them"));
         check("under the field's own name", "siteOrd".equals(headers(view)[0]));
         check("the button is released again", !raw.isSelected());
-        call(app, "toggleRawReading");
-        call(app, "toggleRawReading");
+        raw.fire();
+        drawnShape.fire();
         check("a third round trip lands where the first did — the pair is swapped, never rebuilt",
             note(view).contains("as a client draws them") && !raw.isSelected());
 
@@ -94,10 +122,17 @@ public final class RawReadingToggleCheck {
         // An aggregate is not an entity: there is no client table to draw, so there is nothing to
         // offer. The button must say so rather than offer a swap that would do nothing.
         call(app, "show", view, result("count", "17", "1 rows, raw result set", null, true));
-        check("the toggle is disabled", raw.isDisabled());
-        check("and it does not claim the drawn reading is on screen", raw.isSelected());
-        call(app, "toggleRawReading");
+        check("Raw is lit, because that is what is on screen", raw.isSelected());
+        check("and the other two are dead — nothing to walk, and no client table to draw",
+            drawnShape.isDisabled() && treeShape.isDisabled());
+        // LIT AND LIVE, not lit and barred: you are standing in Raw, which is a different thing from
+        // being refused it. What is unavailable here is everywhere ELSE to go.
+        check("Raw itself stays live", !raw.isDisabled());
+        raw.fire();
         check("pressing it anyway changes nothing", note(view).contains("raw result set"));
+        drawnShape.fire();
+        check("and a dead segment cannot be pressed into drawing a table that does not exist",
+            note(view).contains("raw result set"));
 
         section("6. Pressed and unpressed do not look alike");
         // The screenshot failure: three toggles side by side, all identical in dark mode, saying
@@ -165,10 +200,10 @@ public final class RawReadingToggleCheck {
 
         set(app, "preferRawReading", false);
         call(app, "show", view, pair);
-        call(app, "toggleRawReading");
+        raw.fire();
         check("pressing Raw writes the choice", (boolean) field(app, "preferRawReading"));
-        call(app, "toggleRawReading");
-        check("and pressing it back writes that too", !(boolean) field(app, "preferRawReading"));
+        drawnShape.fire();
+        check("and pressing Table writes that too", !(boolean) field(app, "preferRawReading"));
 
         section("9. The other switch, which changes the question rather than the answer");
         ToggleButton runtime = (ToggleButton) field(app, "dqlRuntime");

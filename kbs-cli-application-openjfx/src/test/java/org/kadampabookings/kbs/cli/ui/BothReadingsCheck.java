@@ -95,14 +95,19 @@ public class BothReadingsCheck {
               !((String) call(paired, "note")).contains("DQL runtime"));
 
         section("The toggle is live when there is something to swap to, and dead when there is not");
-        ToggleButton raw = (ToggleButton) WindowCheckSupport.field(app, "rawReading");
+        ToggleButton raw = (ToggleButton) WindowCheckSupport.field(app, "rawShape");
+        ToggleButton drawn = (ToggleButton) WindowCheckSupport.field(app, "tableShape");
         Object view = WindowCheckSupport.call(app, "targetView", false);
         show.invoke(app, view, paired);
-        check("a paired answer leaves the Raw button usable", !raw.isDisabled());
+        check("a paired answer offers both tables", !raw.isDisabled() && !drawn.isDisabled());
         show.invoke(app, view, alone);
         // The same tab, now showing an answer with one reading: the pair travels with the result, so
         // a tab cannot inherit a second reading from whatever it held before.
-        check("an answer with one reading disables it again", raw.isDisabled());
+        // The segment that goes dead is the one with nowhere to go: Raw is what is on screen, so it
+        // stays lit and live, and Table -- which would need a reading this answer does not have --
+        // is the one that stands down.
+        check("an answer with one reading leaves only that one", drawn.isDisabled()
+              && !raw.isDisabled() && raw.isSelected());
     }
 
     private static Object call(Object record, String component) throws Exception {

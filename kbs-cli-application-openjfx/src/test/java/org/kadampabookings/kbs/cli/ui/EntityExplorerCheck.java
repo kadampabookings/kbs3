@@ -44,8 +44,8 @@ public class EntityExplorerCheck {
             DqlEntityTable.Table.class, boolean.class, String.class);
         Method show = KbsCliUiApplication.class.getDeclaredMethod("show", viewType, resultType);
         Method showExplorer = KbsCliUiApplication.class.getDeclaredMethod("showExplorer", viewType);
-        Method syncExplorer = KbsCliUiApplication.class.getDeclaredMethod("syncExplorer", viewType);
-        for (Method m : new Method[]{both, show, showExplorer, syncExplorer})
+        Method syncShapes = KbsCliUiApplication.class.getDeclaredMethod("syncShapes", viewType);
+        for (Method m : new Method[]{both, show, showExplorer, syncShapes})
             m.setAccessible(true);
 
         String statement = "select id,name,country.name from Organization";
@@ -62,19 +62,33 @@ public class EntityExplorerCheck {
         Object answer = both.invoke(app, new DqlResult(rows), entities, false, "");
         Object nothing = both.invoke(app, new DqlResult(rows), null, false, "");
 
-        section("The button is on the result bar, ahead of the reading it replaces");
-        ToggleButton tree = (ToggleButton) WindowCheckSupport.field(app, "explorer");
-        ToggleButton raw = (ToggleButton) WindowCheckSupport.field(app, "rawReading");
+        section("One control naming all three shapes, in the order they step away from the rows");
+        ToggleButton tree = (ToggleButton) WindowCheckSupport.field(app, "treeShape");
+        ToggleButton grid = (ToggleButton) WindowCheckSupport.field(app, "tableShape");
+        ToggleButton raw = (ToggleButton) WindowCheckSupport.field(app, "rawShape");
         HBox bar = (HBox) WindowCheckSupport.field(app, "resultBar");
-        check("the bar holds it", bar.getChildren().contains(tree));
-        check("ahead of Raw, because it is the bigger change to what is on screen",
-              bar.getChildren().indexOf(tree) < bar.getChildren().indexOf(raw));
-        check("and pressing it does something", tree.getOnAction() != null);
+        HBox choice = (HBox) WindowCheckSupport.field(app, "shapeChoice");
+        check("the bar holds the control", bar.getChildren().contains(choice));
+        check("which holds all three shapes", choice.getChildren().containsAll(
+              java.util.List.of(tree, grid, raw)));
+        check("Tree, then Table, then Raw",
+              choice.getChildren().indexOf(tree) < choice.getChildren().indexOf(grid)
+              && choice.getChildren().indexOf(grid) < choice.getChildren().indexOf(raw));
+        // THE MIDDLE STATE HAS A NAME NOW. With two toggles, "the table a client draws" was whatever
+        // you got by switching Tree off -- the only one of the three you could not point at.
+        check("and the ordinary one is a segment like the others, not an absence",
+              "Table".equals(grid.getText()) && grid.getOnAction() != null);
+        check("each of them does something when pressed", tree.getOnAction() != null
+              && grid.getOnAction() != null && raw.getOnAction() != null);
+        // Separated, or three touching buttons read as one wide button with a lit patch in it.
+        check("with hairlines between them", choice.getChildren().size() == 5);
         // EVERY CONTROL IN THE BAR, not just this one. The bar squeezes its buttons to "…" when the
         // status label is long -- which is exactly when a refusal is on screen and you want to press
         // one. Rerun, Statement and Pin were each added without joining the list that prevents it, and
         // so was Tree. A check naming only Tree would let the next one through the same way.
-        for (javafx.scene.Node each : bar.getChildren()) {
+        java.util.List<javafx.scene.Node> everything = new java.util.ArrayList<>(bar.getChildren());
+        everything.addAll(choice.getChildren());   // the segments are a level down now
+        for (javafx.scene.Node each : everything) {
             if (!(each instanceof javafx.scene.control.Labeled labelled) || each == status(app))
                 continue;
             check("'" + labelled.getText() + "' keeps its width when the bar is tight",
@@ -176,15 +190,25 @@ public class EntityExplorerCheck {
         check("a row with a preview in it is one line tall: " + Math.round(tallest) + "px, where a"
               + " line is " + Math.round(oneLine) + "px", tallest > 0 && tallest < oneLine * 3);
 
-        section("Raw stands down while the graph is up");
-        // Raw offers a second reading OF THE GRID. With no grid on screen it would swap a table nobody
-        // can see, and come back with the tree still in front of it.
-        check("there is nothing to re-read, and the button says so", raw.isDisabled());
+        section("From the graph, either table is one press away");
+        // THIS IS WHAT THE SEGMENTS BOUGHT. Raw used to go dead here: it offered a second reading OF
+        // THE GRID, and with the tree in front there was no grid to re-read, so leaving the graph for
+        // the server's columns took two clicks through a state nobody wanted to be in. A segment is
+        // not an offer to swap what is underneath -- it is a place to go.
+        check("Raw stays live while the graph is up", !raw.isDisabled());
+        check("and so does Table", !grid.isDisabled());
+        check("but the graph is what is lit", tree.isSelected()
+              && !grid.isSelected() && !raw.isSelected());
+        raw.fire();
+        check("pressing Raw leaves the graph and lands on the server's columns",
+              !treeShown(view) && raw.isSelected() && rawShown(view));
+        tree.fire();
+        check("and the graph is still there to go back to", treeShown(view) && tree.isSelected());
 
         section("A new answer comes back as a grid");
         WindowCheckSupport.call(view, "showRows");
         check("the grid is in the middle again", holder.getCenter() == table);
-        syncExplorer.invoke(app, view);
+        syncShapes.invoke(app, view);
         check("and the toggle is no longer pressed", !tree.isSelected() && !treeShown(view));
 
         section("Except that the choice is remembered, across answers and across restarts");
@@ -202,6 +226,16 @@ public class EntityExplorerCheck {
         show.invoke(app, view, nothing);
         check("an answer with nothing to walk still opens as a grid", !treeShown(view));
         check("and the button is dead rather than pressed", tree.isDisabled() && !tree.isSelected());
+
+        // BOTH WAYS, which is the half a preference written only on the way IN would miss: choosing a
+        // table while standing in the tree has to be remembered as "not the tree", or the very next
+        // answer re-opens the graph and the operator's click is undone by the thing that recorded it.
+        show.invoke(app, view, answer);
+        check("the tree is back, as the preference still says", treeShown(view));
+        grid.fire();
+        check("choosing Table leaves it", !treeShown(view) && grid.isSelected());
+        show.invoke(app, view, answer);
+        check("and leaving is remembered too — the next answer opens as a grid", !treeShown(view));
     }
 
     /** Draws one cell of one column off-screen, so what the operator would see can be asserted. */
@@ -282,6 +316,14 @@ public class EntityExplorerCheck {
     /** The bar's status label, which is the one control that MUST be allowed to shrink. */
     private static Object status(KbsCliUiApplication app) throws Exception {
         return WindowCheckSupport.field(app, "status");
+    }
+
+    /** Whether the reading on screen is the raw one, asked of the result rather than of the button. */
+    private static boolean rawShown(Object view) throws Exception {
+        Object shown = WindowCheckSupport.field(view, "shown");
+        Method reading = shown.getClass().getDeclaredMethod("rawReading");
+        reading.setAccessible(true);
+        return (boolean) reading.invoke(shown);
     }
 
     private static boolean treeShown(Object view) throws Exception {
