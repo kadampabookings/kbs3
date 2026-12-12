@@ -69,8 +69,23 @@ public final class EditorRefusalColourCheck {
         section("Nothing else about the span changes");
         check("a refused class is still bold, like every other coloured span",
               styleOf(decorator, DqlColouring.Kind.CLASS, "AllocationRule").isBold());
-        check("and a comment is still not",
-              !styleOf(decorator, DqlColouring.Kind.COMMENT, "// a comment").isBold());
+        // AND SO IS A COMMENT, as of 2026-12-12. It was the one span drawn at regular weight, on the
+        // reasoning that it should recede -- but Theme records that the editor does not paint a thin
+        // stroke at full strength, which made the comment's measured contrast the one ratio in that
+        // palette the editor never delivered. It recedes by its grey instead.
+        check("and so is a comment, which used to be the one exception",
+              styleOf(decorator, DqlColouring.Kind.COMMENT, "// a comment").isBold());
+        // BOTH THEMES, because the point of the change was that they disagreed: the light theme's note
+        // has always said the comment is "grey here rather than a sixth hue", while the dark theme kept
+        // a green. Asked of each in turn rather than of whichever one happens to be on.
+        boolean wasDark = Theme.DARK.get();
+        Theme.DARK.set(false);
+        check("the light theme's comment carries no hue: " + Theme.syntax().comment(),
+              hasNoHue(Theme.syntax().comment()));
+        Theme.DARK.set(true);
+        check("and neither does the dark theme's, which was a green until 2026-12-12: "
+              + Theme.syntax().comment(), hasNoHue(Theme.syntax().comment()));
+        Theme.DARK.set(wasDark);
 
         section("A decorator nobody has told anything to colours a class as a class");
         DqlSyntaxDecorator untold = new DqlSyntaxDecorator(
@@ -80,6 +95,17 @@ public final class EditorRefusalColourCheck {
         untold.setRefusedClass(null);
         check("and handing it nothing at all does not break it either",
               Theme.syntax().entity().equals(colourOf(untold, DqlColouring.Kind.CLASS, "AllocationRule")));
+    }
+
+    /**
+     * Whether a colour reads as grey rather than as a sixth hue beside the five that carry meaning.
+     *
+     * <p>Saturation, not channel equality: the light theme's #6A737D is GitHub's slightly blue grey at
+     * 0.152, and an exact-grey test would call it a hue. The green it replaced in the dark theme sits
+     * at 0.425, so a quarter separates them with room either side.
+     */
+    private static boolean hasNoHue(javafx.scene.paint.Color colour) {
+        return colour.getSaturation() < 0.25;
     }
 
     private static javafx.scene.paint.Color colourOf(DqlSyntaxDecorator decorator,

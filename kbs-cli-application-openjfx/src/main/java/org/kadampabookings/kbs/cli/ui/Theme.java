@@ -110,14 +110,20 @@ final class Theme {
     // roughly what the editor delivers. They would not be again for anything drawn at regular
     // weight, which is worth remembering before the next span is added.
     //
-    // The comment green is the one colour here that was never measured on THIS background. #6A9955
-    // is the convention's green and the convention's editor is #1E1E1E; on #2b2b2b it was 4.25:1,
-    // under the 4.5:1 every other span clears, and it had shipped unnoticed -- a comment is quiet
-    // by design, which is exactly what stops anyone looking twice at it. #71A05C is the same hue,
-    // 101°, nudged until it measures 4.64:1 and no further.
+    // THE COMMENT IS GREY HERE TOO, as of 2026-12-12. It was green -- the convention's #6A9955, then
+    // #71A05C once that was measured on this background rather than the convention's #1E1E1E and
+    // found at 4.25:1. Green was never the point: the LIGHT theme has always said what the comment is
+    // for in its own note above -- "the quietest thing that still clears 4.5:1, and grey here rather
+    // than a sixth hue" -- and the dark theme was quietly keeping a sixth hue for the one span that
+    // says nothing about the query. Asked about by Bruno, who had the light theme's grey on screen
+    // beside this green.
+    //
+    // #949494 is the QUIETEST grey that matches the green it replaces: 4.67:1 against the green's
+    // 4.64:1, so nothing became louder in the swap. The two themes now agree about the comment as
+    // they agree about every other role.
     private static final Syntax NIGHT = new Syntax(
         Color.web("#569CD6"), Color.web("#4EC9B0"), Color.web("#FFA657"), Color.web("#FF92D0"),
-        Color.web("#71A05C"));
+        Color.web("#949494"));
 
     private Theme() {
     }

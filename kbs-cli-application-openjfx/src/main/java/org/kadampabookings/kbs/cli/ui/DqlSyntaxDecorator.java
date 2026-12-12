@@ -105,7 +105,19 @@ final class DqlSyntaxDecorator implements SyntaxDecorator {
         //
         // The comment stays regular. It is the one span meant to recede, and it is the only one whose
         // colour was picked to be quiet rather than to be read quickly.
-        boolean bold = kind != DqlColouring.Kind.COMMENT;
+        // EVERY SPAN, THE COMMENT INCLUDED, as of 2026-12-12. The comment was the one exception, on the
+        // reasoning that it should recede -- but it recedes by COLOUR, and leaving it alone was the one
+        // thing that made Theme's measurements untrue of it. That file records why every other span is
+        // bold: the editor does not paint a thin stroke at full strength, so a ratio measured on a
+        // colour is only what lands on screen when the span is bold. The comment's 4.64:1 was therefore
+        // the one number in that palette the editor never delivered.
+        //
+        // Semi-bold was asked for and does not exist to be had: StyleAttributeMap has no weight between
+        // regular and BOLD, and the only route round it -- naming a semibold FONT FAMILY -- found no
+        // semibold or medium face in any monospaced family on this machine (Menlo, Andale Mono, PT
+        // Mono, Monospaced), each attempt falling back to System Regular, which is a proportional font
+        // in a code editor. Probed rather than assumed, on 2026-12-12.
+        boolean bold = true;
         return StyleAttributeMap.builder().setTextColor(colour).setBold(bold).build();
     }
 
