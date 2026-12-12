@@ -7942,6 +7942,82 @@ public final class KbsCliUiApplication extends Application {
      * moved the picker, and a row naming the caller they happen to be on would be a lie about whose
      * reach produced that answer -- which is the one lie this window is built to prevent.
      */
+    /**
+     * What happens when a statement LANDS: the answer, and the record that it was run.
+     *
+     * <p>A method rather than a block inside the loop, so that the two lines everything else about
+     * this window depends on cannot drift out of it. {@code rememberInHistory} reads like tab
+     * bookkeeping, and the obvious tidy -- grouping it with where the tab was set up, sixty lines
+     * above -- would record statements that failed or were refused, which is exactly what the
+     * History is not. Nothing in the suite would object: no check can call the loop, because the
+     * first thing it does is send DQL to a real server. Here a check can call this instead.
+     *
+     * <p>Loop bookkeeping stays outside: whether this was the last of a batch, and the latch the
+     * worker waits on, are facts about the batch rather than about the answer.
+     */
+    private void answered(ResultView view, Bound one, Result result, String ranAs,
+                          boolean anonymous, RowsConsent consent) {
+        // Front first: the operator may have switched tabs while this ran, and an answer
+        // written into one tab under a status line describing another is this window's
+        // one unforgivable bug wearing a different hat.
+        results.getSelectionModel().select(view.tab);
+        // HERE, and not where the tab was set up. A statement that was refused, or that
+        // never reached the server, is not something that was run -- and a history of
+        // attempts is a different list from a history of executions, with a Rerun
+        // button that offers to repeat things which cannot be repeated. The anonymous
+        // branch below counts: those rows WERE readable, they are merely not shown.
+        rememberInHistory(view);
+        // NO RED over an answer. Whatever the declaration predicts, the rows below are
+        // what happened, and a prediction drawn over its own refutation is just wrong.
+        view.markRefusals(name -> false, (owner, field) -> false);
+        // The gate is about ROWS SOMEBODY READ. A write's result is its row count and
+        // the statement that produced it -- which the operator has just confirmed on a
+        // dialog of its own -- so it carries an outcome of its own and skips this.
+        if (anonymous && result.outcome() == null && !result.rows.isEmpty()
+            && !allowAnonymousRows(result.rows.size(), consent)) {
+            view.clearRows();
+            view.showRows();
+            copy.setDisable(true);
+            settled(view, ranAs, "not shown");
+            describe(view, result.rows.size() + " rows were readable with NO session"
+                           + " — which is the finding. Run it again to see them.");
+        } else {
+            view.showRows();
+            Result landed = asPreferred(result);
+            show(view, landed);
+            settled(view, ranAs, result.outcome() != null ? result.outcome()
+                    : result.rows.size() + (result.rows.size() == 1 ? " row" : " rows"));
+            // The values are echoed because the whole point of this window is that what
+            // is on screen says what produced it: a plausible number from $1=1963 looks
+            // exactly like a plausible number from $1=1964. Clipped, so one pasted
+            // paragraph cannot take the bar.
+            // KEPT, not just printed: the toggle rewrites the note and has to put this
+            // back after it, or flipping to the raw reading would silently drop the
+            // echo of what was bound.
+            view.noteSuffix = one.which() + one.boundNote();
+            describe(view, landed.note + view.noteSuffix);
+        }
+    }
+
+    /** What happens when a statement is REFUSED or never reaches the server. The counterpart, and
+     * the reason this one is a method too: the difference between the two is the feature. Nothing
+     * is recorded here, and the red goes on here and nowhere else. */
+    private void refused(ResultView view, Exception e, String ranAs) {
+        results.getSelectionModel().select(view.tab);
+        view.clearRows();
+        view.showRows();
+        copy.setDisable(true);
+        // RED NOW, because the answer agrees with the prediction. Judged against the
+        // caller that filled this tab and not against the picker, which may have moved
+        // between sending and failing -- a prediction about the wrong person would be
+        // worse than none, in the window built to stop exactly that confusion.
+        String refusedFor = view.origin.anonymous() ? null : view.origin.slot();
+        view.markRefusals(name -> refusedToCaller(name, refusedFor),
+                          (owner, field) -> refusedColumnToCaller(owner, field, refusedFor));
+        settled(view, ranAs, "refused");
+        describe(view, "✖ " + e.getMessage());
+    }
+
     private void rememberInHistory(ResultView view) {
         if (view == null || view.statement == null || view.statement.isBlank())
             return;
@@ -9632,65 +9708,14 @@ public final class KbsCliUiApplication extends Application {
                     Result result = executeBound(one);
                     boolean anonymous = anonymousCaller;
                     Platform.runLater(() -> {
-                        // Front first: the operator may have switched tabs while this ran, and an answer
-                        // written into one tab under a status line describing another is this window's
-                        // one unforgivable bug wearing a different hat.
-                        results.getSelectionModel().select(view.tab);
-                        // HERE, and not where the tab was set up. A statement that was refused, or that
-                        // never reached the server, is not something that was run -- and a history of
-                        // attempts is a different list from a history of executions, with a Rerun
-                        // button that offers to repeat things which cannot be repeated. The anonymous
-                        // branch below counts: those rows WERE readable, they are merely not shown.
-                        rememberInHistory(view);
-                        // NO RED over an answer. Whatever the declaration predicts, the rows below are
-                        // what happened, and a prediction drawn over its own refutation is just wrong.
-                        view.markRefusals(name -> false, (owner, field) -> false);
-                        // The gate is about ROWS SOMEBODY READ. A write's result is its row count and
-                        // the statement that produced it -- which the operator has just confirmed on a
-                        // dialog of its own -- so it carries an outcome of its own and skips this.
-                        if (anonymous && result.outcome() == null && !result.rows.isEmpty()
-                            && !allowAnonymousRows(result.rows.size(), consent)) {
-                            view.clearRows();
-                            view.showRows();
-                            copy.setDisable(true);
-                            settled(view, ranAs, "not shown");
-                            describe(view, result.rows.size() + " rows were readable with NO session"
-                                           + " — which is the finding. Run it again to see them.");
-                        } else {
-                            view.showRows();
-                            Result landed = asPreferred(result);
-                            show(view, landed);
-                            settled(view, ranAs, result.outcome() != null ? result.outcome()
-                                    : result.rows.size() + (result.rows.size() == 1 ? " row" : " rows"));
-                            // The values are echoed because the whole point of this window is that what
-                            // is on screen says what produced it: a plausible number from $1=1963 looks
-                            // exactly like a plausible number from $1=1964. Clipped, so one pasted
-                            // paragraph cannot take the bar.
-                            // KEPT, not just printed: the toggle rewrites the note and has to put this
-                            // back after it, or flipping to the raw reading would silently drop the
-                            // echo of what was bound.
-                            view.noteSuffix = one.which() + one.boundNote();
-                            describe(view, landed.note + view.noteSuffix);
-                        }
+                        answered(view, one, result, ranAs, anonymous, consent);
                         if (last)
                             setRunning(false);
                         applied.countDown();
                     });
                 } catch (Exception e) {
                     Platform.runLater(() -> {
-                        results.getSelectionModel().select(view.tab);
-                        view.clearRows();
-                        view.showRows();
-                        copy.setDisable(true);
-                        // RED NOW, because the answer agrees with the prediction. Judged against the
-                        // caller that filled this tab and not against the picker, which may have moved
-                        // between sending and failing -- a prediction about the wrong person would be
-                        // worse than none, in the window built to stop exactly that confusion.
-                        String refusedFor = view.origin.anonymous() ? null : view.origin.slot();
-                        view.markRefusals(name -> refusedToCaller(name, refusedFor),
-                                          (owner, field) -> refusedColumnToCaller(owner, field, refusedFor));
-                        settled(view, ranAs, "refused");
-                        describe(view, "✖ " + e.getMessage());
+                        refused(view, e, ranAs);
                         if (last)
                             setRunning(false);
                         applied.countDown();

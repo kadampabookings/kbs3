@@ -383,6 +383,87 @@ public class HistoryPanelCheck {
         check("firing a lit star stops keeping it", kept.load().isEmpty());
         check("and the favourites list empties with it", favourites.getItems().isEmpty());
 
+        section("A SUCCESS is what gets remembered, and a refusal is what gets painted");
+        // THE WIRE BETWEEN THE TWO HALVES. Everything above drives the panel by writing to the store
+        // the way another window would; nothing reaches the path that decides a statement is worth
+        // remembering, because that path begins by sending DQL to a real server. These two methods
+        // are that decision, pulled out so a check can stand here: delete the recording, or move it
+        // up among the lines that set the tab up, and nothing else in this suite would notice.
+        store.clear();
+        kept.clear();
+        Object view = WindowCheckSupport.call(app, "targetView", false);
+        WindowCheckSupport.set(view, "statement", "select count(1) from Organization");
+        WindowCheckSupport.set(view, "origin", new dev.webfx.stack.db.query.cli.ResultOrigin(
+            false, "bo", "someone@example.invalid", "bo",
+            "wss://staging.kadampabookings.org:443"));
+        WindowCheckSupport.set(view, "typedParameters", new String[]{"7"});
+
+        Class<?> boundType = Class.forName("org.kadampabookings.kbs.cli.ui.KbsCliUiApplication$Bound");
+        Class<?> resultType = Class.forName("org.kadampabookings.kbs.cli.ui.KbsCliUiApplication$Result");
+        Class<?> consentType =
+            Class.forName("org.kadampabookings.kbs.cli.ui.KbsCliUiApplication$RowsConsent");
+        Class<?> viewType = Class.forName("org.kadampabookings.kbs.cli.ui.KbsCliUiApplication$ResultView");
+        java.lang.reflect.Constructor<?> boundMaker = boundType.getDeclaredConstructors()[0];
+        boundMaker.setAccessible(true);
+        Object one = boundMaker.newInstance("select count(1) from Organization",
+            "select count(1) from Organization", new Object[0], new String[0], new String[]{"7"},
+            "", "", null, null);
+        java.lang.reflect.Constructor<?> resultMaker =
+            resultType.getDeclaredConstructor(String[].class, java.util.List.class, String.class);
+        resultMaker.setAccessible(true);
+        // BUILT, not List.of(new String[]{"1"}) -- that spreads into a one-element List<String>, and
+        // the row only turns out to be a String where a String[] was meant once something reads it.
+        java.util.List<String[]> rows = new java.util.ArrayList<>();
+        rows.add(new String[]{"1"});
+        Object result = resultMaker.newInstance(new String[]{"n"}, rows, "1 row");
+        java.lang.reflect.Constructor<?> consentMaker = consentType.getDeclaredConstructor();
+        consentMaker.setAccessible(true);
+
+        Method answered = KbsCliUiApplication.class.getDeclaredMethod("answered", viewType,
+            boundType, resultType, String.class, boolean.class, consentType);
+        answered.setAccessible(true);
+        Method wasRefused = KbsCliUiApplication.class.getDeclaredMethod("refused", viewType,
+            Exception.class, String.class);
+        wasRefused.setAccessible(true);
+
+        answered.invoke(app, view, one, result, "bo", false, consentMaker.newInstance());
+        check("a statement that landed is remembered", store.load().size() == 1);
+        check("with the caller that ran it and the values it was run with",
+              store.load().get(0).username().equals("someone@example.invalid")
+              && store.load().get(0).parameters().equals(List.of("7")));
+
+        // THE ASYMMETRY IS THE FEATURE. A history of attempts is a different list from a history of
+        // executions, and it carries a Rerun button offering to repeat things that cannot be.
+        //
+        // A DIFFERENT STATEMENT, and that is not a detail. Refusing the one just answered proves
+        // nothing: record() drops a duplicate ask before prepending, so a refusal recorded by mistake
+        // would collapse into the row already there and the count would not move. This assertion
+        // passed against a deliberately broken build until the statement changed.
+        WindowCheckSupport.set(view, "statement", "select name from Organization where id=:id");
+        wasRefused.invoke(app, view, new IllegalArgumentException("refused"), "bo");
+        check("a statement that was refused is NOT remembered", store.load().size() == 1);
+        check("and the history holds the one that landed, not the one that was refused",
+              store.load().get(0).statement().equals("select count(1) from Organization"));
+        WindowCheckSupport.set(view, "statement", "select count(1) from Organization");
+
+        section("No red over an answer, and red over a refusal");
+        Object decorator = ((DqlEditor) WindowCheckSupport.field(view, "statementCode"))
+            .getSyntaxDecorator();
+        @SuppressWarnings("unchecked")
+        java.util.function.Predicate<String> afterRefusal =
+            (java.util.function.Predicate<String>) WindowCheckSupport.field(decorator, "refusedClass");
+        answered.invoke(app, view, one, result, "bo", false, consentMaker.newInstance());
+        @SuppressWarnings("unchecked")
+        java.util.function.Predicate<String> afterAnswer =
+            (java.util.function.Predicate<String>) WindowCheckSupport.field(decorator, "refusedClass");
+        // Whatever the declaration predicts, the rows on screen are what happened, so nothing is red.
+        check("an answer leaves no name refused",
+              !afterAnswer.test("Person") && !afterAnswer.test("Document")
+              && !afterAnswer.test("Organization"));
+        // Not an assertion about WHICH names go red -- that is StatementStripCheck's -- but that the
+        // refusal path installs its own judgement rather than leaving the answer's blanket of no.
+        check("and a refusal installed a different one", afterRefusal != afterAnswer);
+
         section("A narrow panel eats the text, never the buttons");
         // The panel used to stop narrowing while the statement was already clipped and the buttons
         // were cut off behind a horizontal scrollbar -- it was wide BECAUSE its contents did not fit.
