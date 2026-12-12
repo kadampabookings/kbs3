@@ -7751,7 +7751,7 @@ public final class KbsCliUiApplication extends Application {
             javafx.scene.control.Alert confirm = new javafx.scene.control.Alert(
                 javafx.scene.control.Alert.AlertType.CONFIRMATION,
                 "Forget all " + kept + " statement" + (kept == 1 ? "" : "s") + " in the " + r.what()
-                + ", along with the values bound to them?"
+                + (r.capped() ? ", along with the values bound to them?" : "?")
                 + (hidden > 0 ? "\n\nThat includes " + hidden + " the mode or the filter is hiding." : "")
                 + "\n\nThis deletes the file. It cannot be undone.",
                 javafx.scene.control.ButtonType.CANCEL, javafx.scene.control.ButtonType.OK);
@@ -7830,10 +7830,35 @@ public final class KbsCliUiApplication extends Application {
 
     /** Re-reads the favourites' file, and the keys the History's stars are drawn from. */
     private void refreshSaved() {
+        stripAnythingPersonalFromFavourites();
         savedKeys.clear();
         for (StatementHistory.Entry each : savedStatements.load())
             savedKeys.add(each.askKey());
         refreshRows(savedRows);
+    }
+
+    /**
+     * Takes the values and the callers out of favourites kept before they were templates.
+     *
+     * <p>A short-lived shape wrote them whole. Leaving those rows would keep somebody's id and email
+     * indefinitely in the file whose values were dropped for exactly that reason -- and it would do it
+     * invisibly, since nothing on screen distinguishes a row kept last week from one kept today. A
+     * privacy change that only applies to data arriving after it is not one.
+     *
+     * <p>Says so when it acts. Rewriting somebody's file underneath them is the right thing here and
+     * still not a thing to do silently.
+     */
+    private void stripAnythingPersonalFromFavourites() {
+        List<StatementHistory.Entry> kept = savedStatements.load();
+        if (kept.stream().noneMatch(each -> !each.equals(each.asTemplate())))
+            return;
+        savedStatements.clear();
+        // OLDEST FIRST, because record() prepends: walked newest-first the list would come back
+        // reversed, and the order of these is the order they were kept in.
+        for (int i = kept.size() - 1; i >= 0; i--)
+            savedStatements.record(kept.get(i).asTemplate(), StatementHistory.MAX_LIMIT);
+        status.setText("✔ Favourites are templates now — the values and callers kept in the older"
+                       + " ones have been removed from the file.");
     }
 
     /**
@@ -7884,9 +7909,10 @@ public final class KbsCliUiApplication extends Application {
                ? "The last " + layout.statementHistoryLimit() + " statements are kept, with the values"
                  + " bound to them, in " + r.store().file().getFileName()
                  + " beside this window's other settings."
-               : "Statements you keep with the star in the History are listed here, with the values"
-                 + " bound to them, in " + r.store().file().getFileName() + ". Nothing forgets them"
-                 + " but you.")
+               : "Statements you keep with the star in the History are listed here as templates —"
+                 + " the statement and the server, never the values it was run with, in "
+                 + r.store().file().getFileName() + ". Running one asks for its values again."
+                 + " Nothing forgets them but you.")
             : wanted.isEmpty()
               ? ofMode.size() + " " + kind + (ofMode.size() == 1 ? "" : "s") + ofTheLast + " kept."
                 + andTheRest + " The values bound to each are kept too, so a repeat is a repeat —"
@@ -7955,7 +7981,7 @@ public final class KbsCliUiApplication extends Application {
      * is Settings' "repeat as the caller selected now" that decides between asking as somebody else
      * and refusing.
      */
-    private void rerunFromHistory(StatementHistory.Entry entry) {
+    private void rerunFromHistory(StatementHistory.Entry entry, boolean template) {
         if (entry == null || entry.statement().isBlank())
             return;
         // HELD WHILE ANYTHING IS RUNNING, like every other trigger in this window. setBusy disables
@@ -7992,6 +8018,16 @@ public final class KbsCliUiApplication extends Application {
             status.setText("✖ That ran against " + entry.server() + ", and this window is on " + mine
                            + ". One window talks to one server, so it cannot be repeated here —"
                            + " open another window on that server, or append it to the pad.");
+            return;
+        }
+        // A TEMPLATE RUNS AS WHOEVER IS SELECTED NOW, and asks for its values. There is no caller to
+        // check it against: a template keeps none, deliberately, so there is also no claim being made
+        // that this is a repeat of anything. The tab names the caller that actually ran it, as it does
+        // for anything else. The cross-server refusal above still stands -- a probe kept against
+        // staging is not a probe you meant to send somewhere else by pressing one button.
+        if (template) {
+            runAll(List.of(new Chosen(entry.statement(), " · from favourites")),
+                   new String[0], rerunOpensNewTab);
             return;
         }
         // THE SAME TEST THE RESULT TABS USE, not a weaker one of this panel's own. Matching the slot
@@ -8134,7 +8170,7 @@ public final class KbsCliUiApplication extends Application {
 
             again.setGraphic(Icons.rerun(13));
             again.setTooltip(new Tooltip("Run this again, with the values it was run with"));
-            again.setOnAction(e -> rerunFromHistory(current));
+            again.setOnAction(e -> rerunFromHistory(current, !rows.savable()));
             // THE BUTTON LOOKS THE WAY IT BEHAVES. rerunFromHistory refuses while anything is in
             // flight, and a button that takes the click and then explains itself invites the click.
             again.disableProperty().bind(run.disabledProperty());
@@ -8147,10 +8183,12 @@ public final class KbsCliUiApplication extends Application {
             keep.setOnAction(e -> {
                 if (current == null)
                     return;
-                boolean kept = savedKeys.contains(current.askKey());
+                // AS A TEMPLATE: the statement and the server, without the values or the caller.
+                StatementHistory.Entry template = current.asTemplate();
+                boolean kept = savedKeys.contains(template.askKey());
                 if (kept)
                     savedStatements.forget(savedStatements.load().stream()
-                        .filter(current::isSameAsk).findFirst().orElse(null));
+                        .filter(template::isSameAsk).findFirst().orElse(null));
                 else if (savedKeys.size() >= StatementHistory.MAX_LIMIT) {
                     // REFUSED, NOT SILENTLY TRADED. record() truncates to the limit, so keeping the
                     // 1001st would drop the oldest -- under a note that says nothing forgets these but
@@ -8165,9 +8203,10 @@ public final class KbsCliUiApplication extends Application {
                     // MAX_LIMIT, not the window's history limit. The point of keeping one is that the
                     // history's cap does not reach it; capping the favourites at the same number would
                     // make the two lists forget together, which is what this list exists not to do.
-                    savedStatements.record(current, StatementHistory.MAX_LIMIT);
+                    savedStatements.record(template, StatementHistory.MAX_LIMIT);
                 afterChange(savedRows);
-                status.setText(kept ? "✔ No longer kept." : "✔ Kept. It is in the Favourites now.");
+                status.setText(kept ? "✔ No longer kept."
+                    : "✔ Kept as a template — the statement, not the values it was run with.");
             });
 
             append.setGraphic(Icons.code(13));
@@ -8252,17 +8291,23 @@ public final class KbsCliUiApplication extends Application {
 
             if (rows.savable()) {
                 // READ FROM THE SET, not from the file. updateItem runs on every scroll tick.
-                boolean kept = savedKeys.contains(entry.askKey());
+                // THE TEMPLATE'S key, which is what was written. Comparing the row's own key would
+                // leave the star dark on the row that had just lit it, every row differing from its
+                // template by the very values the template drops.
+                boolean kept = savedKeys.contains(entry.asTemplate().askKey());
                 keep.setGraphic(Icons.star(13, kept));
                 keep.setTooltip(new Tooltip(kept
                     ? "Kept in the Favourites. Click to stop keeping it."
-                    : "Keep this statement, with the values it was run with"));
+                    : "Keep this statement as a template — its values are not kept"));
             }
             where.setText(entry.environment().label().isEmpty()
                           ? entry.server() : entry.environment().label());
             where.setStyle("-fx-text-fill: " + Theme.serverFrame(entry.environment())
                            + "; -fx-font-weight: bold;");
-            who.setText(entry.who() + " · "
+            // A TEMPLATE HAS NO CALLER, and who() would read "anonymous" for one -- which is not a
+            // fact about the row but an artefact of the fields it does not carry. It is the plainest
+            // kind of wrong this window can be: an identity stated that nobody chose.
+            who.setText((rows.savable() ? entry.who() : "template") + " · "
                 + java.time.LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(entry.whenMillis()),
                     java.time.ZoneId.systemDefault()).format(WHEN)
                 + (entry.parameters().isEmpty() ? ""

@@ -196,6 +196,31 @@ public class StatementHistoryCheck {
               .noneMatch(e -> e.parameters().contains("someone@example.invalid")));
         check("while the rows nobody asked about are untouched", history.load().size() == 3);
 
+        section("A template keeps the shape and nothing about a person");
+        StatementHistory.Entry ran = new StatementHistory.Entry(77L, "wss://staging:443", "bo",
+            "someone@example.invalid", "bo", "select firstName from Person where id=:id",
+            List.of("1963"));
+        StatementHistory.Entry template = ran.asTemplate();
+        check("the statement survives", template.statement().equals(ran.statement()));
+        check("the server survives, so a kept probe still says where it came from",
+              template.server().equals(ran.server()));
+        check("the time survives, so you can see how old it is", template.whenMillis() == 77L);
+        check("the VALUES do not", template.parameters().isEmpty());
+        // A username here is an email address. Taking the values out for being personal data and
+        // leaving that in would miss the point of having done it.
+        check("nor the username", template.username().isEmpty());
+        check("nor the slot or the arm", template.slot().isEmpty() && template.arm().isEmpty());
+        check("so nothing in a template names a person except what the statement itself says",
+              template.askKey().equals(new StatementHistory.Entry(0L, "wss://staging:443", "", "", "",
+                  "select firstName from Person where id=:id", List.of()).askKey()));
+
+        // Two runs of one question, by different callers with different values, are ONE template.
+        StatementHistory.Entry alsoRan = new StatementHistory.Entry(88L, "wss://staging:443", "fo",
+            "other@example.invalid", "fo", "select firstName from Person where id=:id",
+            List.of("1964"));
+        check("two runs of the same question keep as the same template",
+              template.isSameAsk(alsoRan.asTemplate()));
+
         section("askKey agrees with isSameAsk, or a star would lie");
         StatementHistory.Entry one = new StatementHistory.Entry(1L, "s", "bo", "u", "bo",
             "select count(1) from Person where id=:id", List.of("1963"));

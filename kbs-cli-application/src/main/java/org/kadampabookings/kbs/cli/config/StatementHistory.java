@@ -123,6 +123,27 @@ public final class StatementHistory {
         }
 
         /**
+         * This row as a TEMPLATE: the statement and the server it came from, and nothing else.
+         *
+         * <p>What the Favourites keep. The values go because a statement kept for months with
+         * somebody's id and email bound to it is personal data held indefinitely for the sake of a
+         * convenience -- and the shape is the part worth keeping anyway, since the row you want next
+         * week is this question about a different person.
+         *
+         * <p><b>The caller goes with them.</b> Partly because a username here is an email address, so
+         * keeping it would leave the file holding personal data after the values were taken out of it
+         * for exactly that reason. Partly because it would not work: a template pinned to the session
+         * that first ran it is unusable the moment that session lapses, and "run this as whoever I am
+         * now" is what a template means.
+         *
+         * <p>The time stays. It says how old a kept probe is, which is worth knowing about a question
+         * you are asking the database again.
+         */
+        public Entry asTemplate() {
+            return new Entry(whenMillis, server, "", "", "", statement, List.of());
+        }
+
+        /**
          * The same identity {@link #isSameAsk} compares, as one string.
          *
          * <p>For callers that must ask "is this row in that list" about many rows at once, where a

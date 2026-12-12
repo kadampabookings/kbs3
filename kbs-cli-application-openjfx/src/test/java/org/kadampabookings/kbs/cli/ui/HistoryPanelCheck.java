@@ -127,9 +127,9 @@ public class HistoryPanelCheck {
         Label status = (Label) WindowCheckSupport.field(app, "status");
         status.setText("");
         Method rerun = KbsCliUiApplication.class
-            .getDeclaredMethod("rerunFromHistory", StatementHistory.Entry.class);
+            .getDeclaredMethod("rerunFromHistory", StatementHistory.Entry.class, boolean.class);
         rerun.setAccessible(true);
-        rerun.invoke(app, list.getItems().get(0));   // the row is staging; the window is on production
+        rerun.invoke(app, list.getItems().get(0), false);   // the row is staging; the window is on production
         check("it says no", status.getText().startsWith("✖"));
         check("and it names BOTH servers, so the refusal can be acted on",
               status.getText().contains("staging.kadampabookings.org")
@@ -237,8 +237,8 @@ public class HistoryPanelCheck {
         store.clear();
         kept.clear();
         StatementHistory.Entry worthKeeping = new StatementHistory.Entry(90L,
-            "wss://staging.kadampabookings.org:443", "bo", "u", "bo",
-            "select count(1) from Organization", List.of());
+            "wss://staging.kadampabookings.org:443", "bo", "someone@example.invalid", "bo",
+            "select firstName from Person where id=:id", List.of("1963"));
         store.record(worthKeeping, 100);
         refreshSaved.invoke(app);
         refresh.invoke(app);
@@ -254,8 +254,33 @@ public class HistoryPanelCheck {
 
         star.fire();
         check("firing it writes the statement to the favourites' own file", kept.load().size() == 1);
-        check("with the caller and the values it was run with", kept.load().get(0).isSameAsk(worthKeeping));
-        check("and the history still has it too", store.load().size() == 1);
+        StatementHistory.Entry stored = kept.load().get(0);
+        check("as a template: the statement and the server it came from",
+              stored.isSameAsk(worthKeeping.asTemplate()));
+        check("the value it was run with is NOT kept", stored.parameters().isEmpty());
+        // A username here is an email address, so leaving it in would hold personal data
+        // indefinitely for the sake of a convenience -- which is what dropping the values was about.
+        check("nor the caller that ran it", stored.username().isEmpty() && stored.slot().isEmpty()
+              && stored.arm().isEmpty());
+
+        // THE PROPERTY THAT MAKES IT A TEMPLATE. The same question asked about somebody else, by
+        // somebody else, is the same kept row -- so its star is already lit.
+        store.record(new StatementHistory.Entry(91L, "wss://staging.kadampabookings.org:443", "fo",
+            "other@example.invalid", "fo", "select firstName from Person where id=:id",
+            List.of("1964")), 100);
+        refreshSaved.invoke(app);
+        refresh.invoke(app);
+        javafx.scene.control.ListCell<StatementHistory.Entry> another =
+            list.getCellFactory().call(list);
+        WindowCheckSupport.call(another, "updateItem", list.getItems().get(0), false);
+        javafx.scene.control.Button otherStar = (javafx.scene.control.Button)
+            ((javafx.scene.layout.HBox) ((javafx.scene.layout.VBox) another.getGraphic())
+                .getChildren().get(1)).getChildren().get(3);
+        check("another run of the same question shows as already kept",
+              otherStar.getTooltip().getText().startsWith("Kept"));
+        check("and keeping is not duplicated by it", kept.load().size() == 1);
+        check("and keeping took nothing out of the history: both runs are still there",
+              store.load().size() == 2);
 
         // THE WHOLE POINT. A favourite that the cap or Clear history could take would not be kept at
         // all -- it would be a history row wearing a star.
@@ -269,6 +294,44 @@ public class HistoryPanelCheck {
         check("and the favourites panel shows it", favourites.getItems().size() == 1);
         store.trim(1);
         check("so does trimming the history to its limit", kept.load().size() == 1);
+
+        section("A favourite kept before templates has its values taken out of the file");
+        // The shape that wrote values and callers lived for one commit. Leaving those rows would hold
+        // somebody's id and email indefinitely in the file whose values were dropped for that reason,
+        // and nothing on screen would distinguish them from the rest.
+        kept.clear();
+        kept.record(new StatementHistory.Entry(95L, "wss://staging.kadampabookings.org:443", "bo",
+            "someone@example.invalid", "bo", "select firstName from Person where id=:id",
+            List.of("1963")), 100);
+        check("the old shape is there to begin with",
+              !kept.load().get(0).parameters().isEmpty());
+        status.setText("");
+        refreshSaved.invoke(app);
+        StatementHistory.Entry migrated = kept.load().get(0);
+        check("the value is gone from the file", migrated.parameters().isEmpty());
+        check("and so is the caller", migrated.username().isEmpty() && migrated.slot().isEmpty());
+        check("the statement and the server are untouched",
+              migrated.statement().equals("select firstName from Person where id=:id")
+              && migrated.server().equals("wss://staging.kadampabookings.org:443"));
+        check("and it says so rather than rewriting the file silently",
+              status.getText().contains("templates now"));
+        // Twice over must do nothing: a migration that kept firing would rewrite the file on every
+        // refresh and keep announcing itself.
+        status.setText("");
+        refreshSaved.invoke(app);
+        check("a second pass does nothing and says nothing", status.getText().isEmpty());
+
+        // Put both files back the way the sections below expect them: that row in the history, and
+        // kept, so its star is lit again.
+        kept.clear();
+        store.clear();
+        store.record(worthKeeping, 100);
+        kept.record(worthKeeping.asTemplate(), StatementHistory.MAX_LIMIT);
+        refreshSaved.invoke(app);
+        refresh.invoke(app);
+        WindowCheckSupport.call(starred, "updateItem", list.getItems().get(0), false);
+        check("the row is kept and lit again before the sections that need it",
+              starred.getGraphic() != null && kept.load().size() == 1);
 
         section("A full favourites list refuses rather than forgetting quietly");
         // record() truncates to its limit, so keeping one too many would drop the OLDEST -- the one
@@ -376,7 +439,7 @@ public class HistoryPanelCheck {
         serverBox.getEditor().setText("wss://staging.kadampabookings.org:443");
         run.setDisable(true);
         status.setText("");
-        rerun.invoke(app, list.getItems().get(0));
+        rerun.invoke(app, list.getItems().get(0), false);
         check("a rerun during a run is refused", status.getText().startsWith("✖"));
         check("and it says a run is what is in the way",
               status.getText().contains("Something is running"));
@@ -392,7 +455,7 @@ public class HistoryPanelCheck {
         refresh.invoke(app);
         serverBox.getEditor().setText("wss://staging.kadampabookings.org:443");
         status.setText("");
-        rerun.invoke(app, list.getItems().get(0));
+        rerun.invoke(app, list.getItems().get(0), false);
         check("a row with no server of its own is refused", status.getText().startsWith("✖"));
         check("and it says that is why", status.getText().contains("does not say which server"));
 
@@ -402,7 +465,7 @@ public class HistoryPanelCheck {
         refresh.invoke(app);
         serverBox.getEditor().setText("wss://");          // parses to nothing
         status.setText("");
-        rerun.invoke(app, list.getItems().get(0));
+        rerun.invoke(app, list.getItems().get(0), false);
         check("a window with no readable server is refused too", status.getText().startsWith("✖"));
         check("and it names the row's server, so the operator knows what to point at",
               status.getText().contains("staging.kadampabookings.org"));
