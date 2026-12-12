@@ -298,6 +298,8 @@ public final class KbsCliUiApplication extends Application {
     private final Label writeSweepPlan = new Label();
     private final Label writeSweepRefusal = new Label();
     private final Label writeSweepProgress = new Label();
+    private final javafx.scene.control.ProgressBar writeSweepBar =
+        new javafx.scene.control.ProgressBar(0);
     private final ListView<String> writeSweepResults = new ListView<>();
 
     /** The panel's own way out, in its top bar. The tool button is how it comes back. */
@@ -6929,11 +6931,25 @@ public final class KbsCliUiApplication extends Application {
         writeSweepRefusal.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
         writeSweepProgress.setWrapText(true);
         writeSweepProgress.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
+        // The read sweep's bar, and its two hard-won lines. Full width, because the value of the thing
+        // is the proportion it draws. And a MINIMUM HEIGHT, which is not belt and braces: a VBox short
+        // of room shrinks its children towards their minimum, a Control's minimum is zero, and this
+        // panel is routinely short of room because the findings list below grows. Next door that laid
+        // the bar out at 324 x 0 -- present, visible, managed, drawing nothing -- and every assertion
+        // about it passed; a screenshot is what caught it.
+        writeSweepBar.setMaxWidth(Double.MAX_VALUE);
+        writeSweepBar.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
+        // DETERMINATE from rest, for the reason the read sweep's is: this panel has already said "307
+        // steps" before anybody presses anything, so a barber's pole would be throwing away a number it
+        // has worked out and shown. It sits at zero through the connection and the rollback proof --
+        // honestly, since no step has been sent -- and the line under it says which of those is going on.
+        showWriteSweepBar(false);
         writeSweepResults.setPrefHeight(220);
         writeSweepResults.setPlaceholder(new Label("Nothing to look at. Every step is in the result"
             + " tab; this lists only what wants reading."));
         javafx.scene.layout.VBox box = new javafx.scene.layout.VBox(10, title, note, callerRow,
-            writeSweepPlan, writeSweepRun, writeSweepRefusal, writeSweepProgress, writeSweepResults);
+            writeSweepPlan, writeSweepRun, writeSweepRefusal, writeSweepBar, writeSweepProgress,
+            writeSweepResults);
         box.setPadding(new javafx.geometry.Insets(12));
         return box;
     }
@@ -6973,6 +6989,22 @@ public final class KbsCliUiApplication extends Application {
      * <p>Shown in the panel rather than only in the confirmation, because the cost of a run is not a
      * thing somebody should have to open a dialog to learn.
      */
+    /**
+     * Puts the bar on screen at zero, or takes it away entirely.
+     *
+     * <p>Taken AWAY rather than left full at the end, as the read sweep's is. A finished bar sitting at
+     * 100% is the one state a progress bar cannot describe: it is indistinguishable from a run still
+     * going that happens to be nearly done. The verdict in the status bar already says what the run came
+     * to, and nothing on screen should have to be read twice to find out whether it is live.
+     *
+     * <p>Unmanaged as well as invisible, or it would hold its own height open for the life of the
+     * window and leave a blank strip under the button whenever nothing is running.
+     */
+    private void showWriteSweepBar(boolean showing) {
+        writeSweepBar.setVisible(showing);
+        writeSweepBar.setManaged(showing);
+    }
+
     private List<WriteSweep.Step> writeSweepPlan(java.util.Map<String, String> declined) {
         return WriteSweep.planFor(allClasses, declined);
     }
@@ -7070,6 +7102,8 @@ public final class KbsCliUiApplication extends Application {
         takeRunMutex(true);
         writeSweepRun.setDisable(true);
         writeSweepResults.getItems().clear();
+        writeSweepBar.setProgress(0);
+        showWriteSweepBar(true);
         writeSweepProgress.setText("Connecting to " + server + "…");
         ResultView view = targetView(false);
         view.statement = "write-sweep — every class in the model asked what " + entry.username()
@@ -7149,8 +7183,13 @@ public final class KbsCliUiApplication extends Application {
                             findings.add(writeSweepVerdictOf(answer) + "   " + step
                                          + "   — " + firstLineOf(answer.detail()));
                         int done = ++sent;
-                        Platform.runLater(() -> writeSweepProgress.setText(
-                            "Sent " + done + " of " + plan.size() + " as " + entry.username() + "…"));
+                        // The denominator is the PLAN's size, not the rows written so far: a run that
+                        // stops early must leave the bar short of the end, because that is what happened.
+                        Platform.runLater(() -> {
+                            writeSweepBar.setProgress(done / (double) plan.size());
+                            writeSweepProgress.setText(
+                                "Sent " + done + " of " + plan.size() + " as " + entry.username() + "…");
+                        });
                         if (answer.mustStop()) {
                             findings.add(PROBLEM_MARK + " the sweep stopped here: " + answer.detail());
                             break;
@@ -7168,6 +7207,7 @@ public final class KbsCliUiApplication extends Application {
                 show(view, new Result(WRITE_SWEEP_COLUMNS, rows, tally, WRITE_SWEEP_VERDICT_COLUMN));
                 settled(view, "write-sweep", tally);
                 writeSweepResults.getItems().setAll(findings);
+                showWriteSweepBar(false);
                 writeSweepProgress.setText("");
                 status.setText(said);
                 styleStatus();
