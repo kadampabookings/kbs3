@@ -176,6 +176,48 @@ public class HistoryPanelCheck {
         filter.setText("");
         check("and clearing the filter brings every row back", list.getItems().size() == 3);
 
+        section("Reads and writes are two lists, never one");
+        // Every row here carries a button that repeats it with the values it was run with, so for an
+        // update or a delete that is a second execution one click away. A single "show reads only"
+        // tick would have an unticked state meaning "show everything", putting the writes back AMONG
+        // the reads -- and a mixed list is what makes a mis-click possible at all.
+        store.clear();
+        store.record(new StatementHistory.Entry(80L, "s", "bo", "u", "bo",
+            "select name from Organization", List.of()), 100);
+        store.record(new StatementHistory.Entry(81L, "s", "bo", "u", "bo",
+            "update Person set firstName=:n where id=:id", List.of("x", "1")), 100);
+        store.record(new StatementHistory.Entry(82L, "s", "bo", "u", "bo",
+            "delete Person where id=:id", List.of("1")), 100);
+        // Not parsable as either. The classifier calls nothing a read unless it says select or with,
+        // so this has to land on the careful side rather than in the list whose rows look safe.
+        store.record(new StatementHistory.Entry(83L, "s", "bo", "u", "bo", "begin", List.of()), 100);
+        refresh.invoke(app);
+
+        ToggleButton reads = (ToggleButton) WindowCheckSupport.field(app, "historyReads");
+        ToggleButton writes = (ToggleButton) WindowCheckSupport.field(app, "historyWrites");
+        check("the panel opens on reads", reads.isSelected() && !writes.isSelected());
+        check("and shows only the read", list.getItems().size() == 1
+              && list.getItems().get(0).statement().startsWith("select"));
+        check("while saying the others exist rather than hiding them silently: " + note.getText(),
+              note.getText().contains("in the other mode"));
+
+        writes.setSelected(true);
+        check("the writes mode holds exactly the rest", list.getItems().size() == 3);
+        check("the update and the delete are both there", list.getItems().stream()
+              .filter(e -> e.statement().startsWith("update") || e.statement().startsWith("delete"))
+              .count() == 2);
+        check("and so is the statement that could not be read as a select", list.getItems().stream()
+              .anyMatch(e -> e.statement().equals("begin")));
+        check("the two are exclusive — never both at once", !reads.isSelected());
+
+        // A ToggleGroup lets you click the selected one off, which would leave the panel in neither
+        // mode, showing nothing, with no way to tell which list you were looking at.
+        writes.setSelected(false);
+        check("and it cannot be left in neither", reads.isSelected() || writes.isSelected());
+
+        reads.setSelected(true);
+        check("back on reads, the writes are gone again", list.getItems().size() == 1);
+
         section("A narrow panel eats the text, never the buttons");
         // The panel used to stop narrowing while the statement was already clipped and the buttons
         // were cut off behind a horizontal scrollbar -- it was wide BECAUSE its contents did not fit.

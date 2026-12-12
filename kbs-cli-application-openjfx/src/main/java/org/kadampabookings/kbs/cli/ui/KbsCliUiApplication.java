@@ -194,6 +194,18 @@ public final class KbsCliUiApplication extends Application {
 
     private Label historyNote;
     private TextField historyFilter;
+    private ToggleButton historyReads;
+    private ToggleButton historyWrites;
+
+    /**
+     * Which statements this panel calls reads, memoised by their text.
+     *
+     * <p>Parsed, not matched by keyword — {@link StatementShape} runs the server's own compiler. Kept
+     * because the filter re-reads the whole list on every keystroke, and a thousand parses per
+     * character typed is a different panel from the one this is meant to be. The text is the key
+     * because the text is all the verb depends on.
+     */
+    private final java.util.Map<String, Boolean> historyReadness = new java.util.HashMap<>();
 
     private javafx.scene.Node historyPanel;
 
@@ -7675,6 +7687,35 @@ public final class KbsCliUiApplication extends Application {
         historyList.setPlaceholder(new Label("Nothing has been run from this window yet."));
         VBox.setVgrow(historyList, Priority.ALWAYS);
 
+        // TWO MODES, NEVER BOTH. A single "show reads only" tick has an unticked state that means
+        // "show everything", which puts the writes back AMONG the reads -- and a mixed list is what
+        // makes a mis-click possible in the first place, since every row here carries a button that
+        // repeats it with the values it was run with. For an update or a delete that is a second
+        // execution one click away. With two exclusive modes whatever is on screen is all of one kind,
+        // so a mis-click can be the wrong row but never the wrong KIND of row.
+        javafx.scene.control.ToggleGroup mode = new javafx.scene.control.ToggleGroup();
+        historyReads = new ToggleButton("Reads");
+        historyWrites = new ToggleButton("Writes");
+        historyReads.setToggleGroup(mode);
+        historyWrites.setToggleGroup(mode);
+        historyWrites.setTooltip(new Tooltip(
+            "The statements that CHANGE rows — insert, update, delete.\n\n"
+            + "Anything this tool could not read as a select lands here too, deliberately: the"
+            + " classifier only calls a statement a read when it says select or with, because"
+            + " mistaking a write for a read is the expensive direction of that error."));
+        historyReads.setSelected(!layout.statementHistoryShowsWrites());
+        historyWrites.setSelected(layout.statementHistoryShowsWrites());
+        // A ToggleGroup lets the selected one be clicked off, which would leave the panel in neither
+        // mode and showing nothing. There is no "neither" here.
+        mode.selectedToggleProperty().addListener((o, was, is) -> {
+            if (is == null && was != null)
+                was.setSelected(true);
+            else {
+                layout.saveStatementHistoryShowsWrites(historyWrites.isSelected());
+                refreshHistory();
+            }
+        });
+
         historyFilter = new TextField();
         historyFilter.setPromptText("filter statements…");
         historyFilter.setTooltip(new Tooltip(
@@ -7691,7 +7732,11 @@ public final class KbsCliUiApplication extends Application {
         // Same preference as a row: the control keeps its size and the typing room gives way, so a
         // narrow panel never leaves the only button that empties this file half off the edge.
         clearAll.setMinWidth(Region.USE_PREF_SIZE);
-        HBox head = new HBox(8, historyFilter, clearAll);
+        for (ToggleButton fixed : new ToggleButton[] {historyReads, historyWrites})
+            fixed.setMinWidth(Region.USE_PREF_SIZE);
+        HBox modes = new HBox(4, historyReads, historyWrites);
+        modes.setAlignment(Pos.CENTER_LEFT);
+        HBox head = new HBox(8, modes, historyFilter, clearAll);
         head.setAlignment(Pos.CENTER_LEFT);
         VBox box = new VBox(8, head, historyNote, historyList);
         box.setPadding(new Insets(10));
@@ -7704,24 +7749,43 @@ public final class KbsCliUiApplication extends Application {
         if (historyNote == null)
             return;
         List<StatementHistory.Entry> entries = statementHistory.load();
+        boolean writes = historyWrites != null && historyWrites.isSelected();
+        // THE MODE FIRST, then the text. The two lists are separate panels that share a box, so the
+        // filter narrows the one you are in and never reaches across into the other.
+        List<StatementHistory.Entry> ofMode = entries.stream()
+            .filter(e -> onlyReads(e) != writes).toList();
         String wanted = historyFilter == null || historyFilter.getText() == null
             ? "" : historyFilter.getText().trim().toLowerCase();
-        List<StatementHistory.Entry> shown = wanted.isEmpty() ? entries
-            : entries.stream().filter(e -> e.statement().toLowerCase().contains(wanted)).toList();
+        List<StatementHistory.Entry> shown = wanted.isEmpty() ? ofMode
+            : ofMode.stream().filter(e -> e.statement().toLowerCase().contains(wanted)).toList();
         historyList.getItems().setAll(shown);
+
+        String kind = writes ? "write" : "read";
+        int elsewhere = entries.size() - ofMode.size();
+        // THE OTHER MODE IS NAMED, ALWAYS. Hiding the writes is the point, but a panel that hid them
+        // SILENTLY would be a history that quietly disagrees with what was run -- and somebody who
+        // cannot find the update they just ran concludes the tool did not record it.
+        String andTheRest = elsewhere == 0 ? ""
+            : " " + elsewhere + " " + (writes ? "read" : "write") + (elsewhere == 1 ? "" : "s")
+              + " " + (elsewhere == 1 ? "is" : "are") + " in the other mode.";
         int limit = layout.statementHistoryLimit();
         historyNote.setText(entries.isEmpty()
             ? "The last " + limit + " statements are kept, with the values bound to them, in "
               + StatementHistory.FILE_NAME + " beside this window's other settings."
             : wanted.isEmpty()
-              ? entries.size() + " of the last " + limit + " kept. The values bound to each are kept"
-                + " too, so a repeat is a repeat — which is why Clear is here."
-              // BOTH NUMBERS WHILE FILTERING. A panel showing 2 rows out of 97 with a Clear button
+              ? ofMode.size() + " " + kind + (ofMode.size() == 1 ? "" : "s") + " of the last " + limit
+                + " kept." + andTheRest + " The values bound to each are kept too, so a repeat is a"
+                + " repeat — which is why Clear is here, and it removes all " + entries.size() + "."
+              // EVERY NUMBER WHILE FILTERING. A panel showing 2 rows out of 97 with a Clear button
               // over it must say what Clear would reach, or the filter becomes a way to delete 95
               // rows you had forgotten were there.
-              : shown.size() + " of " + entries.size() + " shown. Clear still removes all "
-                + entries.size() + ", filtered or not.");
+              : shown.size() + " of " + ofMode.size() + " " + kind + "s shown." + andTheRest
+                + " Clear still removes all " + entries.size() + ", filtered or not.");
         historyNote.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+        historyList.setPlaceholder(new Label(entries.isEmpty()
+            ? "Nothing has been run from this window yet."
+            : wanted.isEmpty() ? "No " + kind + " has been run from this window yet."
+                               : "No " + kind + " here contains that."));
     }
 
     /**
@@ -7865,6 +7929,27 @@ public final class KbsCliUiApplication extends Application {
             }
         }
         return origin.isAvailable(held, windowServer);
+    }
+
+    /**
+     * Whether that statement only reads, asked of the compiler the server itself runs.
+     *
+     * <p>Not a keyword match on the text. {@link StatementShape} parses it, and its fallback for a
+     * statement it cannot parse is deliberately asymmetric: only {@code select} or {@code with} makes
+     * something a read, so a half-typed statement, a transaction command and anything strange all land
+     * on the careful side of this question rather than in the list whose rows look safe to repeat.
+     *
+     * <p>Memoised, because the filter re-reads the whole history on every keystroke and the verb
+     * depends on nothing but the text.
+     */
+    private boolean onlyReads(StatementHistory.Entry entry) {
+        return historyReadness.computeIfAbsent(entry.statement(), text -> {
+            try {
+                return StatementShape.of(KbsDataSource.ID, text).verb() == StatementShape.Verb.SELECT;
+            } catch (Exception cannotTell) {
+                return false;   // not provably a read, so it is not in the list that looks safe
+            }
+        });
     }
 
     /** Moves the picker to the caller a row was run as, when that caller is still there. */
