@@ -50,9 +50,12 @@ public class HistoryPanelCheck {
         javafx.scene.Node bar = (javafx.scene.Node) buildBar.invoke(app);
         VBox rail = (VBox) ((javafx.scene.layout.HBox) bar).getChildren().get(0);
         ToggleButton history = (ToggleButton) WindowCheckSupport.field(app, "historyTool");
-        check("the rail holds five tools", rail.getChildren().size() == 5);
+        ToggleButton saved = (ToggleButton) WindowCheckSupport.field(app, "savedTool");
+        check("the rail holds six tools", rail.getChildren().size() == 6);
         check("History is the fourth, after the two that measure and before Settings",
               rail.getChildren().get(3) == history);
+        check("and Favourites sits beside it, being the same rows kept on purpose",
+              rail.getChildren().get(4) == saved);
         check("and it carries a glyph of its own",
               history.getGraphic() != null
               && !WindowCheckSupport.svgOf(history.getGraphic())
@@ -63,22 +66,34 @@ public class HistoryPanelCheck {
         check("the panel is titled History", "History".equals(titleOf.invoke(app, "history")));
 
         section("It shows what the FILE holds, not what this window happens to remember");
-        Method build = KbsCliUiApplication.class.getDeclaredMethod("buildHistoryPanel");
-        build.setAccessible(true);
-        check("it builds", build.invoke(app) != null);
         // ITS OWN DIRECTORY, not conf/ beside wherever this was started. The suite runs each check in
         // a temp working directory, so Path.of("conf") is already harmless there -- but this check
         // calls clear(), and a check that deletes the operator's real history when somebody runs it by
         // hand from the repository root is a check nobody should have to remember a rule about.
+        //
+        // BEFORE the panels are built, not after: each panel captures its store when it is built, so
+        // a redirection that came later would leave the window reading the real files while this
+        // check wrote to a temp one -- and every assertion below would be about the wrong file.
         java.nio.file.Path temp = java.nio.file.Files.createTempDirectory("history-panel-check");
         StatementHistory store = new StatementHistory(temp);
+        StatementHistory kept = new StatementHistory(temp, "saved-statements.tsv");
         WindowCheckSupport.set(app, "statementHistory", store);
+        WindowCheckSupport.set(app, "savedStatements", kept);
         store.clear();
+        kept.clear();
+
+        Method build = KbsCliUiApplication.class.getDeclaredMethod("buildStatementPanels");
+        build.setAccessible(true);
+        build.invoke(app);
+        check("both panels are built", WindowCheckSupport.field(app, "historyPanel") != null
+              && WindowCheckSupport.field(app, "savedPanel") != null);
         // Written straight to the store, as another window of this tool would.
         store.record(new StatementHistory.Entry(1L, "wss://staging.kadampabookings.org:443", "bo",
             "someone@example.invalid", "", "select count(1) from Person", List.of("7")), 100);
         Method refresh = KbsCliUiApplication.class.getDeclaredMethod("refreshHistory");
         refresh.setAccessible(true);
+        Method refreshSaved = KbsCliUiApplication.class.getDeclaredMethod("refreshSaved");
+        refreshSaved.setAccessible(true);
         refresh.invoke(app);
         @SuppressWarnings("unchecked")
         ListView<StatementHistory.Entry> list =
@@ -218,6 +233,93 @@ public class HistoryPanelCheck {
         reads.setSelected(true);
         check("back on reads, the writes are gone again", list.getItems().size() == 1);
 
+        section("A star keeps a statement where neither the cap nor Clear history reaches");
+        store.clear();
+        kept.clear();
+        StatementHistory.Entry worthKeeping = new StatementHistory.Entry(90L,
+            "wss://staging.kadampabookings.org:443", "bo", "u", "bo",
+            "select count(1) from Organization", List.of());
+        store.record(worthKeeping, 100);
+        refreshSaved.invoke(app);
+        refresh.invoke(app);
+
+        javafx.scene.control.ListCell<StatementHistory.Entry> starred =
+            list.getCellFactory().call(list);
+        WindowCheckSupport.call(starred, "updateItem", list.getItems().get(0), false);
+        javafx.scene.layout.HBox starredBar = (javafx.scene.layout.HBox)
+            ((javafx.scene.layout.VBox) starred.getGraphic()).getChildren().get(1);
+        javafx.scene.control.Button star =
+            (javafx.scene.control.Button) starredBar.getChildren().get(3);
+        check("a History row carries the star", star.isVisible() && star.isManaged());
+
+        star.fire();
+        check("firing it writes the statement to the favourites' own file", kept.load().size() == 1);
+        check("with the caller and the values it was run with", kept.load().get(0).isSameAsk(worthKeeping));
+        check("and the history still has it too", store.load().size() == 1);
+
+        // THE WHOLE POINT. A favourite that the cap or Clear history could take would not be kept at
+        // all -- it would be a history row wearing a star.
+        store.clear();
+        refresh.invoke(app);
+        check("Clear history leaves the favourite standing", kept.load().size() == 1);
+        @SuppressWarnings("unchecked")
+        ListView<StatementHistory.Entry> favourites =
+            (ListView<StatementHistory.Entry>) WindowCheckSupport.field(app, "savedList");
+        refreshSaved.invoke(app);
+        check("and the favourites panel shows it", favourites.getItems().size() == 1);
+        store.trim(1);
+        check("so does trimming the history to its limit", kept.load().size() == 1);
+
+        section("A full favourites list refuses rather than forgetting quietly");
+        // record() truncates to its limit, so keeping one too many would drop the OLDEST -- the one
+        // kept longest -- under a note promising that nothing forgets these but you.
+        // That row is kept already, so firing it now UN-keeps: the next click is a keep, which is
+        // the branch the cap guards.
+        star.fire();
+        check("the lit star un-keeps first, so the next click is a keep", kept.load().isEmpty());
+
+        @SuppressWarnings("unchecked")
+        java.util.Set<String> keys =
+            (java.util.Set<String>) WindowCheckSupport.field(app, "savedKeys");
+        for (int i = 0; i < StatementHistory.MAX_LIMIT; i++)
+            keys.add("pretend-" + i);
+        status.setText("");
+        star.fire();
+        check("nothing is kept when the list is full", kept.load().isEmpty());
+        check("and it says so rather than trading one for another",
+              status.getText().startsWith("✖") && status.getText().contains("full"));
+
+        keys.clear();
+        refreshSaved.invoke(app);
+        star.fire();
+        check("and keeping works again the moment there is room", kept.load().size() == 1);
+
+        section("A favourite row has no star, because the bin is what un-keeps it");
+        javafx.scene.control.ListCell<StatementHistory.Entry> favourite =
+            favourites.getCellFactory().call(favourites);
+        WindowCheckSupport.call(favourite, "updateItem", favourites.getItems().get(0), false);
+        javafx.scene.layout.HBox favouriteBar = (javafx.scene.layout.HBox)
+            ((javafx.scene.layout.VBox) favourite.getGraphic()).getChildren().get(1);
+        javafx.scene.control.Button notAStar =
+            (javafx.scene.control.Button) favouriteBar.getChildren().get(3);
+        check("the star is not shown there", !notAStar.isVisible());
+        // AND NOT MERELY INVISIBLE. An unmanaged node takes no space, so the three buttons that are
+        // there sit where the eye expects them rather than leaving a gap where a control used to be.
+        check("nor does it hold a gap open", !notAStar.isManaged());
+
+        section("Un-keeping puts the star out on the row that lit it");
+        store.record(worthKeeping, 100);
+        refreshSaved.invoke(app);
+        refresh.invoke(app);
+        javafx.scene.control.ListCell<StatementHistory.Entry> lit = list.getCellFactory().call(list);
+        WindowCheckSupport.call(lit, "updateItem", list.getItems().get(0), false);
+        javafx.scene.control.Button litStar = (javafx.scene.control.Button)
+            ((javafx.scene.layout.HBox) ((javafx.scene.layout.VBox) lit.getGraphic())
+                .getChildren().get(1)).getChildren().get(3);
+        litStar.fire();
+        check("firing a lit star stops keeping it", kept.load().isEmpty());
+        check("and the favourites list empties with it", favourites.getItems().isEmpty());
+
         section("A narrow panel eats the text, never the buttons");
         // The panel used to stop narrowing while the statement was already clipped and the buttons
         // were cut off behind a horizontal scrollbar -- it was wide BECAUSE its contents did not fit.
@@ -253,7 +355,7 @@ public class HistoryPanelCheck {
         detail.resize(wanted / 2, detail.prefHeight(-1));
         detail.layout();
         boolean buttonsWhole = true;
-        for (int i = 3; i < 6; i++) {
+        for (int i = 3; i < 7; i++) {   // keep, rerun, append, forget
             Region button = (Region) detail.getChildren().get(i);
             buttonsWhole &= button.getWidth() >= button.prefWidth(-1) - 0.5 && button.getWidth() > 0;
         }
@@ -327,7 +429,14 @@ public class HistoryPanelCheck {
         check("and the values it carried are gone with it", store.load().stream()
               .noneMatch(e -> e.parameters().contains("someone@example.invalid")));
 
+        // BOTH STORES. There are two files in this directory now, and a cleanup that knew about one
+        // of them left the other behind -- which is also how this check first noticed there were two.
         store.clear();
+        kept.clear();
+        try (var leftovers = java.nio.file.Files.list(temp)) {
+            for (java.nio.file.Path each : leftovers.toList())
+                java.nio.file.Files.deleteIfExists(each);
+        }
         java.nio.file.Files.deleteIfExists(temp);
     }
 }

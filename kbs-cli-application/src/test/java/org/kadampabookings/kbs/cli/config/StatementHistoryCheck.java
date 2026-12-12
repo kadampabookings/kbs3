@@ -196,6 +196,49 @@ public class StatementHistoryCheck {
               .noneMatch(e -> e.parameters().contains("someone@example.invalid")));
         check("while the rows nobody asked about are untouched", history.load().size() == 3);
 
+        section("askKey agrees with isSameAsk, or a star would lie");
+        StatementHistory.Entry one = new StatementHistory.Entry(1L, "s", "bo", "u", "bo",
+            "select count(1) from Person where id=:id", List.of("1963"));
+        StatementHistory.Entry same = new StatementHistory.Entry(999L, "s", "bo", "u", "bo",
+            "select count(1) from Person where id=:id", List.of("1963"));
+        check("the same ask has the same key, whatever the time", one.isSameAsk(same)
+              && one.askKey().equals(same.askKey()));
+        for (StatementHistory.Entry different : List.of(
+                new StatementHistory.Entry(1L, "s", "bo", "u", "bo", "select 2", List.of("1963")),
+                new StatementHistory.Entry(1L, "s", "bo", "u", "bo",
+                    "select count(1) from Person where id=:id", List.of("1964")),
+                new StatementHistory.Entry(1L, "s", "fo", "u", "bo",
+                    "select count(1) from Person where id=:id", List.of("1963")),
+                new StatementHistory.Entry(1L, "s", "bo", "u", "fo",
+                    "select count(1) from Person where id=:id", List.of("1963")),
+                new StatementHistory.Entry(1L, "other", "bo", "u", "bo",
+                    "select count(1) from Person where id=:id", List.of("1963"))))
+            check("a different ask differs both ways: " + different.statement(),
+                  !one.isSameAsk(different) && !one.askKey().equals(different.askKey()));
+        // The separator matters: two values joined carelessly let ["a","b"] and ["ab"] collide.
+        check("and a value boundary is not a place two lists can meet",
+              !new StatementHistory.Entry(1L, "s", "bo", "u", "bo", "x", List.of("a", "b")).askKey()
+                  .equals(new StatementHistory.Entry(1L, "s", "bo", "u", "bo", "x", List.of("ab"))
+                      .askKey()));
+
+        section("A second store under another name shares nothing but the code");
+        // The Favourites are this class again, pointed at another file. Both write a pending file
+        // before the atomic move, and a pending name taken from the CLASS CONSTANT rather than from
+        // the file would have one store publish the other's half-written rows, with no error anywhere.
+        StatementHistory other = new StatementHistory(dir, "saved-statements.tsv");
+        history.clear();
+        other.clear();
+        history.record(new StatementHistory.Entry(1L, "s", "bo", "u", "", "select history", List.of()), 100);
+        other.record(new StatementHistory.Entry(2L, "s", "bo", "u", "", "select favourite", List.of()), 100);
+        check("they are two files", !history.file().equals(other.file()));
+        check("the history holds only its own", history.load().size() == 1
+              && history.load().get(0).statement().equals("select history"));
+        check("and the second only its own", other.load().size() == 1
+              && other.load().get(0).statement().equals("select favourite"));
+        history.clear();
+        check("clearing one leaves the other whole", other.load().size() == 1);
+        other.clear();
+
         section("Clear leaves no half-written copy behind");
         // A crash between createFile and the move leaves a .writing.<pid> holding the same names and
         // values. Owner-only is not the same as deleted, and a Clear that left one would report that

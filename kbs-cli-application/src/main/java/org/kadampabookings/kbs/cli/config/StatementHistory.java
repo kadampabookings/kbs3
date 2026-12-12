@@ -122,6 +122,19 @@ public final class StatementHistory {
                 && server.equals(other.server());
         }
 
+        /**
+         * The same identity {@link #isSameAsk} compares, as one string.
+         *
+         * <p>For callers that must ask "is this row in that list" about many rows at once, where a
+         * pairwise walk is the wrong shape. <b>It must agree with {@link #isSameAsk}</b>, which is why
+         * it lives against it: two notions of "the same question" that drift apart would show a star
+         * on a row the other list does not hold.
+         */
+        public String askKey() {
+            return String.join("\u0000", statement, String.join("\u0001", parameters),
+                               slot, username, arm, server);
+        }
+
         public ServerEnvironment environment() {
             return ServerEnvironment.of(server);
         }
@@ -130,7 +143,22 @@ public final class StatementHistory {
     private final Path file;
 
     public StatementHistory(Path confDirectory) {
-        this.file = confDirectory.resolve(FILE_NAME);
+        this(confDirectory, FILE_NAME);
+    }
+
+    /**
+     * The same store under another name, for the window's second list.
+     *
+     * <p>The Favourites are the same rows in the same format with the same handling: owner-only at
+     * creation, published atomically, versioned, forgettable one at a time and clearable whole. A
+     * second implementation of a file holding people's ids and emails would be a second chance to get
+     * any of that wrong, and the two would drift. What differs is the POLICY around them, which lives
+     * in the window: the history forgets by itself at a cap and the favourites are kept until somebody
+     * says otherwise -- which is the whole point of them, and also why they are a deliberate decision
+     * about retention rather than a free feature.
+     */
+    public StatementHistory(Path confDirectory, String fileName) {
+        this.file = confDirectory.resolve(fileName);
     }
 
     public Path file() {
@@ -219,8 +247,9 @@ public final class StatementHistory {
             // left it behind would report that the data was gone while a copy of it sat in the same
             // folder. It is owner-only, which is not the same as deleted.
             try (var siblings = Files.list(file.getParent())) {
+                String mine = file.getFileName().toString() + ".writing.";
                 for (Path orphan : siblings
-                        .filter(p -> p.getFileName().toString().startsWith(FILE_NAME + ".writing."))
+                        .filter(p -> p.getFileName().toString().startsWith(mine))
                         .toList())
                     Files.deleteIfExists(orphan);
             }
@@ -241,7 +270,12 @@ public final class StatementHistory {
             lines.add(format(entry));
         try {
             Files.createDirectories(file.getParent());
-            Path pending = file.resolveSibling(FILE_NAME + ".writing." + ProcessHandle.current().pid());
+            // THIS FILE'S NAME, not the class's default. Two stores now share this code, and a
+            // pending file named after the constant would have both of them writing one temp file and
+            // then ATOMIC_MOVEing it over different destinations -- the favourites publishing the
+            // history's half-written rows, or the reverse, with no error anywhere.
+            Path pending = file.resolveSibling(
+                file.getFileName() + ".writing." + ProcessHandle.current().pid());
             Files.deleteIfExists(pending);
             // OWNER-ONLY AT CREATION, not afterwards. Files.write then chmod leaves a window in which
             // the names and emails in here are readable by every account on the machine, and a window

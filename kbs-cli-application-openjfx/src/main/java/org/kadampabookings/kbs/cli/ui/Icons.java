@@ -228,6 +228,15 @@ final class Icons {
      * <p>The lidded bin rather than the plain one, because what it removes does not go anywhere it can
      * be fetched back from: the row and the values bound to it are deleted from the file outright.
      */
+    /** lucide "star" — the Favourites tool, and the keep button on a History row. */
+    private static final String[] STAR = {
+        "M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0"
+        + " 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0"
+        + " 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0"
+        + " 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1"
+        + " .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z"
+    };
+
     private static final String[] TRASH = {
         "M3 6h18",
         "M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6",
@@ -386,6 +395,22 @@ final class Icons {
     /** The picker row that opens the sign-in dialog. */
     static Node signIn(double size) {
         return icon(size, false, LOG_IN);
+    }
+
+    /**
+     * Keeping a statement. Hollow when it is not kept, SOLID when it is.
+     *
+     * <p>Two states in one glyph, because the button both says what is true and offers to change it.
+     * A star that looked the same either way would make "keep this" and "stop keeping this" the same
+     * click with no way to tell which you were about to make.
+     */
+    static Node star(double size, boolean kept) {
+        return icon(size, kept, STAR);
+    }
+
+    /** The Favourites tool, in the vertical bar on the left. */
+    static Node star(double size) {
+        return icon(size, false, STAR);
     }
 
     /** Forgetting a remembered statement, in the History panel. */

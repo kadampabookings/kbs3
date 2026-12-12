@@ -190,12 +190,40 @@ public final class KbsCliUiApplication extends Application {
      */
     private final StatementHistory statementHistory = new StatementHistory(Path.of("conf"));
 
-    private final ListView<StatementHistory.Entry> historyList = new ListView<>();
+    /**
+     * The statements kept on purpose, in a file of their own.
+     *
+     * <p>A separate file rather than a flag on a history row, because the two have opposite
+     * lifetimes: the history forgets at a cap and is cleared wholesale, and a favourite has to
+     * survive both or it is not kept at all. It is the same class over the same format -- a second
+     * implementation of a file holding people's ids would be a second chance to get owner-only
+     * permissions, atomic publishing and the version guard wrong.
+     */
+    private final StatementHistory savedStatements =
+        new StatementHistory(Path.of("conf"), "saved-statements.tsv");
 
-    private Label historyNote;
-    private TextField historyFilter;
-    private ToggleButton historyReads;
-    private ToggleButton historyWrites;
+    private final ListView<StatementHistory.Entry> historyList = new ListView<>();
+    private final ListView<StatementHistory.Entry> savedList = new ListView<>();
+
+    private final Label historyNote = new Label();
+    private final Label savedNote = new Label();
+    private final TextField historyFilter = new TextField();
+    private final TextField savedFilter = new TextField();
+    private final ToggleButton historyReads = new ToggleButton("Reads");
+    private final ToggleButton historyWrites = new ToggleButton("Writes");
+    private final ToggleButton savedReads = new ToggleButton("Reads");
+    private final ToggleButton savedWrites = new ToggleButton("Writes");
+    private Rows historyRows;
+    private Rows savedRows;
+
+    /**
+     * What the Favourites hold, as {@link StatementHistory.Entry#askKey} keys.
+     *
+     * <p>So a History row can draw its star without reading a file. updateItem runs on every scroll
+     * tick, and a load() per row per tick would make the panel's smoothness depend on how many
+     * statements somebody had kept.
+     */
+    private final java.util.Set<String> savedKeys = new java.util.HashSet<>();
 
     /**
      * Which statements this panel calls reads, memoised by their text.
@@ -208,6 +236,7 @@ public final class KbsCliUiApplication extends Application {
     private final java.util.Map<String, Boolean> historyReadness = new java.util.HashMap<>();
 
     private javafx.scene.Node historyPanel;
+    private javafx.scene.Node savedPanel;
 
     /**
      * Says which KIND of server everything here would be sent to -- the word beside the server box.
@@ -307,6 +336,7 @@ public final class KbsCliUiApplication extends Application {
 
     /** The History tool: what has been run, by whom, against which server. */
     private final ToggleButton historyTool = new ToggleButton();
+    private final ToggleButton savedTool = new ToggleButton();
 
     /** The write panel's own controls. The census is not here yet; the shapes are. */
     /**
@@ -1450,7 +1480,9 @@ public final class KbsCliUiApplication extends Application {
         settingsPanel = scrollable(buildSettingsPanel());
         // NOT scrollable: the list scrolls itself, and a scroll pane round a ListView gives the panel
         // two scrollbars that fight over one wheel.
-        historyPanel = buildHistoryPanel();
+        buildStatementPanels();
+        // The favourites first: it fills savedKeys, which is what the History's stars are drawn from.
+        refreshSaved();
         refreshHistory();
         probesPanel = scrollable(buildProbesPanel());
         // NOT wrapped in a scroller, unlike the two above: this panel's diff is a ListView,
@@ -2846,6 +2878,7 @@ public final class KbsCliUiApplication extends Application {
         probesTool.setOnAction(event -> chooseTool(root, answerSplit, openScopeTab));
         sweepTool.setOnAction(event -> chooseTool(root, answerSplit, openSweepTab));
         historyTool.setOnAction(event -> chooseTool(root, answerSplit, PANEL_HISTORY));
+        savedTool.setOnAction(event -> chooseTool(root, answerSplit, PANEL_SAVED));
         settingsTool.setOnAction(event -> chooseTool(root, answerSplit, PANEL_SETTINGS));
         hideBrowser.setOnAction(event ->
             setBrowserShowing(root, browser, answerSplit, layout, false));
@@ -3102,6 +3135,7 @@ public final class KbsCliUiApplication extends Application {
             // And the history rows, which are the same control again. refresh() is what re-enters
             // updateItem: a setAll of value-equal records would not, records being equal by value.
             historyList.refresh();
+            savedList.refresh();
             layout.saveEditorFontSize(points);
         });
 
@@ -6824,7 +6858,7 @@ public final class KbsCliUiApplication extends Application {
                                        rerunNote, scenarioNotes, probeNotes,
                                        censusNote, censusLegend, censusMarksFor, sweepNote,
                                        sweepAgainst, sweepDeclaredNote,
-                                       writeNote, writeRefusal, historyNote})
+                                       writeNote, writeRefusal, historyNote, savedNote})
             if (quiet != null)
                 quiet.setStyle("-fx-text-fill: " + Theme.muted() + ";");
     }
@@ -6844,7 +6878,8 @@ public final class KbsCliUiApplication extends Application {
         // historyList among them: its cells read Theme.muted() and Theme.serverFrame() when they are
         // drawn, so rows already on screen keep the previous theme's colours -- and a staging green
         // left at the light theme's value on a dark panel is a row saying the wrong thing quietly.
-        for (ListView<?> painted : new ListView<?>[]{classes, sweepDiff, sweepDeclared, historyList})
+        for (ListView<?> painted : new ListView<?>[]{classes, sweepDiff, sweepDeclared, historyList,
+                                                     savedList})
             if (painted != null)
                 painted.refresh();
         // A refusal already on screen keeps the colours it was drawn in, so it is re-stated here --
@@ -6999,6 +7034,7 @@ public final class KbsCliUiApplication extends Application {
         sweepTool.setSelected(showing
             && (PANEL_SWEEP.equals(openPanel) || PANEL_WRITE_SWEEP.equals(openPanel)));
         historyTool.setSelected(showing && PANEL_HISTORY.equals(openPanel));
+        savedTool.setSelected(showing && PANEL_SAVED.equals(openPanel));
         settingsTool.setSelected(showing && PANEL_SETTINGS.equals(openPanel));
         domainTool.setTooltip(new Tooltip(domainTool.isSelected()
             ? "Hide the Domain panel" : "Show the Domain panel"));
@@ -7010,6 +7046,9 @@ public final class KbsCliUiApplication extends Application {
         historyTool.setTooltip(new Tooltip(historyTool.isSelected()
             ? "Hide the history"
             : "Show what has been run: the statements, who ran them and against which server"));
+        savedTool.setTooltip(new Tooltip(savedTool.isSelected()
+            ? "Hide the favourites"
+            : "Show the statements you kept: the ones no cap and no Clear history will take"));
         settingsTool.setTooltip(new Tooltip(settingsTool.isSelected() ? "Hide Settings" : "Show Settings"));
         styleTools();
         panelTitle.setText(titleOfPanel(openPanel));
@@ -7018,7 +7057,7 @@ public final class KbsCliUiApplication extends Application {
     private static final String PANEL_DOMAIN = "domain", PANEL_PROBES = "probes",
                                 PANEL_SETTINGS = "settings", PANEL_SWEEP = "sweep",
                                 PANEL_WRITE = "write", PANEL_WRITE_SWEEP = "write-sweep",
-                                PANEL_HISTORY = "history";
+                                PANEL_HISTORY = "history", PANEL_SAVED = "saved";
 
     /**
      * Which of the Scope view's two tabs is the open one — one of {@link #PANEL_PROBES} or
@@ -7476,8 +7515,14 @@ public final class KbsCliUiApplication extends Application {
         if (PANEL_HISTORY.equals(tool)) {
             // RE-READ on every open. Another window of this tool writes the same file, and a list that
             // only ever grew from this window's own runs would quietly disagree with what is on disk.
+            // The favourites first, because the stars on these rows are drawn from them.
+            refreshSaved();
             refreshHistory();
             return historyPanel;
+        }
+        if (PANEL_SAVED.equals(tool)) {
+            refreshSaved();
+            return savedPanel;
         }
         if (PANEL_PROBES.equals(tool) || PANEL_WRITE.equals(tool)) {
             openScopeTab = tool;
@@ -7640,52 +7685,89 @@ public final class KbsCliUiApplication extends Application {
      * staging, or the reverse; the row carries its environment in the same colours the pad wears, and
      * Rerun refuses outright when the row belongs to another server.
      */
-    private javafx.scene.Node buildHistoryPanel() {
-        historyNote = new Label();
-        historyNote.setWrapText(true);
-        historyNote.setMinHeight(Region.USE_PREF_SIZE);
+    /**
+     * One of the window's two statement lists, as the pieces that differ between them.
+     *
+     * <p>The History and the Favourites are the same panel over different files: the same rows, the
+     * same cell, the same filter, the same two modes, the same Clear. What differs is the file, the
+     * word for it, whether its rows carry the star that puts them in the OTHER list, and whether a cap
+     * forgets for you. Two copies of this would have to be kept in step by hand, and the parts most
+     * worth sharing are the careful ones -- Clear counting the file rather than the list, the note
+     * naming what the mode is hiding.
+     *
+     * @param savable whether rows carry the star. Only the History's do: the Favourites are already
+     *                favourites, and a star there would have to mean un-save, which is what the bin
+     *                already means
+     * @param capped  whether the window's limit forgets rows for you. The Favourites are kept until
+     *                somebody removes them -- which is the point of them, and the reason they are a
+     *                decision about retention rather than a free feature
+     */
+    private record Rows(StatementHistory store, ListView<StatementHistory.Entry> list, Label note,
+                        TextField filter, ToggleButton reads, ToggleButton writes,
+                        boolean savable, boolean capped, String what) {
+    }
 
-        Button clearAll = new Button("Clear history");
+    /**
+     * The two statement lists, built as a pair.
+     *
+     * <p>Together rather than one each, because they are not independent: a History row's star is
+     * drawn from what the Favourites hold, so a window with one of them built and not the other has a
+     * panel that cannot answer its own question.
+     */
+    private void buildStatementPanels() {
+        historyRows = new Rows(statementHistory, historyList, historyNote, historyFilter,
+                               historyReads, historyWrites, true, true, "history");
+        savedRows = new Rows(savedStatements, savedList, savedNote, savedFilter,
+                             savedReads, savedWrites, false, false, "favourites");
+        historyPanel = buildStatementPanel(historyRows);
+        savedPanel = buildStatementPanel(savedRows);
+    }
+
+    /** Builds either of the two statement panels. */
+    private javafx.scene.Node buildStatementPanel(Rows r) {
+        r.note().setWrapText(true);
+        r.note().setMinHeight(Region.USE_PREF_SIZE);
+
+        Button clearAll = new Button(r.capped() ? "Clear history" : "Clear favourites");
         clearAll.setGraphic(Icons.trash(14));
         clearAll.setGraphicTextGap(6);
         clearAll.setOnAction(e -> {
             // RE-READ FIRST. The panel is filled when it opens and after this window's own runs, never
-            // when another window writes the file -- so a panel opened on an empty history made the
+            // when another window writes the file -- so a panel opened on an empty list made the
             // file's only deletion path do nothing, silently, while rows sat on disk. The count in the
             // question would understate what goes, too.
-            refreshHistory();
-            // THE FILE'S COUNT, not the list's. The list shows what survived the filter, and a
-            // confirmation reading "forget all 2" in front of a button that deletes 97 would be the
-            // one lie this dialog cannot afford -- it is the only irreversible thing in the panel.
-            int kept = statementHistory.load().size();
-            int hidden = kept - historyList.getItems().size();
+            refreshRows(r);
+            // THE FILE'S COUNT, not the list's. The list shows what survived the mode and the filter,
+            // and a confirmation reading "forget all 2" in front of a button that deletes 97 would be
+            // the one lie this dialog cannot afford -- it is the only irreversible thing in the panel.
+            int kept = r.store().load().size();
+            int hidden = kept - r.list().getItems().size();
             if (kept == 0) {
-                status.setText("The history is empty — there is nothing to clear.");
+                status.setText("The " + r.what() + " is empty — there is nothing to clear.");
                 return;
             }
             // ASKED, unlike a single row. The whole list goes at once, nothing restores it, and the
             // values in it are the only record of what was bound to those questions.
             javafx.scene.control.Alert confirm = new javafx.scene.control.Alert(
                 javafx.scene.control.Alert.AlertType.CONFIRMATION,
-                "Forget all " + kept + " statement" + (kept == 1 ? "" : "s") + " in the history,"
-                + " along with the values bound to them?"
-                + (hidden > 0 ? "\n\nThat includes " + hidden + " the filter is hiding." : "")
+                "Forget all " + kept + " statement" + (kept == 1 ? "" : "s") + " in the " + r.what()
+                + ", along with the values bound to them?"
+                + (hidden > 0 ? "\n\nThat includes " + hidden + " the mode or the filter is hiding." : "")
                 + "\n\nThis deletes the file. It cannot be undone.",
                 javafx.scene.control.ButtonType.CANCEL, javafx.scene.control.ButtonType.OK);
-            confirm.setHeaderText("Clear the whole history");
+            confirm.setHeaderText(r.capped() ? "Clear the whole history" : "Clear every favourite");
             confirm.setOnShowing(e2 -> Theme.applyOnce(confirm.getDialogPane().getScene()));
             if (confirm.showAndWait().orElse(javafx.scene.control.ButtonType.CANCEL)
                 != javafx.scene.control.ButtonType.OK)
                 return;
-            statementHistory.clear();
-            refreshHistory();
-            status.setText("✔ The history was cleared, and its file deleted.");
+            r.store().clear();
+            afterChange(r);
+            status.setText("✔ The " + r.what() + " was cleared, and its file deleted.");
         });
 
-        historyList.setMinWidth(0);
-        historyList.setCellFactory(list -> new HistoryCell());
-        historyList.setPlaceholder(new Label("Nothing has been run from this window yet."));
-        VBox.setVgrow(historyList, Priority.ALWAYS);
+        r.list().setMinWidth(0);
+        r.list().setCellFactory(list -> new StatementCell(r));
+        VBox.setVgrow(r.list(), Priority.ALWAYS);
 
         // TWO MODES, NEVER BOTH. A single "show reads only" tick has an unticked state that means
         // "show everything", which puts the writes back AMONG the reads -- and a mixed list is what
@@ -7694,98 +7776,131 @@ public final class KbsCliUiApplication extends Application {
         // execution one click away. With two exclusive modes whatever is on screen is all of one kind,
         // so a mis-click can be the wrong row but never the wrong KIND of row.
         javafx.scene.control.ToggleGroup mode = new javafx.scene.control.ToggleGroup();
-        historyReads = new ToggleButton("Reads");
-        historyWrites = new ToggleButton("Writes");
-        historyReads.setToggleGroup(mode);
-        historyWrites.setToggleGroup(mode);
-        historyWrites.setTooltip(new Tooltip(
+        r.reads().setToggleGroup(mode);
+        r.writes().setToggleGroup(mode);
+        r.writes().setTooltip(new Tooltip(
             "The statements that CHANGE rows — insert, update, delete.\n\n"
             + "Anything this tool could not read as a select lands here too, deliberately: the"
             + " classifier only calls a statement a read when it says select or with, because"
             + " mistaking a write for a read is the expensive direction of that error."));
-        historyReads.setSelected(!layout.statementHistoryShowsWrites());
-        historyWrites.setSelected(layout.statementHistoryShowsWrites());
+        r.reads().setSelected(!layout.statementHistoryShowsWrites());
+        r.writes().setSelected(layout.statementHistoryShowsWrites());
         // A ToggleGroup lets the selected one be clicked off, which would leave the panel in neither
         // mode and showing nothing. There is no "neither" here.
         mode.selectedToggleProperty().addListener((o, was, is) -> {
             if (is == null && was != null)
                 was.setSelected(true);
             else {
-                layout.saveStatementHistoryShowsWrites(historyWrites.isSelected());
-                refreshHistory();
+                layout.saveStatementHistoryShowsWrites(r.writes().isSelected());
+                refreshRows(r);
             }
         });
 
-        historyFilter = new TextField();
-        historyFilter.setPromptText("filter statements…");
-        historyFilter.setTooltip(new Tooltip(
+        r.filter().setPromptText("filter statements…");
+        r.filter().setTooltip(new Tooltip(
             "Shows only the statements containing what you type, ignoring case.\n\n"
             + "The STATEMENT TEXT — a class, a field, a literal. Not the caller or the server: those"
             + " are short words that occur inside statements too, and a filter that quietly matched"
             + " both would hide rows for a reason you could not see."));
         // It must give way like everything else in this panel, or the search box becomes the new
         // reason the divider will not travel.
-        historyFilter.setMinWidth(0);
-        HBox.setHgrow(historyFilter, Priority.ALWAYS);
-        historyFilter.textProperty().addListener((o, was, is) -> refreshHistory());
+        r.filter().setMinWidth(0);
+        HBox.setHgrow(r.filter(), Priority.ALWAYS);
+        r.filter().textProperty().addListener((o, was, is) -> refreshRows(r));
 
         // Same preference as a row: the control keeps its size and the typing room gives way, so a
         // narrow panel never leaves the only button that empties this file half off the edge.
         clearAll.setMinWidth(Region.USE_PREF_SIZE);
-        for (ToggleButton fixed : new ToggleButton[] {historyReads, historyWrites})
+        for (ToggleButton fixed : new ToggleButton[] {r.reads(), r.writes()})
             fixed.setMinWidth(Region.USE_PREF_SIZE);
-        HBox modes = new HBox(4, historyReads, historyWrites);
+        HBox modes = new HBox(4, r.reads(), r.writes());
         modes.setAlignment(Pos.CENTER_LEFT);
-        HBox head = new HBox(8, modes, historyFilter, clearAll);
+        HBox head = new HBox(8, modes, r.filter(), clearAll);
         head.setAlignment(Pos.CENTER_LEFT);
-        VBox box = new VBox(8, head, historyNote, historyList);
+        VBox box = new VBox(8, head, r.note(), r.list());
         box.setPadding(new Insets(10));
         box.setMinWidth(0);
         return box;
     }
 
-    /** Re-reads the file and says how much of it is being kept. */
+    /** Re-reads the history's file and says how much of it is being kept. */
     private void refreshHistory() {
-        if (historyNote == null)
+        refreshRows(historyRows);
+    }
+
+    /** Re-reads the favourites' file, and the keys the History's stars are drawn from. */
+    private void refreshSaved() {
+        savedKeys.clear();
+        for (StatementHistory.Entry each : savedStatements.load())
+            savedKeys.add(each.askKey());
+        refreshRows(savedRows);
+    }
+
+    /**
+     * Puts both lists back in step after one of them changed.
+     *
+     * <p><b>One way back, whichever list made the change.</b> The two are not independent: the
+     * History's star is drawn from what the Favourites hold, so clearing a favourite, forgetting one
+     * or keeping one all have to reach the other list as well. Three call sites each remembering to
+     * do that is three chances for a star to stay lit over a statement nothing keeps any more --
+     * which is the one thing this pair of panels must not say, because it is an answer about where
+     * somebody's data is.
+     */
+    private void afterChange(Rows changed) {
+        if (changed != null && changed.capped())
+            refreshRows(changed);
+        else {
+            refreshSaved();          // rebuilds savedKeys AND the favourites list
+            historyList.refresh();   // redraws the stars from the rebuilt set
+        }
+    }
+
+    /** Re-reads one list's file and says what of it is on screen. */
+    private void refreshRows(Rows r) {
+        if (r == null || r.note() == null)
             return;
-        List<StatementHistory.Entry> entries = statementHistory.load();
-        boolean writes = historyWrites != null && historyWrites.isSelected();
-        // THE MODE FIRST, then the text. The two lists are separate panels that share a box, so the
+        List<StatementHistory.Entry> entries = r.store().load();
+        boolean writes = r.writes().isSelected();
+        // THE MODE FIRST, then the text. The two modes are separate lists that share a box, so the
         // filter narrows the one you are in and never reaches across into the other.
         List<StatementHistory.Entry> ofMode = entries.stream()
             .filter(e -> onlyReads(e) != writes).toList();
-        String wanted = historyFilter == null || historyFilter.getText() == null
-            ? "" : historyFilter.getText().trim().toLowerCase();
+        String wanted = r.filter().getText() == null ? "" : r.filter().getText().trim().toLowerCase();
         List<StatementHistory.Entry> shown = wanted.isEmpty() ? ofMode
             : ofMode.stream().filter(e -> e.statement().toLowerCase().contains(wanted)).toList();
-        historyList.getItems().setAll(shown);
+        r.list().getItems().setAll(shown);
 
         String kind = writes ? "write" : "read";
         int elsewhere = entries.size() - ofMode.size();
         // THE OTHER MODE IS NAMED, ALWAYS. Hiding the writes is the point, but a panel that hid them
-        // SILENTLY would be a history that quietly disagrees with what was run -- and somebody who
+        // SILENTLY would be a list that quietly disagrees with what was run -- and somebody who
         // cannot find the update they just ran concludes the tool did not record it.
         String andTheRest = elsewhere == 0 ? ""
             : " " + elsewhere + " " + (writes ? "read" : "write") + (elsewhere == 1 ? "" : "s")
               + " " + (elsewhere == 1 ? "is" : "are") + " in the other mode.";
-        int limit = layout.statementHistoryLimit();
-        historyNote.setText(entries.isEmpty()
-            ? "The last " + limit + " statements are kept, with the values bound to them, in "
-              + StatementHistory.FILE_NAME + " beside this window's other settings."
+        String ofTheLast = r.capped() ? " of the last " + layout.statementHistoryLimit() : "";
+        r.note().setText(entries.isEmpty()
+            ? (r.capped()
+               ? "The last " + layout.statementHistoryLimit() + " statements are kept, with the values"
+                 + " bound to them, in " + r.store().file().getFileName()
+                 + " beside this window's other settings."
+               : "Statements you keep with the star in the History are listed here, with the values"
+                 + " bound to them, in " + r.store().file().getFileName() + ". Nothing forgets them"
+                 + " but you.")
             : wanted.isEmpty()
-              ? ofMode.size() + " " + kind + (ofMode.size() == 1 ? "" : "s") + " of the last " + limit
-                + " kept." + andTheRest + " The values bound to each are kept too, so a repeat is a"
-                + " repeat — which is why Clear is here, and it removes all " + entries.size() + "."
+              ? ofMode.size() + " " + kind + (ofMode.size() == 1 ? "" : "s") + ofTheLast + " kept."
+                + andTheRest + " The values bound to each are kept too, so a repeat is a repeat —"
+                + " which is why Clear is here, and it removes all " + entries.size() + "."
               // EVERY NUMBER WHILE FILTERING. A panel showing 2 rows out of 97 with a Clear button
               // over it must say what Clear would reach, or the filter becomes a way to delete 95
               // rows you had forgotten were there.
               : shown.size() + " of " + ofMode.size() + " " + kind + "s shown." + andTheRest
                 + " Clear still removes all " + entries.size() + ", filtered or not.");
-        historyNote.setStyle("-fx-text-fill: " + Theme.muted() + ";");
-        historyList.setPlaceholder(new Label(entries.isEmpty()
-            ? "Nothing has been run from this window yet."
-            : wanted.isEmpty() ? "No " + kind + " has been run from this window yet."
-                               : "No " + kind + " here contains that."));
+        r.note().setStyle("-fx-text-fill: " + Theme.muted() + ";");
+        String nothingYet = r.capped() ? "Nothing has been run from this window yet."
+            : "Nothing is kept yet — the star on a History row puts it here.";
+        r.list().setPlaceholder(new Label(entries.isEmpty() ? nothingYet
+            : wanted.isEmpty() ? "No " + kind + " is kept here." : "No " + kind + " here contains that."));
     }
 
     /**
@@ -7968,7 +8083,10 @@ public final class KbsCliUiApplication extends Application {
     }
 
     /** One remembered execution: what was run, who ran it and where, and what can be done with it. */
-    private final class HistoryCell extends javafx.scene.control.ListCell<StatementHistory.Entry> {
+    private final class StatementCell extends javafx.scene.control.ListCell<StatementHistory.Entry> {
+
+        /** Which list this cell is in — its store, and whether its rows carry the star. */
+        private final Rows rows;
 
         private static final java.time.format.DateTimeFormatter WHEN =
             java.time.format.DateTimeFormatter.ofPattern("d MMM HH:mm:ss");
@@ -7990,6 +8108,7 @@ public final class KbsCliUiApplication extends Application {
         private final Label where = new Label();
         private final Label who = new Label();
         private final Button again = new Button();
+        private final Button keep = new Button();
         private final Button append = new Button();
         private final Button forget = new Button();
         private final VBox row;
@@ -7997,7 +8116,8 @@ public final class KbsCliUiApplication extends Application {
         /** The row this cell is showing. The handlers read it, so they can be wired once. */
         private StatementHistory.Entry current;
 
-        private HistoryCell() {
+        private StatementCell(Rows rows) {
+            this.rows = rows;
             // The result strip's recipe, for the same reasons it has one: a statement to READ, that
             // cannot be typed into and does not take focus from the list it sits in.
             statementCode.setEditable(false);
@@ -8019,6 +8139,37 @@ public final class KbsCliUiApplication extends Application {
             // flight, and a button that takes the click and then explains itself invites the click.
             again.disableProperty().bind(run.disabledProperty());
 
+            // ONLY IN THE HISTORY. The Favourites are already favourites, so a star there would have
+            // to mean un-keep -- which is what their bin already means, with no ambiguity about which
+            // of the two a click was.
+            keep.setVisible(rows.savable());
+            keep.setManaged(rows.savable());
+            keep.setOnAction(e -> {
+                if (current == null)
+                    return;
+                boolean kept = savedKeys.contains(current.askKey());
+                if (kept)
+                    savedStatements.forget(savedStatements.load().stream()
+                        .filter(current::isSameAsk).findFirst().orElse(null));
+                else if (savedKeys.size() >= StatementHistory.MAX_LIMIT) {
+                    // REFUSED, NOT SILENTLY TRADED. record() truncates to the limit, so keeping the
+                    // 1001st would drop the oldest -- under a note that says nothing forgets these but
+                    // you. A list whose promise is that it does not forget cannot forget quietly at a
+                    // number nobody was shown; and the row it would drop is the one somebody kept
+                    // longest, which is the likeliest to be the one they would miss.
+                    status.setText("✖ The favourites are full at " + StatementHistory.MAX_LIMIT
+                                   + ". Nothing was kept, and nothing was dropped — remove one first.");
+                    return;
+                }
+                else
+                    // MAX_LIMIT, not the window's history limit. The point of keeping one is that the
+                    // history's cap does not reach it; capping the favourites at the same number would
+                    // make the two lists forget together, which is what this list exists not to do.
+                    savedStatements.record(current, StatementHistory.MAX_LIMIT);
+                afterChange(savedRows);
+                status.setText(kept ? "✔ No longer kept." : "✔ Kept. It is in the Favourites now.");
+            });
+
             append.setGraphic(Icons.code(13));
             append.setTooltip(new Tooltip("Append this to the pad"));
             append.setOnAction(e -> appendToPad(current));
@@ -8029,15 +8180,15 @@ public final class KbsCliUiApplication extends Application {
                 // THE ROW, not its position. forget() re-reads the file, and another window of this
                 // tool writes the same one -- so a position taken from a list that has gone stale
                 // deletes somebody else's row and leaves this one's values on disk.
-                if (current != null && !statementHistory.forget(current))
+                if (current != null && !rows.store().forget(current))
                     status.setText("✖ That row was not in the history any more — nothing was deleted."
                                    + " Something else changed the file; the list has been re-read.");
-                refreshHistory();
+                afterChange(rows);
             });
 
             Region slack = new Region();
             HBox.setHgrow(slack, Priority.ALWAYS);
-            HBox detail = new HBox(6, where, who, slack, again, append, forget);
+            HBox detail = new HBox(6, where, who, slack, keep, again, append, forget);
             detail.setAlignment(Pos.CENTER_LEFT);
             row = new VBox(2, statementCode, detail);
             row.setMaxWidth(Double.MAX_VALUE);
@@ -8064,7 +8215,7 @@ public final class KbsCliUiApplication extends Application {
             where.setMinWidth(0);
             who.setMinWidth(0);
             who.setTextOverrun(javafx.scene.control.OverrunStyle.ELLIPSIS);
-            for (Button fixed : new Button[] {again, append, forget})
+            for (Button fixed : new Button[] {keep, again, append, forget})
                 fixed.setMinWidth(Region.USE_PREF_SIZE);
         }
 
@@ -8099,6 +8250,14 @@ public final class KbsCliUiApplication extends Application {
             else
                 statementCode.setText(text);
 
+            if (rows.savable()) {
+                // READ FROM THE SET, not from the file. updateItem runs on every scroll tick.
+                boolean kept = savedKeys.contains(entry.askKey());
+                keep.setGraphic(Icons.star(13, kept));
+                keep.setTooltip(new Tooltip(kept
+                    ? "Kept in the Favourites. Click to stop keeping it."
+                    : "Keep this statement, with the values it was run with"));
+            }
             where.setText(entry.environment().label().isEmpty()
                           ? entry.server() : entry.environment().label());
             where.setStyle("-fx-text-fill: " + Theme.serverFrame(entry.environment())
@@ -8129,6 +8288,8 @@ public final class KbsCliUiApplication extends Application {
             return "Write scope";
         if (PANEL_HISTORY.equals(tool))
             return "History";
+        if (PANEL_SAVED.equals(tool))
+            return "Favourites";
         return domainTitle;
     }
 
@@ -8140,7 +8301,7 @@ public final class KbsCliUiApplication extends Application {
      * theme has, without either needing to know what the other knows.
      */
     private void styleTools() {
-        for (ToggleButton tool : new ToggleButton[]{domainTool, sweepTool, probesTool, historyTool,
+        for (ToggleButton tool : new ToggleButton[]{domainTool, sweepTool, probesTool, historyTool, savedTool,
                                                     settingsTool}) {
             String fill = tool.isSelected()
                 ? "-fx-background-color: " + Theme.toolSelected() + "; -fx-background-radius: 5;"
@@ -8171,8 +8332,9 @@ public final class KbsCliUiApplication extends Application {
         probesTool.setGraphic(Icons.probes(18));
         sweepTool.setGraphic(Icons.sweep(18));
         historyTool.setGraphic(Icons.history(18));
+        savedTool.setGraphic(Icons.star(18));
         settingsTool.setGraphic(Icons.settings(18));
-        for (ToggleButton tool : new ToggleButton[]{domainTool, sweepTool, probesTool, historyTool,
+        for (ToggleButton tool : new ToggleButton[]{domainTool, sweepTool, probesTool, historyTool, savedTool,
                                                     settingsTool}) {
             tool.setPrefSize(32, 32);
             tool.setMinSize(32, 32);
@@ -8190,7 +8352,8 @@ public final class KbsCliUiApplication extends Application {
         // says in its order what the glyph says in its shape.
         // History sits after the two measuring tools and before Settings: it is about what has already
         // been asked, which is neither a question nor a preference.
-        toolBar = new HBox(new VBox(4, domainTool, sweepTool, probesTool, historyTool, settingsTool));
+        toolBar = new HBox(new VBox(4, domainTool, sweepTool, probesTool, historyTool, savedTool,
+                                    settingsTool));
         ((VBox) toolBar.getChildren().get(0)).setAlignment(Pos.TOP_CENTER);
         toolBar.setPadding(new Insets(6, 4, 6, 4));
         restyleToolBar();
