@@ -235,6 +235,13 @@ public final class KbsCliUiApplication extends Application {
      */
     private final java.util.Map<String, Boolean> historyReadness = new java.util.HashMap<>();
 
+    private final ListView<StatementHistory.Entry> classHistoryList = new ListView<>();
+    private final ListView<StatementHistory.Entry> classSavedList = new ListView<>();
+    private final Label classHistoryNote = new Label();
+    private final Label classSavedNote = new Label();
+    private Rows classHistoryRows, classSavedRows;
+    private javafx.scene.control.Tab classSavedTab, classHistoryTab;
+    private javafx.scene.Node classSavedPanel, classHistoryPanel;
     private javafx.scene.Node historyPanel;
     private javafx.scene.Node savedPanel;
 
@@ -1476,11 +1483,14 @@ public final class KbsCliUiApplication extends Application {
 
         // Both views are built once; the holder swaps which one is in it, so the SplitPane's item never
         // changes and the bar between panel and work never moves because a tool was chosen.
-        domainPanel = buildModelBrowser();
-        settingsPanel = scrollable(buildSettingsPanel());
+        // THE STATEMENT PANELS FIRST, because the domain browser puts two of their lists in its own
+        // tabs and would otherwise be handed nothing to put there.
+        //
         // NOT scrollable: the list scrolls itself, and a scroll pane round a ListView gives the panel
         // two scrollbars that fight over one wheel.
         buildStatementPanels();
+        domainPanel = buildModelBrowser();
+        settingsPanel = scrollable(buildSettingsPanel());
         // The favourites first: it fills savedKeys, which is what the History's stars are drawn from.
         refreshSaved();
         refreshHistory();
@@ -1812,6 +1822,7 @@ public final class KbsCliUiApplication extends Application {
             // the model's order -- which is the worst of the two, since the column header goes on
             // claiming a sort that is no longer there.
             fields.sort();
+            refreshBrowsedClass();
         });
         // Double-click writes a statement rather than running one: the operator reads it before it goes to
         // a server, which is the habit this tool wants — especially the one pointed at production.
@@ -2004,7 +2015,28 @@ public final class KbsCliUiApplication extends Application {
         // pane has no handle of its own to recover a half that was dragged away.
         classes.setMinHeight(60);
         fields.setMinHeight(60);
-        browserSplit = new SplitPane(classes, fields);
+        // THE DRILL-DOWN IS THREE ANSWERS TO ONE QUESTION. What this class HAS is the model's answer,
+        // and it was the only one here; what has been ASKED of it, and what somebody KEPT about it,
+        // are the two the operator brings. They belong behind the same selection rather than in a
+        // panel you leave this one to reach, because all three are about the row above.
+        javafx.scene.control.Tab fieldsTab = new javafx.scene.control.Tab("Fields", fields);
+        classSavedTab = new javafx.scene.control.Tab("Favourites", classSavedPanel);
+        classHistoryTab = new javafx.scene.control.Tab("History", classHistoryPanel);
+        // THE RAIL'S OWN GLYPHS for the two that have one, so the star on a tab is the star on the
+        // tool is the star on a row: one mark, one meaning, wherever it is drawn. At 13 rather than
+        // the rail's 18 -- a tab's label is text height, and a glyph drawn larger than the word
+        // beside it reads as a button that has landed in the tab strip.
+        fieldsTab.setGraphic(Icons.list(13));
+        classSavedTab.setGraphic(Icons.star(13));
+        classHistoryTab.setGraphic(Icons.history(13));
+        javafx.scene.control.TabPane drill = new javafx.scene.control.TabPane(
+            fieldsTab, classSavedTab, classHistoryTab);
+        // UNCLOSABLE, all three: they are views of one selection, not documents. A tab closed by
+        // accident has no way back short of restarting the window.
+        drill.setTabClosingPolicy(javafx.scene.control.TabPane.TabClosingPolicy.UNAVAILABLE);
+        drill.setMinHeight(60);
+        drill.setMinWidth(0);
+        browserSplit = new SplitPane(classes, drill);
         browserSplit.setOrientation(javafx.geometry.Orientation.VERTICAL);
         // The header belongs to the PANEL and not to this view: one bar, naming whichever tool is open,
         // with one way out. Two views each carrying their own header would be two headers to keep in step
@@ -3136,6 +3168,8 @@ public final class KbsCliUiApplication extends Application {
             // updateItem: a setAll of value-equal records would not, records being equal by value.
             historyList.refresh();
             savedList.refresh();
+            classHistoryList.refresh();
+            classSavedList.refresh();
             layout.saveEditorFontSize(points);
         });
 
@@ -6858,7 +6892,8 @@ public final class KbsCliUiApplication extends Application {
                                        rerunNote, scenarioNotes, probeNotes,
                                        censusNote, censusLegend, censusMarksFor, sweepNote,
                                        sweepAgainst, sweepDeclaredNote,
-                                       writeNote, writeRefusal, historyNote, savedNote})
+                                       writeNote, writeRefusal, historyNote, savedNote,
+                                       classHistoryNote, classSavedNote})
             if (quiet != null)
                 quiet.setStyle("-fx-text-fill: " + Theme.muted() + ";");
     }
@@ -6879,7 +6914,7 @@ public final class KbsCliUiApplication extends Application {
         // drawn, so rows already on screen keep the previous theme's colours -- and a staging green
         // left at the light theme's value on a dark panel is a row saying the wrong thing quietly.
         for (ListView<?> painted : new ListView<?>[]{classes, sweepDiff, sweepDeclared, historyList,
-                                                     savedList})
+                                                     savedList, classHistoryList, classSavedList})
             if (painted != null)
                 painted.refresh();
         // A refusal already on screen keeps the colours it was drawn in, so it is re-stated here --
@@ -7702,9 +7737,18 @@ public final class KbsCliUiApplication extends Application {
      *                somebody removes them -- which is the point of them, and the reason they are a
      *                decision about retention rather than a free feature
      */
+    /**
+     * One list of statements and the controls around it.
+     *
+     * <p>{@code filter}, {@code reads} and {@code writes} are null for the two lists inside the domain
+     * browser: the class selected there IS the filter, and the mode is the window's one setting rather
+     * than a third pair of buttons claiming to be it. {@code about} supplies the class those two narrow
+     * to, and is null for the panels that show everything.
+     */
     private record Rows(StatementHistory store, ListView<StatementHistory.Entry> list, Label note,
                         TextField filter, ToggleButton reads, ToggleButton writes,
-                        boolean savable, boolean capped, String what) {
+                        boolean savable, boolean capped, String what,
+                        java.util.function.Supplier<String> about) {
     }
 
     /**
@@ -7716,17 +7760,40 @@ public final class KbsCliUiApplication extends Application {
      */
     private void buildStatementPanels() {
         historyRows = new Rows(statementHistory, historyList, historyNote, historyFilter,
-                               historyReads, historyWrites, true, true, "history");
+                               historyReads, historyWrites, true, true, "history", null);
         savedRows = new Rows(savedStatements, savedList, savedNote, savedFilter,
-                             savedReads, savedWrites, false, false, "favourites");
+                             savedReads, savedWrites, false, false, "favourites", null);
+        // The same two files, narrowed to the class the browser has selected. No filter box and no
+        // mode buttons: the class is the filter, and the mode is the window's, set in the panels above.
+        classHistoryRows = new Rows(statementHistory, classHistoryList, classHistoryNote, null,
+                                    null, null, true, true, "history", this::browsedClass);
+        classSavedRows = new Rows(savedStatements, classSavedList, classSavedNote, null,
+                                  null, null, false, false, "favourites", this::browsedClass);
         historyPanel = buildStatementPanel(historyRows);
         savedPanel = buildStatementPanel(savedRows);
+        classSavedPanel = buildStatementPanel(classSavedRows);
+        classHistoryPanel = buildStatementPanel(classHistoryRows);
     }
 
     /** Builds either of the two statement panels. */
     private javafx.scene.Node buildStatementPanel(Rows r) {
         r.note().setWrapText(true);
         r.note().setMinHeight(Region.USE_PREF_SIZE);
+        r.list().setMinWidth(0);
+        r.list().setCellFactory(list -> new StatementCell(r));
+        VBox.setVgrow(r.list(), Priority.ALWAYS);
+
+        if (r.about() != null) {
+            // THE LIST AND ITS NOTE, nothing else. A filter box inside a pane a third of the window
+            // wide would be a second way to narrow a list the class has already narrowed, and a Clear
+            // button here would empty the whole file from a view showing one class's worth of it --
+            // the same lie the filtered Clear above has to spell out, with less room to spell it in.
+            VBox narrow = new VBox(6, r.list(), r.note());
+            narrow.setPadding(new Insets(6));
+            narrow.setMinWidth(0);
+            return narrow;
+        }
+
 
         Button clearAll = new Button(r.capped() ? "Clear history" : "Clear favourites");
         clearAll.setGraphic(Icons.trash(14));
@@ -7765,10 +7832,6 @@ public final class KbsCliUiApplication extends Application {
             status.setText("✔ The " + r.what() + " was cleared, and its file deleted.");
         });
 
-        r.list().setMinWidth(0);
-        r.list().setCellFactory(list -> new StatementCell(r));
-        VBox.setVgrow(r.list(), Priority.ALWAYS);
-
         // TWO MODES, NEVER BOTH. A single "show reads only" tick has an unticked state that means
         // "show everything", which puts the writes back AMONG the reads -- and a mixed list is what
         // makes a mis-click possible in the first place, since every row here carries a button that
@@ -7793,6 +7856,10 @@ public final class KbsCliUiApplication extends Application {
             else {
                 layout.saveStatementHistoryShowsWrites(r.writes().isSelected());
                 refreshRows(r);
+                // ONE SETTING, so every list that reads it moves together. The other panel's own pair
+                // of buttons is set to match -- two controls for one preference that disagreed on
+                // screen would be a bug nobody could explain from what they could see.
+                syncModes(r.writes().isSelected());
             }
         });
 
@@ -7872,6 +7939,7 @@ public final class KbsCliUiApplication extends Application {
      * somebody's data is.
      */
     private void afterChange(Rows changed) {
+        refreshBrowsedClass();
         if (changed != null && changed.capped())
             refreshRows(changed);
         else {
@@ -7881,16 +7949,120 @@ public final class KbsCliUiApplication extends Application {
     }
 
     /** Re-reads one list's file and says what of it is on screen. */
+    /** The class the domain browser has selected, or null. */
+    private String browsedClass() {
+        DomainClass selected = classes.getSelectionModel().getSelectedItem();
+        return selected == null ? null : selected.getName();
+    }
+
+    /** Every class NAMED in a statement, by the vocabulary that paints the pad. */
+    private final java.util.Map<String, java.util.Set<String>> classesNamed = new java.util.HashMap<>();
+
+    /**
+     * Whether a statement names a class.
+     *
+     * <p>Asked of the SAME vocabulary the editor colours with, so what the browser matches is what the
+     * pad paints as that name. A word in a literal is not a class span and does not match; nor does a
+     * field that happens to be spelled like one.
+     *
+     * <p><b>Named, not reached.</b> {@code select d.person.firstName from Document d} is about Person
+     * by any reasonable reading and does not contain the word, so it will not appear under Person. That
+     * is the known limit of this rule rather than an oversight -- resolving a field path to the class
+     * it lands on is a different piece of work -- and it is why nothing here says "about": the note and
+     * the placeholder both say NAMES, so the list never claims to have looked for what it cannot see.
+     */
+    private boolean namesClass(StatementHistory.Entry entry, String className) {
+        return classesNamed.computeIfAbsent(entry.statement(), text -> {
+            java.util.Set<String> named = new java.util.LinkedHashSet<>();
+            try {
+                dev.webfx.stack.db.query.cli.DqlColouring.Vocabulary words =
+                    dev.webfx.stack.db.query.cli.DqlColouring.Vocabulary.of(KbsDataSource.ID);
+                // Line by line, as the editor lexes it. A block comment opened on one line and closed
+                // on another is read here as ordinary text, so a class named inside one would count --
+                // a statement kept with a commented-out join is the only way to meet that, and showing
+                // it under a class it mentions is the harmless direction of that error.
+                for (String line : text.split("\n", -1))
+                    for (dev.webfx.stack.db.query.cli.DqlColouring.Span span
+                         : dev.webfx.stack.db.query.cli.DqlColouring.spans(line, words))
+                        if (span.kind() == dev.webfx.stack.db.query.cli.DqlColouring.Kind.CLASS)
+                            named.add(line.substring(span.start(), span.end()));
+            } catch (Exception cannotTell) {
+                // A statement this tool cannot lex names nothing it can be sure of. It stays in the
+                // panels above, where no class is claimed about it.
+            }
+            return named;
+        }).contains(className);
+    }
+
+    /**
+     * Refills the browser's two statement tabs for whatever class is selected, counts on the tabs.
+     *
+     * <p>The COUNT is on the tab because the alternative is clicking both to find out there is
+     * nothing: a drill-down that makes you open it to learn it is empty has spent your attention to
+     * tell you nothing. It counts what the tab would show -- this mode, this class -- so the number
+     * and the list cannot disagree.
+     */
+    /** True while syncModes is setting the other panel's buttons, so they do not set each other back. */
+    private boolean syncingModes;
+
+    /**
+     * Puts every mode control on the window's one setting, and refills every list that reads it.
+     *
+     * <p>Guarded against itself: setting the other pair fires that pair's own listener, which would
+     * come straight back here.
+     */
+    private void syncModes(boolean writes) {
+        if (syncingModes)
+            return;
+        syncingModes = true;
+        try {
+            for (Rows r : new Rows[]{historyRows, savedRows})
+                if (r != null && r.writes() != null && r.writes().isSelected() != writes) {
+                    r.writes().setSelected(writes);
+                    r.reads().setSelected(!writes);
+                    refreshRows(r);
+                }
+        } finally {
+            syncingModes = false;
+        }
+        refreshBrowsedClass();
+    }
+
+    private void refreshBrowsedClass() {
+        if (classHistoryRows == null || classSavedRows == null)
+            return;
+        refreshRows(classSavedRows);
+        refreshRows(classHistoryRows);
+        if (classSavedTab != null)
+            classSavedTab.setText(tabTitle("Favourites", classSavedList.getItems().size()));
+        if (classHistoryTab != null)
+            classHistoryTab.setText(tabTitle("History", classHistoryList.getItems().size()));
+    }
+
+    private String tabTitle(String name, int count) {
+        return count == 0 ? name : name + " · " + count;
+    }
+
     private void refreshRows(Rows r) {
         if (r == null || r.note() == null)
             return;
         List<StatementHistory.Entry> entries = r.store().load();
-        boolean writes = r.writes().isSelected();
+        // THE CLASS FIRST, so every number below is about the class: "3 reads" under Person has to
+        // mean three about Person, not three in the file of which some are.
+        String about = r.about() == null ? null : r.about().get();
+        if (r.about() != null)
+            entries = about == null ? List.of()
+                : entries.stream().filter(e -> namesClass(e, about)).toList();
+        // The window's one setting where there are no buttons for it, so the domain browser hides
+        // writes exactly when the History panel does rather than keeping a second opinion.
+        boolean writes = r.writes() == null ? layout.statementHistoryShowsWrites()
+                                            : r.writes().isSelected();
         // THE MODE FIRST, then the text. The two modes are separate lists that share a box, so the
         // filter narrows the one you are in and never reaches across into the other.
         List<StatementHistory.Entry> ofMode = entries.stream()
             .filter(e -> onlyReads(e) != writes).toList();
-        String wanted = r.filter().getText() == null ? "" : r.filter().getText().trim().toLowerCase();
+        String wanted = r.filter() == null || r.filter().getText() == null ? ""
+                        : r.filter().getText().trim().toLowerCase();
         List<StatementHistory.Entry> shown = wanted.isEmpty() ? ofMode
             : ofMode.stream().filter(e -> e.statement().toLowerCase().contains(wanted)).toList();
         r.list().getItems().setAll(shown);
@@ -7904,6 +8076,20 @@ public final class KbsCliUiApplication extends Application {
             : " " + elsewhere + " " + (writes ? "read" : "write") + (elsewhere == 1 ? "" : "s")
               + " " + (elsewhere == 1 ? "is" : "are") + " in the other mode.";
         String ofTheLast = r.capped() ? " of the last " + layout.statementHistoryLimit() : "";
+        if (r.about() != null) {
+            r.note().setText(about == null ? "Pick a class."
+                : entries.isEmpty()
+                  ? "Nothing in the " + r.what() + " names " + about + "."
+                  : ofMode.size() + " " + kind + (ofMode.size() == 1 ? "" : "s") + " here name "
+                    + about + "." + andTheRest);
+            r.note().setStyle("-fx-text-fill: " + Theme.muted() + ";");
+            // NAMES, and the placeholder says so too. A statement reaching this class through a
+            // foreign key -- Document.person.firstName -- never writes the word, so it is not here,
+            // and a list that said "about Person" would be claiming to have looked for it.
+            r.list().setPlaceholder(new Label(about == null ? "Pick a class."
+                : "No " + kind + " here names " + about + "."));
+            return;
+        }
         r.note().setText(entries.isEmpty()
             ? (r.capped()
                ? "The last " + layout.statementHistoryLimit() + " statements are kept, with the values"

@@ -229,6 +229,25 @@ final class Icons {
      * be fetched back from: the row and the values bound to it are deleted from the file outright.
      */
     /** lucide "star" — the Favourites tool, and the keep button on a History row. */
+    /**
+     * lucide-react v0.474.0 "list" — the fields a class holds.
+     *
+     * <p>Copied from {@code kbs3-react/node_modules/lucide-react/dist/esm/icons/list.js}, and will
+     * diff against it character for character. The three {@code h.01} strokes are lucide's own way of
+     * drawing a dot, and they depend on the round cap this file sets for every glyph.
+     *
+     * <p><b>A list, not a table</b>, though the tab holds a TableView: {@code table} is a grid of
+     * cells and what is being named here is the names down its first column. Beside a star and a
+     * clock it also has to read at 13px, where a four-line grid is a smudge.
+     */
+    private static final String[] LIST = {
+        "M3 12h.01",
+        "M3 18h.01",
+        "M3 6h.01",
+        "M8 12h13",
+        "M8 18h13",
+        "M8 6h13"};
+
     private static final String[] STAR = {
         "M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0"
         + " 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0"
@@ -404,6 +423,10 @@ final class Icons {
      * A star that looked the same either way would make "keep this" and "stop keeping this" the same
      * click with no way to tell which you were about to make.
      */
+    static Node list(double size) {
+        return icon(size, false, LIST);
+    }
+
     static Node star(double size, boolean kept) {
         return icon(size, kept, STAR);
     }
