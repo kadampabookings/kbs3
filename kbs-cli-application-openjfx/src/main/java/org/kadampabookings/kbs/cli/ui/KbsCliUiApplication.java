@@ -88,6 +88,10 @@ import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
 import javafx.scene.control.SelectionMode;
+import javafx.scene.control.TreeItem;
+import javafx.scene.control.TreeTableCell;
+import javafx.scene.control.TreeTableColumn;
+import javafx.scene.control.TreeTableView;
 import javafx.scene.input.Clipboard;
 import javafx.scene.input.ClipboardContent;
 import javafx.stage.Stage;
@@ -632,6 +636,25 @@ public final class KbsCliUiApplication extends Application {
      * <p>Per tab, because it describes the answer rather than the operator -- {@link
      * ResultView#alternate} says why, and disables this where there is no second reading.
      */
+    /**
+     * Puts the objects behind the rows on screen, in place of the table.
+     *
+     * <p>Like the plan and unlike Raw: it TAKES the table's place rather than offering a second opinion
+     * about it. The rows and the tree are the same answer seen as a grid and as a graph, and a grid is
+     * the better answer right up to the moment the question is "what is this row actually linked to".
+     */
+    private final ToggleButton explorer = new ToggleButton("Tree");
+
+    /**
+     * Whether a new answer opens as the tree, remembered across answers and across restarts.
+     *
+     * <p>Somebody walking a graph is not walking one row of one answer: they run a statement, open
+     * what it returned, change the statement and run it again. Dropping back to the grid each time
+     * would make the tree something you re-open rather than something you are IN -- the same argument
+     * the raw reading's preference is written down for, and the same place it is written.
+     */
+    private boolean preferExplorer;
+
     private final ToggleButton rawReading = new ToggleButton("Raw");
 
     /**
@@ -715,6 +738,18 @@ public final class KbsCliUiApplication extends Application {
          * become" is not a second opinion about the rows, it is a different question.
          */
         final javafx.scene.control.TextArea planView = new javafx.scene.control.TextArea();
+
+        /**
+         * The entities the rows were drawn from, or null for an answer with none.
+         *
+         * <p>Held by the TAB and not by the window: a second tab is a second answer, with its own store
+         * behind it, and an explorer reading whichever store ran last would show one answer's objects
+         * under another's rows.
+         */
+        java.util.List<dev.webfx.stack.db.query.cli.DqlEntityTree.Node> entities;
+
+        /** The same objects as a graph, built lazily as the operator opens it. */
+        final TreeTableView<dev.webfx.stack.db.query.cli.DqlEntityTree.Node> explorer = new TreeTableView<>();
 
         /**
          * The SQL, in an area of its own — <b>wrapped</b>, unlike the plan below it.
@@ -801,6 +836,9 @@ public final class KbsCliUiApplication extends Application {
 
         /** Whether this tab is showing a plan rather than rows, which decides what Copy means. */
         boolean planShown;
+
+        /** Whether the graph is on screen in place of the grid. */
+        boolean treeShown;
 
         /** What the status bar says while this tab is the one in front. */
         String message = "";
@@ -1104,6 +1142,12 @@ public final class KbsCliUiApplication extends Application {
         void showRows() {
             holder.setCenter(table);
             planShown = false;
+            treeShown = false;
+        }
+
+        void showTree() {
+            holder.setCenter(explorer);
+            treeShown = true;
         }
 
         void showPlan() {
@@ -1308,7 +1352,7 @@ public final class KbsCliUiApplication extends Application {
         // which is long, and is exactly when you want to press one of them -- squeezed the three of them
         // to "...", "<> ..." and a pin with no word. A new control in these rows belongs here too.
         for (javafx.scene.control.Labeled fixed : new javafx.scene.control.Labeled[]{
-                run, analyze, copy, rerun, rawReading, showStatement, pin, dqlRuntime})
+                run, analyze, copy, rerun, explorer, rawReading, showStatement, pin, dqlRuntime})
             fixed.setMinWidth(javafx.scene.layout.Region.USE_PREF_SIZE);
         status.setMinWidth(0);
         // The same shapes the React back office uses, so the two tools read as one: /monitor's Analyze
@@ -1393,12 +1437,18 @@ public final class KbsCliUiApplication extends Application {
                                           + " from them. The same rows either way — no second query."));
         preferRawReading = layout.rawReading();
         rawReading.setOnAction(e -> toggleRawReading());
-        resultBar = new HBox(8, copy, rerun, status, resultSlack, rawReading, showStatement, pin);
+        explorer.setTooltip(new Tooltip("Tree: the entities this answer was drawn from, as a graph."
+                                        + " Shows only what the query loaded — a field it never fetched"
+                                        + " is absent, not blank. Nothing is read from the server."));
+        preferExplorer = layout.explorerTree();
+        explorer.setOnAction(e -> toggleExplorer());
+        resultBar = new HBox(8, copy, rerun, status, resultSlack, explorer, rawReading, showStatement,
+                             pin);
         // Listened for rather than called from each place the state changes: selection is set from
         // syncPin, syncRawReading, applyShowStatement and the buttons themselves, and a repaint threaded
         // through all of them is one someone adds a fifth path and forgets. Focus is here for the reason
         // styleResultToggles gives — a stated background takes Modena's ring away.
-        for (ToggleButton toggle : new ToggleButton[]{rawReading, showStatement, pin, dqlRuntime}) {
+        for (ToggleButton toggle : new ToggleButton[]{explorer, rawReading, showStatement, pin, dqlRuntime}) {
             toggle.selectedProperty().addListener((o, was, is) -> styleResultToggles());
             toggle.focusedProperty().addListener((o, was, is) -> styleResultToggles());
         }
@@ -1556,6 +1606,8 @@ public final class KbsCliUiApplication extends Application {
             for (javafx.scene.control.Tab each : results.getTabs())
                 if (each.getUserData() instanceof ResultView view) {
                     view.table.refresh();
+                    // Same reason, same fix: the tree paints a field's name from Theme at render time.
+                    view.explorer.refresh();
                     // And the statement above it, which is painted from Theme exactly as the pad is.
                     // Left out, a pinned tab keeps the other theme's palette over the new background.
                     view.refreshStatementColours();
@@ -7031,7 +7083,7 @@ public final class KbsCliUiApplication extends Application {
      * than one that looks slightly busier.
      */
     private void styleResultToggles() {
-        for (ToggleButton toggle : new ToggleButton[]{rawReading, showStatement, pin, dqlRuntime}) {
+        for (ToggleButton toggle : new ToggleButton[]{explorer, rawReading, showStatement, pin, dqlRuntime}) {
             if (toggle == null)   // called from restyleChrome, which runs while the bar is being built
                 continue;
             if (!toggle.isSelected()) {
@@ -10035,7 +10087,28 @@ public final class KbsCliUiApplication extends Application {
     private record Result(String[] headers, java.util.List<String[]> rows, String note,
                           int verdictColumn, int iconColumn,
                           java.util.Map<String[], SweptMark> icons, String outcome,
-                          Result alternate, boolean rawReading) {
+                          Result alternate, boolean rawReading,
+                          java.util.List<dev.webfx.stack.db.query.cli.DqlEntityTree.Node> entities) {
+
+        /**
+         * The same result with nothing to explore -- every reading that is not drawn from entities.
+         *
+         * <p>A plan, a write receipt, an aggregate: real answers, with no object graph behind them. The
+         * explorer reads this as "nothing to walk" and its toggle goes dead, the way Raw does when an
+         * answer has only one reading.
+         */
+        Result(String[] headers, java.util.List<String[]> rows, String note, int verdictColumn,
+               int iconColumn, java.util.Map<String[], SweptMark> icons, String outcome,
+               Result alternate, boolean rawReading) {
+            this(headers, rows, note, verdictColumn, iconColumn, icons, outcome, alternate, rawReading,
+                 null);
+        }
+
+        /** The same result, knowing the entities its rows were drawn from. */
+        Result withEntities(java.util.List<dev.webfx.stack.db.query.cli.DqlEntityTree.Node> list) {
+            return new Result(headers, rows, note, verdictColumn, iconColumn, icons, outcome,
+                              alternate, rawReading, list);
+        }
 
         Result(String[] headers, java.util.List<String[]> rows, String note) {
             this(headers, rows, note, -1);
@@ -10060,13 +10133,13 @@ public final class KbsCliUiApplication extends Application {
          */
         Result withAlternate(Result other) {
             return new Result(headers, rows, note, verdictColumn, iconColumn, icons, outcome,
-                              other, rawReading);
+                              other, rawReading, entities);
         }
 
         /** The same result, marked as the raw reading. */
         Result asRawReading() {
             return new Result(headers, rows, note, verdictColumn, iconColumn, icons, outcome,
-                              alternate, true);
+                              alternate, true, entities);
         }
 
         /**
@@ -10771,7 +10844,17 @@ public final class KbsCliUiApplication extends Application {
         // The pair travels WITH the result, so a tab that has no second reading cannot inherit one from
         // whatever was in this tab before: every path through here sets it, and most set it to null.
         view.alternate = result.alternate();
+        // The objects, not just the strings drawn from them. Set on EVERY path through here for the
+        // reason the line above gives: a tab that kept the previous answer's store would open a tree of
+        // one answer's entities underneath another answer's rows.
+        view.entities = result.entities();
         syncRawReading(view);
+        syncExplorer(view);
+        // THE PREFERENCE IS APPLIED HERE, where every answer passes, rather than where answers are
+        // built: a plan and a write receipt come through too, and both have nothing to walk, so the
+        // same line that honours the preference is the one that declines to for them.
+        if (preferExplorer && !view.treeShown && !explorer.isDisabled())
+            showExplorer(view);
         copy.setDisable(!view.hasSomethingToCopy());
     }
 
@@ -10815,9 +10898,14 @@ public final class KbsCliUiApplication extends Application {
             // An aggregate is not an entity, and a table quietly drawn the other way answers a
             // question nobody asked. There is nothing to toggle to, and the toggle says so.
             return raw;
+        // THE SAME GRAPH on both, because it belongs to the ANSWER and not to either reading of it.
+        // The raw reading shows the columns the server sent; the objects those columns were mapped into
+        // are no less behind it, and an explorer that went dead when the operator pressed Raw would be
+        // saying the entities had gone somewhere.
         return new Result(entities.headers(), java.util.List.of(entities.cells()),
                           result.rowCount() + " rows, as a client draws them" + how + mode)
-            .withAlternate(raw);
+            .withAlternate(raw.withEntities(dev.webfx.stack.db.query.cli.DqlEntityTree.rootsOf(entities)))
+            .withEntities(dev.webfx.stack.db.query.cli.DqlEntityTree.rootsOf(entities));
     }
 
     /**
@@ -10866,9 +10954,240 @@ public final class KbsCliUiApplication extends Application {
      * so a toggle offering to redraw rows that are not on screen would promise something it cannot do.
      */
     private void syncRawReading(ResultView view) {
-        boolean swappable = view != null && !view.planShown && view.alternate != null;
+        boolean swappable = view != null && !view.planShown && !view.treeShown
+                            && view.alternate != null;
         rawReading.setDisable(!swappable);
         rawReading.setSelected(view != null && view.shown != null && view.shown.rawReading());
+    }
+
+    /**
+     * A tree line that grows its children the first time it is opened, and not before.
+     *
+     * <p>The laziness is {@link dev.webfx.stack.db.query.cli.DqlEntityTree.Node}'s -- this only asks
+     * at the moment the operator opens a line, which is what keeps a cyclic graph finite on screen.
+     */
+    private static final class LazyTwig extends TreeItem<dev.webfx.stack.db.query.cli.DqlEntityTree.Node> {
+
+        private boolean grown;
+
+        LazyTwig(dev.webfx.stack.db.query.cli.DqlEntityTree.Node node) {
+            super(node);
+        }
+
+        @Override
+        public boolean isLeaf() {
+            // Answered without building anything, so the arrow appears only where there is something
+            // behind it -- never on a link whose far end holds no field this query loaded.
+            return !getValue().expandable();
+        }
+
+        @Override
+        public javafx.collections.ObservableList<TreeItem<dev.webfx.stack.db.query.cli.DqlEntityTree.Node>> getChildren() {
+            if (!grown) {
+                grown = true;
+                java.util.List<TreeItem<dev.webfx.stack.db.query.cli.DqlEntityTree.Node>> twigs =
+                    new ArrayList<>();
+                for (dev.webfx.stack.db.query.cli.DqlEntityTree.Node child : getValue().children())
+                    twigs.add(new LazyTwig(child));
+                super.getChildren().setAll(twigs);
+            }
+            return super.getChildren();
+        }
+    }
+
+    /**
+     * The two columns, built once per tab.
+     *
+     * <p>Two and not one, so that a value keeps its own column however long it is. This database holds
+     * free text, and a field name written as {@code comment: 'the whole of a complaint'} drags its line
+     * so wide that the indentation around it -- which is the only thing saying what belongs to what --
+     * stops being readable. In a column of its own it truncates at the column's edge and the shape of
+     * the tree survives.
+     */
+    private void dressExplorer(ResultView view) {
+        TreeTableColumn<dev.webfx.stack.db.query.cli.DqlEntityTree.Node, dev.webfx.stack.db.query.cli.DqlEntityTree.Node> field = new TreeTableColumn<>("field");
+        field.setCellValueFactory(cell ->
+            new javafx.beans.property.ReadOnlyObjectWrapper<>(cell.getValue().getValue()));
+        field.setCellFactory(column -> new TreeTableCell<>() {
+            @Override
+            protected void updateItem(dev.webfx.stack.db.query.cli.DqlEntityTree.Node twig, boolean empty) {
+                super.updateItem(twig, empty);
+                boolean nothing = empty || twig == null;
+                boolean leadsSomewhere = !nothing && twig.link();
+                // `country · Country 77`: the field and what it leads to, as one fact, in the column
+                // where the question "what is this line" is answered. The value column then has only
+                // one job -- what is INSIDE the thing -- instead of naming it and describing it at once.
+                setGraphic(leadsSomewhere ? named(twig) : null);
+                setText(nothing || leadsSomewhere ? null : twig.label());
+                // THE EDITOR'S OWN PALETTE, so a name means the same thing wherever it is written. A
+                // row is named by its class and takes the class colour; a field takes the field one.
+                // Reading `country` here and `country` in the statement above should not feel like
+                // reading two different kinds of word.
+                Theme.Syntax palette = Theme.syntax();
+                setTextFill(nothing ? Theme.INK.get() : twig.row() ? palette.entity() : palette.field());
+                // BOLD for the reason DqlSyntaxDecorator gives: a thin stroke never reaches its own
+                // colour. ITALIC, not grey, for a field nobody named -- it is the most interesting
+                // line in the tree (the query fetched more than it asked for: a foreign key the join
+                // needed, or a display group, which is how special-category fields reach a client that
+                // only asked for a name), and dimming it would have taken away the colour that says
+                // what kind of name it is in order to say that.
+                setStyle(nothing || leadsSomewhere ? null
+                         : "-fx-font-weight: bold;" + (twig.asked() ? "" : " -fx-font-style: italic;"));
+                setTooltip(nothing || twig.asked() ? null
+                    : new Tooltip("The statement did not name this field. It was loaded anyway — with"
+                                  + " the foreign key a join needs, or with the class's display group."));
+            }
+        });
+        field.setPrefWidth(300);
+        TreeTableColumn<dev.webfx.stack.db.query.cli.DqlEntityTree.Node, dev.webfx.stack.db.query.cli.DqlEntityTree.Node> value = new TreeTableColumn<>("value");
+        value.setCellValueFactory(cell ->
+            new javafx.beans.property.ReadOnlyObjectWrapper<>(cell.getValue().getValue()));
+        value.setCellFactory(column -> new TreeTableCell<>() {
+            @Override
+            protected void updateItem(dev.webfx.stack.db.query.cli.DqlEntityTree.Node twig, boolean empty) {
+                super.updateItem(twig, empty);
+                boolean nothing = empty || twig == null;
+                boolean object = !nothing && (twig.row() || twig.link());
+                // AN OBJECT PREVIEWS ITSELF, in parts, because a preview is made of the same two kinds
+                // of name the rest of this window colours: fields and classes. Written as one flat
+                // string it would be the only place where `name` stopped looking like a field.
+                setGraphic(object ? preview(twig) : null);
+                setText(object || nothing ? null : twig.value());
+                // A value that NAMES an entity is written as one, in the class colour: `Country 77` is
+                // not a string that happens to start with a word. An empty answer is dimmed, because
+                // 'null' is a word and would otherwise read like a value somebody stored.
+                Theme.Syntax palette = Theme.syntax();
+                setTextFill(nothing ? Theme.INK.get()
+                            : twig.link() ? palette.entity()
+                            : twig.empty() ? Theme.EXPIRED.get() : Theme.INK.get());
+                setStyle(nothing || !twig.link() ? null : "-fx-font-weight: bold;");
+            }
+        });
+        value.setPrefWidth(420);
+        // THE LAST COLUMN TAKES WHAT IS LEFT. Without this the two columns keep their preferred widths
+        // and the table draws a third, nameless, empty one over the remainder -- a column that holds
+        // nothing and can never hold anything.
+        view.explorer.setColumnResizePolicy(TreeTableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
+        view.explorer.getColumns().setAll(java.util.List.of(field, value));
+        view.explorer.setPlaceholder(new Label("No entities behind this answer."));
+    }
+
+    /**
+     * One object's preview, drawn in the same colours its fields would be drawn in if opened.
+     *
+     * <p>Built from {@code previewed()} and nothing else, so what this shows and what
+     * {@code value()} says are the same list cut at the same place -- the check holds the two to
+     * agreeing, which is the only thing that stops a coloured rendering and a textual one drifting
+     * apart until the one nobody looks at is wrong.
+     */
+    private HBox preview(dev.webfx.stack.db.query.cli.DqlEntityTree.Node twig) {
+        Theme.Syntax palette = Theme.syntax();
+        // AN HBOX AND NOT A TEXTFLOW, which is what this was until a row came out five hundred pixels
+        // tall. A TextFlow WRAPS: asked how tall it would like to be, it answers for the width it is
+        // given, and inside a cell that question is asked at a width far narrower than the column
+        // actually gets. So it reserved the height of a paragraph and then drew one line into the top
+        // of it. A preview is one line by definition -- the column truncates it rather than wrapping
+        // it -- and an HBox is the layout that means that.
+        HBox flow = new HBox();
+        flow.setAlignment(Pos.CENTER_LEFT);
+        boolean first = true;
+        for (dev.webfx.stack.db.query.cli.DqlEntityTree.Node scalar : twig.previewed()) {
+            if (!first)
+                flow.getChildren().add(piece(", ", Theme.INK.get(), false));
+            first = false;
+            flow.getChildren().add(piece(scalar.label(), palette.field(), true));
+            flow.getChildren().add(piece(": ", Theme.INK.get(), false));
+            flow.getChildren().add(piece(scalar.preview(),
+                                         scalar.empty() ? Theme.EXPIRED.get() : Theme.INK.get(), false));
+        }
+        if (twig.previewTruncated())
+            flow.getChildren().add(piece(first ? "…" : ", …", Theme.EXPIRED.get(), false));
+        return flow;
+    }
+
+    /**
+     * A field beside the thing it leads to: {@code country · Country 77}.
+     *
+     * <p>Composed rather than written as one string because the two halves are two kinds of name, and
+     * this window colours them differently everywhere else. The dot is dimmed: it is punctuation
+     * joining them, not a third thing being said.
+     */
+    private HBox named(dev.webfx.stack.db.query.cli.DqlEntityTree.Node twig) {
+        Theme.Syntax palette = Theme.syntax();
+        HBox named = new HBox();
+        named.setAlignment(Pos.CENTER_LEFT);
+        named.getChildren().addAll(piece(twig.label(), palette.field(), true, !twig.asked()),
+                                   piece(" · ", Theme.EXPIRED.get(), false, false),
+                                   piece(twig.target(), palette.entity(), true, false));
+        return named;
+    }
+
+    /** One coloured run of a composed cell. */
+    private javafx.scene.text.Text piece(String said, javafx.scene.paint.Color colour, boolean bold) {
+        return piece(said, colour, bold, false);
+    }
+
+    private javafx.scene.text.Text piece(String said, javafx.scene.paint.Color colour, boolean bold,
+                                         boolean italic) {
+        javafx.scene.text.Text piece = new javafx.scene.text.Text(said);
+        piece.setFill(colour);
+        if (bold || italic)
+            piece.setStyle((bold ? "-fx-font-weight: bold;" : "")
+                           + (italic ? " -fx-font-style: italic;" : ""));
+        return piece;
+    }
+
+    /**
+     * Puts this tab's entities on screen as a graph, one line per row of the answer.
+     *
+     * <p>Numbered like an array, because that is what it is: the rows in the order the server sent them,
+     * each opening onto the object the table drew its cells from. The row's own line shows the entity's
+     * class and key -- a row IS its identity, and its fields are what hangs off that.
+     */
+    private void showExplorer(ResultView view) {
+        if (view.explorer.getColumns().isEmpty())
+            dressExplorer(view);
+        TreeItem<dev.webfx.stack.db.query.cli.DqlEntityTree.Node> root = new TreeItem<>(null);
+        if (view.entities != null)
+            for (dev.webfx.stack.db.query.cli.DqlEntityTree.Node node : view.entities)
+                root.getChildren().add(new LazyTwig(node));
+        view.explorer.setRoot(root);
+        view.explorer.setShowRoot(false);
+        view.showTree();
+        // BOTH BUTTONS, HERE, because putting the graph on screen is what changes what either of them
+        // means -- and a path that showed the tree without saying so left Tree unpressed and Raw still
+        // offering to re-read a grid that was no longer in front of anybody.
+        syncExplorer(view);
+        syncRawReading(view);
+    }
+
+    /** Swaps the grid for the graph and back. */
+    private void toggleExplorer() {
+        ResultView view = currentView();
+        if (view == null || view.planShown || view.entities == null || view.entities.isEmpty()) {
+            syncExplorer(view);   // nothing to walk: put the button back where it was
+            return;
+        }
+        if (view.treeShown)
+            view.showRows();
+        else
+            showExplorer(view);
+        // The operator just said which shape they want. Remembered for the next answer and the next
+        // window, for the reason the field's javadoc gives.
+        preferExplorer = view.treeShown;
+        layout.saveExplorerTree(preferExplorer);
+        syncExplorer(view);
+        // Raw offers a second reading OF THE GRID. While the graph is up there is no grid to re-read,
+        // so the button stands down rather than swapping a table nobody can see.
+        syncRawReading(view);
+    }
+
+    /** Points the toggle at the tab in front: dead where the answer has no entities behind it. */
+    private void syncExplorer(ResultView view) {
+        boolean walkable = view != null && !view.planShown
+                           && view.entities != null && !view.entities.isEmpty();
+        explorer.setDisable(!walkable);
+        explorer.setSelected(view != null && view.treeShown);
     }
 
     /**
