@@ -1,0 +1,193 @@
+package org.kadampabookings.kbs.cli.ui;
+
+import javafx.scene.control.Label;
+import javafx.scene.control.ListView;
+import javafx.scene.control.ToggleButton;
+import javafx.scene.layout.VBox;
+import org.kadampabookings.kbs.cli.config.StatementHistory;
+
+import java.lang.reflect.Method;
+import java.util.List;
+
+import static org.kadampabookings.kbs.cli.ui.WindowCheckSupport.check;
+import static org.kadampabookings.kbs.cli.ui.WindowCheckSupport.section;
+
+/**
+ * The History panel: that it is in the rail, that it shows what the file holds, and that the two
+ * buttons which touch the pad cannot damage what is in it.
+ *
+ * <h3>What is worth asserting here</h3>
+ *
+ * <p>Not that a list renders. Three behaviours, each of which would be a real fault and none of which
+ * looks wrong on screen:
+ *
+ * <ul>
+ *   <li><b>Append must append.</b> The pad is the operator's working text, and a panel that replaced
+ *       it would destroy unsaved work to save a paste.</li>
+ *   <li><b>Rerun must refuse across servers.</b> One process talks to one server, so a row recorded
+ *       against another host cannot be repeated here -- and running the same text against a different
+ *       database while calling it a repeat is the exact failure this panel would otherwise add to a
+ *       tool whose whole purpose is comparing what callers may read.</li>
+ *   <li><b>The panel must read the FILE.</b> A list fed only by this window's own runs would disagree
+ *       with a second window of the same tool, silently.</li>
+ * </ul>
+ *
+ * @author Claude Code
+ */
+public class HistoryPanelCheck {
+
+    public static void main(String[] args) {
+        WindowCheckSupport.run("HistoryPanelCheck", HistoryPanelCheck::checks);
+    }
+
+    private static void checks() throws Exception {
+        KbsCliUiApplication app = new KbsCliUiApplication();
+
+        section("It is a tool of the window, like the other four");
+        Method buildBar = KbsCliUiApplication.class.getDeclaredMethod("buildToolBar");
+        buildBar.setAccessible(true);
+        javafx.scene.Node bar = (javafx.scene.Node) buildBar.invoke(app);
+        VBox rail = (VBox) ((javafx.scene.layout.HBox) bar).getChildren().get(0);
+        ToggleButton history = (ToggleButton) WindowCheckSupport.field(app, "historyTool");
+        check("the rail holds five tools", rail.getChildren().size() == 5);
+        check("History is the fourth, after the two that measure and before Settings",
+              rail.getChildren().get(3) == history);
+        check("and it carries a glyph of its own",
+              history.getGraphic() != null
+              && !WindowCheckSupport.svgOf(history.getGraphic())
+                   .equals(WindowCheckSupport.svgOf(
+                       ((ToggleButton) WindowCheckSupport.field(app, "sweepTool")).getGraphic())));
+        Method titleOf = KbsCliUiApplication.class.getDeclaredMethod("titleOfPanel", String.class);
+        titleOf.setAccessible(true);
+        check("the panel is titled History", "History".equals(titleOf.invoke(app, "history")));
+
+        section("It shows what the FILE holds, not what this window happens to remember");
+        Method build = KbsCliUiApplication.class.getDeclaredMethod("buildHistoryPanel");
+        build.setAccessible(true);
+        check("it builds", build.invoke(app) != null);
+        // ITS OWN DIRECTORY, not conf/ beside wherever this was started. The suite runs each check in
+        // a temp working directory, so Path.of("conf") is already harmless there -- but this check
+        // calls clear(), and a check that deletes the operator's real history when somebody runs it by
+        // hand from the repository root is a check nobody should have to remember a rule about.
+        java.nio.file.Path temp = java.nio.file.Files.createTempDirectory("history-panel-check");
+        StatementHistory store = new StatementHistory(temp);
+        WindowCheckSupport.set(app, "statementHistory", store);
+        store.clear();
+        // Written straight to the store, as another window of this tool would.
+        store.record(new StatementHistory.Entry(1L, "wss://staging.kadampabookings.org:443", "bo",
+            "someone@example.invalid", "", "select count(1) from Person", List.of("7")), 100);
+        Method refresh = KbsCliUiApplication.class.getDeclaredMethod("refreshHistory");
+        refresh.setAccessible(true);
+        refresh.invoke(app);
+        @SuppressWarnings("unchecked")
+        ListView<StatementHistory.Entry> list =
+            (ListView<StatementHistory.Entry>) WindowCheckSupport.field(app, "historyList");
+        check("the row written outside this window is shown", list.getItems().size() == 1);
+        check("with the values it was run with",
+              list.getItems().get(0).parameters().equals(List.of("7")));
+
+        section("Append APPENDS -- the pad is the operator's, not the panel's");
+        DqlEditor pad = (DqlEditor) WindowCheckSupport.field(app, "statementBox");
+        pad.setText("select 1 from Person");
+        Method append = KbsCliUiApplication.class
+            .getDeclaredMethod("appendToPad", StatementHistory.Entry.class);
+        append.setAccessible(true);
+        append.invoke(app, list.getItems().get(0));
+        check("what was already in the pad is still there",
+              pad.getText().startsWith("select 1 from Person"));
+        check("and the remembered statement is after it",
+              pad.getText().endsWith("select count(1) from Person"));
+        check("separated by a blank line, which is what the pad reads as a break",
+              pad.getText().contains("\n\n"));
+        pad.setText("");
+        append.invoke(app, list.getItems().get(0));
+        check("an empty pad gets the statement and no leading blank line",
+              pad.getText().equals("select count(1) from Person"));
+
+        section("Rerun REFUSES across servers, rather than repeating it somewhere else");
+        javafx.scene.control.ComboBox<?> serverBox =
+            (javafx.scene.control.ComboBox<?>) WindowCheckSupport.field(app, "serverBox");
+        serverBox.getEditor().setText("wss://kadampabookings.org:443");
+        Label status = (Label) WindowCheckSupport.field(app, "status");
+        status.setText("");
+        Method rerun = KbsCliUiApplication.class
+            .getDeclaredMethod("rerunFromHistory", StatementHistory.Entry.class);
+        rerun.setAccessible(true);
+        rerun.invoke(app, list.getItems().get(0));   // the row is staging; the window is on production
+        check("it says no", status.getText().startsWith("✖"));
+        check("and it names BOTH servers, so the refusal can be acted on",
+              status.getText().contains("staging.kadampabookings.org")
+              && status.getText().contains("wss://kadampabookings.org:443"));
+
+        section("A theme flip reaches this panel too");
+        // The failure this file already records once: a style string is baked in when a label is
+        // built, so a note written in the light theme keeps #555555 on a dark panel -- 1.42:1, which
+        // is unreadable. The list's cells have the same disease, and its rows carry the environment
+        // colours, so a stale one says the wrong thing rather than merely looking faded.
+        Theme.DARK.set(false);
+        refresh.invoke(app);
+        Label note = (Label) WindowCheckSupport.field(app, "historyNote");
+        String light = note.getStyle();
+        // restyleMutedLabels and not restyleChrome, which wants the whole window built -- it paints
+        // the result bar, and there isn't one here. restyleChrome calls this unconditionally, so what
+        // is being asserted is the same thing one step in: that this note is on the list at all.
+        Method restyle = KbsCliUiApplication.class.getDeclaredMethod("restyleMutedLabels");
+        restyle.setAccessible(true);
+        Theme.DARK.set(true);
+        restyle.invoke(app);
+        check("the note is re-stated in the new theme", !note.getStyle().equals(light));
+        check("and it carries the dark theme's muted ink",
+              note.getStyle().contains(Theme.muted()));
+        Theme.DARK.set(false);
+
+        section("Rerun REFUSES when either side cannot name its server");
+        // Both of these were holes: the first version made each emptiness test DISABLE the guard, so
+        // the two states where the server is unknown were exactly the two that skipped the check and
+        // ran. A row that cannot name its host can never be shown to be a repeat.
+        store.clear();
+        store.record(new StatementHistory.Entry(2L, "", "bo", "u", "", "select 1 from Person",
+            List.of()), 100);
+        refresh.invoke(app);
+        serverBox.getEditor().setText("wss://staging.kadampabookings.org:443");
+        status.setText("");
+        rerun.invoke(app, list.getItems().get(0));
+        check("a row with no server of its own is refused", status.getText().startsWith("✖"));
+        check("and it says that is why", status.getText().contains("does not say which server"));
+
+        store.clear();
+        store.record(new StatementHistory.Entry(3L, "wss://staging.kadampabookings.org:443", "bo", "u",
+            "", "select 1 from Person", List.of()), 100);
+        refresh.invoke(app);
+        serverBox.getEditor().setText("wss://");          // parses to nothing
+        status.setText("");
+        rerun.invoke(app, list.getItems().get(0));
+        check("a window with no readable server is refused too", status.getText().startsWith("✖"));
+        check("and it names the row's server, so the operator knows what to point at",
+              status.getText().contains("staging.kadampabookings.org"));
+
+        section("A blank statement is never remembered");
+        store.clear();
+        Method remember = KbsCliUiApplication.class.getDeclaredMethod("rememberInHistory",
+            Class.forName("org.kadampabookings.kbs.cli.ui.KbsCliUiApplication$ResultView"));
+        remember.setAccessible(true);
+        remember.invoke(app, (Object) null);
+        check("a null view records nothing", store.load().isEmpty());
+
+        section("Forgetting takes the ROW, so a stale list cannot delete the wrong one");
+        store.clear();
+        StatementHistory.Entry target = new StatementHistory.Entry(50L, "s", "bo", "u", "",
+            "select special_needs from Person", List.of("someone@example.invalid"));
+        store.record(target, 100);
+        refresh.invoke(app);
+        // Another window runs two statements AFTER the panel was filled: every position has moved.
+        store.record(new StatementHistory.Entry(60L, "s", "bo", "u", "", "select 60", List.of()), 100);
+        store.record(new StatementHistory.Entry(61L, "s", "bo", "u", "", "select 61", List.of()), 100);
+        check("the row held by the stale panel is still the row that goes",
+              store.forget(list.getItems().get(0)));
+        check("and the values it carried are gone with it", store.load().stream()
+              .noneMatch(e -> e.parameters().contains("someone@example.invalid")));
+
+        store.clear();
+        java.nio.file.Files.deleteIfExists(temp);
+    }
+}

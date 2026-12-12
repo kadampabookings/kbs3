@@ -51,6 +51,7 @@ import org.kadampabookings.kbs.cli.readscope.SweepCensus;
 import org.kadampabookings.kbs.cli.readscope.VisibilityDeclaration;
 import org.kadampabookings.kbs.cli.config.KbsDataSource;
 import org.kadampabookings.kbs.cli.config.ServerEnvironment;
+import org.kadampabookings.kbs.cli.config.StatementHistory;
 import javafx.animation.Animation;
 import javafx.animation.Interpolator;
 import javafx.animation.PauseTransition;
@@ -182,6 +183,20 @@ public final class KbsCliUiApplication extends Application {
     private VBox serverPanel;
 
     /**
+     * What has been run, kept on disk.
+     *
+     * <p>It holds the values bound to those statements, which are real people's ids and emails --
+     * see {@link StatementHistory} for the decision that put them there and what pays for it.
+     */
+    private final StatementHistory statementHistory = new StatementHistory(Path.of("conf"));
+
+    private final ListView<StatementHistory.Entry> historyList = new ListView<>();
+
+    private Label historyNote;
+
+    private javafx.scene.Node historyPanel;
+
+    /**
      * Says which KIND of server everything here would be sent to -- the word beside the server box.
      *
      * <p>A field rather than a local because the word changes: it is the part of the server mark that
@@ -276,6 +291,9 @@ public final class KbsCliUiApplication extends Application {
 
     /** The fourth view: the sweep, its diff and the census behind both. */
     private final ToggleButton sweepTool = new ToggleButton();
+
+    /** The History tool: what has been run, by whom, against which server. */
+    private final ToggleButton historyTool = new ToggleButton();
 
     /** The write panel's own controls. The census is not here yet; the shapes are. */
     /**
@@ -1406,6 +1424,10 @@ public final class KbsCliUiApplication extends Application {
         // changes and the bar between panel and work never moves because a tool was chosen.
         domainPanel = buildModelBrowser();
         settingsPanel = scrollable(buildSettingsPanel());
+        // NOT scrollable: the list scrolls itself, and a scroll pane round a ListView gives the panel
+        // two scrollbars that fight over one wheel.
+        historyPanel = buildHistoryPanel();
+        refreshHistory();
         probesPanel = scrollable(buildProbesPanel());
         // NOT wrapped in a scroller, unlike the two above: this panel's diff is a ListView,
         // and a ListView inside a ScrollPane is given unbounded height -- it then grows to fit
@@ -2796,6 +2818,7 @@ public final class KbsCliUiApplication extends Application {
         // would never close the view it was pointing at.
         probesTool.setOnAction(event -> chooseTool(root, answerSplit, openScopeTab));
         sweepTool.setOnAction(event -> chooseTool(root, answerSplit, openSweepTab));
+        historyTool.setOnAction(event -> chooseTool(root, answerSplit, PANEL_HISTORY));
         settingsTool.setOnAction(event -> chooseTool(root, answerSplit, PANEL_SETTINGS));
         hideBrowser.setOnAction(event ->
             setBrowserShowing(root, browser, answerSplit, layout, false));
@@ -3060,12 +3083,25 @@ public final class KbsCliUiApplication extends Application {
             layout.saveStatementTimeoutSeconds(seconds);
         });
 
+        Spinner<Integer> historyKept = new Spinner<>(WindowLayout.MIN_HISTORY_LIMIT,
+            WindowLayout.MAX_HISTORY_LIMIT, layout.statementHistoryLimit());
+        historyKept.setPrefWidth(80);
+        historyKept.valueProperty().addListener((o, was, entries) -> {
+            layout.saveStatementHistoryLimit(entries);
+            // TRIMMED NOW, not at the next run. Lowering the limit is how somebody says "keep less of
+            // this", and the values in the rows past the new limit are the whole reason they would.
+            if (was != null && entries < was)
+                statementHistory.trim(entries);
+            refreshHistory();
+        });
+
         settingsNote = new Label("Applies at once, and is remembered for the next time this window opens.");
         settingsNote.setWrapText(true);
         settingsNote.setMinHeight(Region.USE_PREF_SIZE);
 
         VBox box = new VBox(10, dark, labelled("Editor font size", font),
-            labelled("Statement timeout (s)", timeout), settingsNote,
+            labelled("Statement timeout (s)", timeout),
+            labelled("Statements kept in History", historyKept), settingsNote,
             new javafx.scene.control.Separator(), buildAnonymousRowsSetting(),
             new javafx.scene.control.Separator(), buildRememberedSetting(),
             new javafx.scene.control.Separator(), buildRerunSetting());
@@ -6758,7 +6794,7 @@ public final class KbsCliUiApplication extends Application {
                                        rerunNote, scenarioNotes, probeNotes,
                                        censusNote, censusLegend, censusMarksFor, sweepNote,
                                        sweepAgainst, sweepDeclaredNote,
-                                       writeNote, writeRefusal})
+                                       writeNote, writeRefusal, historyNote})
             if (quiet != null)
                 quiet.setStyle("-fx-text-fill: " + Theme.muted() + ";");
     }
@@ -6775,7 +6811,10 @@ public final class KbsCliUiApplication extends Application {
         // re-renders them -- and the sweep panel's findings are the worst case, because a finding left
         // in light-theme red on a dark background is the one thing in this window hardest to see. The
         // comment in the sweepDeclared cell factory promised this and only `classes` was listed.
-        for (ListView<?> painted : new ListView<?>[]{classes, sweepDiff, sweepDeclared})
+        // historyList among them: its cells read Theme.muted() and Theme.serverFrame() when they are
+        // drawn, so rows already on screen keep the previous theme's colours -- and a staging green
+        // left at the light theme's value on a dark panel is a row saying the wrong thing quietly.
+        for (ListView<?> painted : new ListView<?>[]{classes, sweepDiff, sweepDeclared, historyList})
             if (painted != null)
                 painted.refresh();
         // A refusal already on screen keeps the colours it was drawn in, so it is re-stated here --
@@ -6929,6 +6968,7 @@ public final class KbsCliUiApplication extends Application {
             && (PANEL_PROBES.equals(openPanel) || PANEL_WRITE.equals(openPanel)));
         sweepTool.setSelected(showing
             && (PANEL_SWEEP.equals(openPanel) || PANEL_WRITE_SWEEP.equals(openPanel)));
+        historyTool.setSelected(showing && PANEL_HISTORY.equals(openPanel));
         settingsTool.setSelected(showing && PANEL_SETTINGS.equals(openPanel));
         domainTool.setTooltip(new Tooltip(domainTool.isSelected()
             ? "Hide the Domain panel" : "Show the Domain panel"));
@@ -6937,6 +6977,9 @@ public final class KbsCliUiApplication extends Application {
         sweepTool.setTooltip(new Tooltip(sweepTool.isSelected()
             ? "Hide the sweep"
             : "Show the sweep: every root in the model — read, and write"));
+        historyTool.setTooltip(new Tooltip(historyTool.isSelected()
+            ? "Hide the history"
+            : "Show what has been run: the statements, who ran them and against which server"));
         settingsTool.setTooltip(new Tooltip(settingsTool.isSelected() ? "Hide Settings" : "Show Settings"));
         styleTools();
         panelTitle.setText(titleOfPanel(openPanel));
@@ -6944,7 +6987,8 @@ public final class KbsCliUiApplication extends Application {
 
     private static final String PANEL_DOMAIN = "domain", PANEL_PROBES = "probes",
                                 PANEL_SETTINGS = "settings", PANEL_SWEEP = "sweep",
-                                PANEL_WRITE = "write", PANEL_WRITE_SWEEP = "write-sweep";
+                                PANEL_WRITE = "write", PANEL_WRITE_SWEEP = "write-sweep",
+                                PANEL_HISTORY = "history";
 
     /**
      * Which of the Scope view's two tabs is the open one — one of {@link #PANEL_PROBES} or
@@ -7399,6 +7443,12 @@ public final class KbsCliUiApplication extends Application {
     private javafx.scene.Node panelFor(String tool) {
         if (PANEL_SETTINGS.equals(tool))
             return settingsPanel;
+        if (PANEL_HISTORY.equals(tool)) {
+            // RE-READ on every open. Another window of this tool writes the same file, and a list that
+            // only ever grew from this window's own runs would quietly disagree with what is on disk.
+            refreshHistory();
+            return historyPanel;
+        }
         if (PANEL_PROBES.equals(tool) || PANEL_WRITE.equals(tool)) {
             openScopeTab = tool;
             for (javafx.scene.control.Tab tab : scopeTabs.getTabs())
@@ -7527,6 +7577,282 @@ public final class KbsCliUiApplication extends Application {
         panelTitle.setText(titleOfPanel(openPanel));
     }
 
+    /**
+     * What has been run: one row per execution, newest first.
+     *
+     * <h3>Why a row is an EXECUTION and not a statement</h3>
+     *
+     * <p>Running the same text twice makes two rows, because who ran it, when, and against which
+     * server are part of what is being recorded. Folding them together -- as the server box's own
+     * most-recently-used list does with hostnames -- would answer "have I ever run this" while
+     * destroying the answer to "what did I run against production yesterday", which is the question
+     * this panel exists for.
+     *
+     * <h3>Each row says which kind of server it ran against</h3>
+     *
+     * <p>Not in the asked-for list, and added because Rerun makes it load-bearing. A history that
+     * does not say where a statement came from invites repeating a production query while pointed at
+     * staging, or the reverse; the row carries its environment in the same colours the pad wears, and
+     * Rerun refuses outright when the row belongs to another server.
+     */
+    private javafx.scene.Node buildHistoryPanel() {
+        historyNote = new Label();
+        historyNote.setWrapText(true);
+        historyNote.setMinHeight(Region.USE_PREF_SIZE);
+
+        Button clearAll = new Button("Clear history");
+        clearAll.setGraphic(Icons.trash(14));
+        clearAll.setGraphicTextGap(6);
+        clearAll.setOnAction(e -> {
+            int kept = historyList.getItems().size();
+            if (kept == 0)
+                return;
+            // ASKED, unlike a single row. The whole list goes at once, nothing restores it, and the
+            // values in it are the only record of what was bound to those questions.
+            javafx.scene.control.Alert confirm = new javafx.scene.control.Alert(
+                javafx.scene.control.Alert.AlertType.CONFIRMATION,
+                "Forget all " + kept + " statement" + (kept == 1 ? "" : "s") + " in the history,"
+                + " along with the values bound to them?\n\nThis deletes the file. It cannot be undone.",
+                javafx.scene.control.ButtonType.CANCEL, javafx.scene.control.ButtonType.OK);
+            confirm.setHeaderText("Clear the whole history");
+            confirm.setOnShowing(e2 -> Theme.applyOnce(confirm.getDialogPane().getScene()));
+            if (confirm.showAndWait().orElse(javafx.scene.control.ButtonType.CANCEL)
+                != javafx.scene.control.ButtonType.OK)
+                return;
+            statementHistory.clear();
+            refreshHistory();
+            status.setText("✔ The history was cleared, and its file deleted.");
+        });
+
+        historyList.setCellFactory(list -> new HistoryCell());
+        historyList.setPlaceholder(new Label("Nothing has been run from this window yet."));
+        VBox.setVgrow(historyList, Priority.ALWAYS);
+
+        HBox head = new HBox(8, clearAll);
+        head.setAlignment(Pos.CENTER_LEFT);
+        VBox box = new VBox(8, head, historyNote, historyList);
+        box.setPadding(new Insets(10));
+        box.setMinWidth(0);
+        return box;
+    }
+
+    /** Re-reads the file and says how much of it is being kept. */
+    private void refreshHistory() {
+        if (historyNote == null)
+            return;
+        List<StatementHistory.Entry> entries = statementHistory.load();
+        historyList.getItems().setAll(entries);
+        int limit = layout.statementHistoryLimit();
+        historyNote.setText(entries.isEmpty()
+            ? "The last " + limit + " statements are kept, with the values bound to them, in "
+              + StatementHistory.FILE_NAME + " beside this window's other settings."
+            : entries.size() + " of the last " + limit + " kept. The values bound to each are kept"
+              + " too, so a repeat is a repeat — which is why Clear is here.");
+        historyNote.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+    }
+
+    /**
+     * Writes one execution down.
+     *
+     * <p>At the moment the tab is filled in, which is the one moment the caller, the statement and
+     * the values bound to it are all known and all agree -- {@code captureOrigin} has just run for
+     * exactly that reason, and this reads what it recorded rather than asking the picker again.
+     */
+    private void rememberInHistory(ResultView view) {
+        if (view == null || view.statement == null || view.statement.isBlank())
+            return;
+        statementHistory.record(new StatementHistory.Entry(
+            System.currentTimeMillis(), view.origin.server(), view.origin.slot(),
+            view.origin.username(), view.origin.arm(), view.statement,
+            view.typedParameters == null ? List.of() : java.util.Arrays.asList(view.typedParameters)),
+            layout.statementHistoryLimit());
+        if (historyNote != null && PANEL_HISTORY.equals(openPanel))
+            refreshHistory();
+    }
+
+    /** Puts a remembered statement back in the pad, after whatever is already there. */
+    private void appendToPad(StatementHistory.Entry entry) {
+        if (entry == null)
+            return;
+        String current = statementBox.getText();
+        // APPENDED, never replacing: the pad is the operator's working text and this panel has no
+        // business discarding it. Two blank lines, which is the separator chooseStatements reads.
+        String joined = current == null || current.isBlank() ? entry.statement()
+                      : current.stripTrailing() + "\n\n" + entry.statement();
+        statementBox.setText(joined);
+        statementBox.requestFocus();
+        status.setText("✔ Appended to the pad. Its values were not filled in — running it will ask.");
+    }
+
+    /**
+     * Runs a remembered statement again, with the values it was run with.
+     *
+     * <p><b>It refuses across servers.</b> One process talks to one server, so a row recorded against
+     * another host cannot be repeated here at all -- and saying so is better than running the same
+     * text against a different database and labelling it a repeat, which is the failure this panel
+     * would otherwise introduce.
+     *
+     * <p>Who asks follows the rule the result tabs' own Rerun already follows, rather than a second
+     * policy invented here: the picker is moved to the row's caller, and when that caller is gone it
+     * is Settings' "repeat as the caller selected now" that decides between asking as somebody else
+     * and refusing.
+     */
+    private void rerunFromHistory(StatementHistory.Entry entry) {
+        if (entry == null || entry.statement().isBlank())
+            return;
+        ServerEndpoint here = windowServer();
+        String mine = here == null ? "" : here.describe();
+        // FAILS CLOSED ON EITHER SIDE. The first version made both emptiness tests DISABLE the guard,
+        // so a row that never recorded its host, or a window whose server box does not parse, skipped
+        // the check and ran -- which is this feature's one safety property failing open in the two
+        // states hardest to notice. A row that cannot name its host can never be shown to be a repeat.
+        if (entry.server().isEmpty()) {
+            status.setText("✖ That row does not say which server it ran against, so it cannot be"
+                           + " shown to be a repeat. Append it to the pad and run it deliberately.");
+            return;
+        }
+        if (mine.isEmpty()) {
+            status.setText("✖ This window does not name a server that can be read, so there is nothing"
+                           + " to compare that row's " + entry.server() + " against. Fix the server"
+                           + " above first.");
+            return;
+        }
+        if (!entry.server().equals(mine)) {
+            status.setText("✖ That ran against " + entry.server() + ", and this window is on " + mine
+                           + ". One window talks to one server, so it cannot be repeated here —"
+                           + " open another window on that server, or append it to the pad.");
+            return;
+        }
+        // THE SAME TEST THE RESULT TABS USE, not a weaker one of this panel's own. Matching the slot
+        // NAME was the first version, and a slot is only a name over a session: sign it out and back
+        // in as somebody else, or on another arm, and the name still matches while the reach does not.
+        // ResultOrigin.isAvailable compares the username AND the arm AND the server, which is why the
+        // arm is written down at all.
+        boolean sameCaller = callerStillTheSame(entry, mine);
+        if (!sameCaller && !rerunUsesCurrentSession) {
+            status.setText("✖ " + entry.who() + " is not signed in as they were, so this cannot be"
+                           + " repeated as it was. Sign that caller back in, or let Settings repeat"
+                           + " it as the caller selected now.");
+            return;
+        }
+        if (sameCaller && !selectHistoryCaller(entry)) {
+            status.setText("✖ The picker could not be moved to " + entry.who() + ", so this was not"
+                           + " repeated — it would have run as somebody else.");
+            return;
+        }
+        if (!sameCaller)
+            status.setText("⚠ " + entry.who() + " is not signed in as they were, so this is being"
+                           + " asked as " + callerLabel() + " instead.");
+        runAll(List.of(new Chosen(entry.statement(), " · from history")),
+               entry.parameters().toArray(new String[0]), rerunOpensNewTab);
+    }
+
+    /**
+     * Whether the session now in that row's slot is the one the row was run as.
+     *
+     * <p>Built on {@link ResultOrigin#isAvailable}, the same primitive {@link #originStillLive} uses
+     * for a result tab, so the two cannot drift into different ideas of what "the same caller" means.
+     * Its own javadoc names the hazard this closes: a slot signed out and back in as somebody else
+     * holds a live session that would answer a different question, and repeating onto it is the quiet
+     * substitution this window exists to prevent.
+     */
+    private boolean callerStillTheSame(StatementHistory.Entry entry, String windowServer) {
+        ResultOrigin origin = entry.slot().isEmpty()
+            ? ResultOrigin.visitor(entry.server())
+            : new ResultOrigin(false, entry.slot(), entry.username(), entry.arm(), entry.server());
+        SessionCache.Entry held = null;
+        if (!entry.slot().isEmpty()) {
+            try {
+                held = new SessionCache(Path.of("conf"))
+                    .load(System.currentTimeMillis(), entry.slot());
+            } catch (Exception e) {
+                return false;   // unreadable means unavailable, as it does for a result tab
+            }
+        }
+        return origin.isAvailable(held, windowServer);
+    }
+
+    /** Moves the picker to the caller a row was run as, when that caller is still there. */
+    private boolean selectHistoryCaller(StatementHistory.Entry entry) {
+        refreshSlots();
+        for (Caller caller : slotPicker.getItems()) {
+            boolean match = entry.slot().isEmpty()
+                ? caller.anonymous()
+                : caller.kind() == Kind.SLOT && caller.live() && caller.name().equals(entry.slot());
+            if (match) {
+                slotPicker.setValue(caller);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** One remembered execution: what was run, who ran it and where, and what can be done with it. */
+    private final class HistoryCell extends javafx.scene.control.ListCell<StatementHistory.Entry> {
+
+        private static final java.time.format.DateTimeFormatter WHEN =
+            java.time.format.DateTimeFormatter.ofPattern("d MMM HH:mm:ss");
+
+        @Override
+        protected void updateItem(StatementHistory.Entry entry, boolean empty) {
+            super.updateItem(entry, empty);
+            if (empty || entry == null) {
+                setText(null);
+                setGraphic(null);
+                return;
+            }
+            // ONE LINE, with the breaks shown rather than honoured. A six-line statement would push
+            // every other row off the panel, and what a row has to do is be recognised, not read.
+            Label statement = new Label(entry.statement().strip().replaceAll("\\s*\n\\s*", " ⏎ "));
+            statement.setStyle("-fx-font-family: '" + Fonts.mono() + "';");
+            statement.setMaxWidth(Double.MAX_VALUE);
+
+            Label where = new Label(entry.environment().label().isEmpty()
+                                    ? entry.server() : entry.environment().label());
+            where.setStyle("-fx-text-fill: " + Theme.serverFrame(entry.environment())
+                           + "; -fx-font-weight: bold;");
+            Label who = new Label(entry.who() + " · "
+                + java.time.LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(entry.whenMillis()),
+                    java.time.ZoneId.systemDefault()).format(WHEN)
+                + (entry.parameters().isEmpty() ? ""
+                   : " · " + entry.parameters().size() + " value"
+                     + (entry.parameters().size() == 1 ? "" : "s")));
+            who.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+
+            Button again = new Button();
+            again.setGraphic(Icons.rerun(13));
+            again.setTooltip(new Tooltip("Run this again, with the values it was run with"));
+            again.setOnAction(e -> rerunFromHistory(entry));
+
+            Button append = new Button();
+            append.setGraphic(Icons.code(13));
+            append.setTooltip(new Tooltip("Append this to the pad"));
+            append.setOnAction(e -> appendToPad(entry));
+
+            Button forget = new Button();
+            forget.setGraphic(Icons.trash(13));
+            forget.setTooltip(new Tooltip("Forget this one, and the values bound to it"));
+            forget.setOnAction(e -> {
+                // THE ROW, not its position. forget() re-reads the file, and another window of this
+                // tool writes the same one -- so a position taken from a list that has gone stale
+                // deletes somebody else's row and leaves this one's values on disk.
+                if (!statementHistory.forget(entry))
+                    status.setText("✖ That row was not in the history any more — nothing was deleted."
+                                   + " Something else changed the file; the list has been re-read.");
+                refreshHistory();
+            });
+
+            Region slack = new Region();
+            HBox.setHgrow(slack, Priority.ALWAYS);
+            HBox detail = new HBox(6, where, who, slack, again, append, forget);
+            detail.setAlignment(Pos.CENTER_LEFT);
+            VBox row = new VBox(2, statement, detail);
+            row.setMaxWidth(Double.MAX_VALUE);
+            setText(null);
+            setGraphic(row);
+        }
+    }
+
     private String titleOfPanel(String tool) {
         if (PANEL_SETTINGS.equals(tool))
             return "Settings";
@@ -7538,6 +7864,8 @@ public final class KbsCliUiApplication extends Application {
             return "Write sweep";
         if (PANEL_WRITE.equals(tool))
             return "Write scope";
+        if (PANEL_HISTORY.equals(tool))
+            return "History";
         return domainTitle;
     }
 
@@ -7549,7 +7877,8 @@ public final class KbsCliUiApplication extends Application {
      * theme has, without either needing to know what the other knows.
      */
     private void styleTools() {
-        for (ToggleButton tool : new ToggleButton[]{domainTool, sweepTool, probesTool, settingsTool}) {
+        for (ToggleButton tool : new ToggleButton[]{domainTool, sweepTool, probesTool, historyTool,
+                                                    settingsTool}) {
             String fill = tool.isSelected()
                 ? "-fx-background-color: " + Theme.toolSelected() + "; -fx-background-radius: 5;"
                 : "-fx-background-color: transparent;";
@@ -7578,8 +7907,10 @@ public final class KbsCliUiApplication extends Application {
         domainTool.setGraphic(Icons.domain(18));
         probesTool.setGraphic(Icons.probes(18));
         sweepTool.setGraphic(Icons.sweep(18));
+        historyTool.setGraphic(Icons.history(18));
         settingsTool.setGraphic(Icons.settings(18));
-        for (ToggleButton tool : new ToggleButton[]{domainTool, sweepTool, probesTool, settingsTool}) {
+        for (ToggleButton tool : new ToggleButton[]{domainTool, sweepTool, probesTool, historyTool,
+                                                    settingsTool}) {
             tool.setPrefSize(32, 32);
             tool.setMinSize(32, 32);
             tool.setMaxSize(32, 32);
@@ -7594,7 +7925,9 @@ public final class KbsCliUiApplication extends Application {
         // This is also what settles the radar. The objection to it on Sweep was that the tool then read
         // as a second Domain view -- but reading as the thing next to it is now the POINT, and the rail
         // says in its order what the glyph says in its shape.
-        toolBar = new HBox(new VBox(4, domainTool, sweepTool, probesTool, settingsTool));
+        // History sits after the two measuring tools and before Settings: it is about what has already
+        // been asked, which is neither a question nor a preference.
+        toolBar = new HBox(new VBox(4, domainTool, sweepTool, probesTool, historyTool, settingsTool));
         ((VBox) toolBar.getChildren().get(0)).setAlignment(Pos.TOP_CENTER);
         toolBar.setPadding(new Insets(6, 4, 6, 4));
         restyleToolBar();
@@ -8777,6 +9110,7 @@ public final class KbsCliUiApplication extends Application {
             // caller these results come from.
             captureOrigin(view);
             view.typedParameters = bound.get(i).typed();
+            rememberInHistory(view);
             view.showStatement(showStatement.isSelected());
             // Its OWN description from the start, so clicking a tab that has not had its turn says so
             // rather than showing whatever the bar last happened to hold. A QUEUED tab counts as running

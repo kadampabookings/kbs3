@@ -222,6 +222,30 @@ final class Icons {
      * without anything having to go and find them.
      */
 
+    /**
+     * lucide-react v0.474.0 "trash-2" — forgetting one remembered statement, or all of them.
+     *
+     * <p>The lidded bin rather than the plain one, because what it removes does not go anywhere it can
+     * be fetched back from: the row and the values bound to it are deleted from the file outright.
+     */
+    private static final String[] TRASH = {
+        "M3 6h18",
+        "M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6",
+        "M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2",
+        "M10 11v6",
+        "M14 11v6"};
+
+    /**
+     * lucide-react v0.474.0 "history" — a clock whose arrow turns back, for the statements already run.
+     *
+     * <p>Names a SUBJECT, as the other tools' glyphs do: time passed, not an action offered. A clock
+     * alone would have said "timeout", which this window also has and means something else by.
+     */
+    private static final String[] HISTORY = {
+        "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8",
+        "M3 3v5h5",
+        "M12 7v5l4 2"};
+
     /** lucide-react v0.474.0 "settings" — the gear, with its {@code <circle cx=12 cy=12 r=3>} written out. */
     private static final String[] SETTINGS = {
         "M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z",
@@ -362,6 +386,16 @@ final class Icons {
     /** The picker row that opens the sign-in dialog. */
     static Node signIn(double size) {
         return icon(size, false, LOG_IN);
+    }
+
+    /** Forgetting a remembered statement, in the History panel. */
+    static Node trash(double size) {
+        return icon(size, false, TRASH);
+    }
+
+    /** The History tool, in the vertical bar on the left. */
+    static Node history(double size) {
+        return icon(size, false, HISTORY);
     }
 
     /** The Settings tool, in the vertical bar on the left. */
