@@ -66,6 +66,36 @@ public class ForeignClassLinkCheck {
         String real = nameOf(classList.getItems().get(1));
         check("there is a class to point at", real != null && !real.isBlank());
 
+        section("The key sorts first, and the rest exactly as before");
+        classList.getSelectionModel().select(1);
+        java.util.List<String> shown = new java.util.ArrayList<>();
+        for (Object field : fields.getItems())
+            shown.add((String) field.getClass().getMethod("getName").invoke(field));
+        Object browsed = classList.getSelectionModel().getSelectedItem();
+        String key = nameOfKey(browsed);
+        check("the class has a primary key the model can name: " + key, key != null);
+        // IT HAS TO BE IN THE TABLE AT ALL. If the key were not among the rows, pinning it first
+        // would be a rule about a row that is never drawn -- true, and about nothing.
+        check("it is one of the rows", shown.contains(key));
+        check("and it is the first of them: " + shown.subList(0, Math.min(4, shown.size())),
+              key.equals(shown.get(0)));
+        java.util.List<String> rest = shown.subList(1, shown.size());
+        java.util.List<String> alphabetical = new java.util.ArrayList<>(rest);
+        alphabetical.sort(javafx.scene.control.TableColumn.DEFAULT_COMPARATOR);
+        check("everything after it is ordered as it was", rest.equals(alphabetical));
+
+        // Reversing must reverse the WHOLE table: a row pinned through a reversal is a table
+        // disobeying its own arrow.
+        fields.getSortOrder().get(0).setSortType(TableColumn.SortType.DESCENDING);
+        fields.sort();
+        java.util.List<String> reversed = new java.util.ArrayList<>();
+        for (Object field : fields.getItems())
+            reversed.add((String) field.getClass().getMethod("getName").invoke(field));
+        check("reversed, the key goes last rather than staying pinned",
+              key.equals(reversed.get(reversed.size() - 1)));
+        fields.getSortOrder().get(0).setSortType(TableColumn.SortType.ASCENDING);
+        fields.sort();
+
         section("A word that leads somewhere says so, and one that does not says nothing");
         TableCell<Object, String> link = cellShowing(arrow, real);
         check("the arrow cell takes the hand cursor", link.getCursor() == javafx.scene.Cursor.HAND);
@@ -162,6 +192,12 @@ public class ForeignClassLinkCheck {
             if (name.equals(nameOf(each)))
                 return true;
         return false;
+    }
+
+    /** The name of a class's primary key field, as the model gives it. */
+    private static String nameOfKey(Object domainClass) throws Exception {
+        Object key = domainClass.getClass().getMethod("getIdField").invoke(domainClass);
+        return key == null ? null : (String) key.getClass().getMethod("getName").invoke(key);
     }
 
     private static String nameOf(Object domainClass) throws Exception {

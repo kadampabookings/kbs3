@@ -199,11 +199,17 @@ public final class FieldRowCheck {
         ListView<DomainClass> classes = (ListView<DomainClass>) list;
         classes.getSelectionModel().select(target.owner());
 
-        section("The fields arrive in NAME order, as a sort the header carries");
+        section("The KEY arrives first and the rest in NAME order, as a sort the header carries");
         List<String> shown = fields.getItems().stream().map(DomainField::getName).toList();
-        List<String> alphabetical = fields.getItems().stream().map(DomainField::getName)
-            .sorted(Comparator.naturalOrder()).toList();
-        check("the table's items are in name order: " + first(shown), shown.equals(alphabetical));
+        // THE KEY IS NOT ALPHABETICAL AND IS NOT MEANT TO BE. Everything else hangs off it, and
+        // sorted by name it lands among the f-to-l fields, which is the one place nobody looks.
+        String primaryKey = target.owner().getIdField() == null ? null
+                            : target.owner().getIdField().getName();
+        check("the key the model names is the first row: " + first(shown),
+              primaryKey != null && primaryKey.equals(shown.get(0)));
+        List<String> rest = shown.subList(1, shown.size());
+        List<String> alphabetical = rest.stream().sorted(Comparator.naturalOrder()).toList();
+        check("and everything after it is in name order", rest.equals(alphabetical));
         check("by a real sort order on the `field` column, so the header carries the arrow and a"
               + " click can take the model's own order back",
               fields.getSortOrder().size() == 1

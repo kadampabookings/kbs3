@@ -1828,6 +1828,22 @@ public final class KbsCliUiApplication extends Application {
         // back by clicking. A class holds its fields in the order KBS2's script declares them, which
         // is neither alphabetical nor stable across a regeneration -- fine for `describe`, where you
         // read the whole thing, and wrong for 67 fields you are hunting one name in.
+        // THE KEY FIRST, then everything else as before. The id is what every other row hangs off --
+        // it is what a foreign key elsewhere points AT, and the first thing somebody writing a
+        // statement reaches for -- and alphabetically it lands in the middle of the f-to-l names,
+        // which is the one place nobody looks for it.
+        //
+        // A COMPARATOR rather than a second sort column, so one click on the header still reverses
+        // the whole table. Reversed, the key goes last: that is what reversing an order means, and a
+        // row pinned through a reversal would be a table that disobeys its own arrow.
+        built.get(0).setComparator((left, right) -> {
+            String key = idFieldOfBrowsedClass();
+            if (key != null && key.equals(left) != key.equals(right))
+                return key.equals(left) ? -1 : 1;
+            // DELEGATED, not re-implemented: everything that is not the key must sort exactly as it
+            // did, and the column's own comparator is what "as it did" means.
+            return TableColumn.DEFAULT_COMPARATOR.compare(left, right);
+        });
         fields.getSortOrder().add(built.get(0));
         // Divided among the four rather than left at their preferred widths: this pane is a third of the
         // window, the four together want more than that, and a SplitPane CLIPS what does not fit rather
@@ -8013,6 +8029,27 @@ public final class KbsCliUiApplication extends Application {
     }
 
     /** Re-reads one list's file and says what of it is on screen. */
+    /**
+     * The name of the selected class's primary key field, or null.
+     *
+     * <p>Asked of the MODEL rather than assumed to be "id". Every class in this model happens to call
+     * it that, which is exactly the kind of fact that is true until one does not -- and a table that
+     * pinned a field called "id" would quietly pin nothing there, or worse, pin an ordinary field of
+     * that name on a class whose key is something else.
+     */
+    private String idFieldOfBrowsedClass() {
+        DomainClass selected = classes.getSelectionModel().getSelectedItem();
+        if (selected == null)
+            return null;
+        try {
+            DomainField key = selected.getIdField();
+            return key == null ? null : key.getName();
+        } catch (RuntimeException noKey) {
+            // A class the model holds no key for sorts as it always did.
+            return null;
+        }
+    }
+
     /** The class the domain browser has selected, or null. */
     private String browsedClass() {
         DomainClass selected = classes.getSelectionModel().getSelectedItem();
