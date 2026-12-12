@@ -1476,7 +1476,7 @@ public final class KbsCli {
                 // sweepProbe, not probeFor: the rule about when a missing row stops a question lives in
                 // one place, so this and the window cannot drift apart about it.
                 WriteProbe probe = WriteProbeFactory.sweepProbe(
-                    classOf(classes, step.entity()), step.verb(), id);
+                    classOf(classes, step.entity()), step, id);
                 if (probe == null) {
                     answers.add(new WriteSweep.Answer(step, null,
                         "No row of " + step.entity() + " this caller can see, so there was nothing to"

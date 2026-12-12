@@ -31,9 +31,36 @@ import java.util.Map;
 public final class WriteSweep {
 
     /** One question: this class, this verb. */
-    public record Step(String entity, Verb verb) {
+    public record Step(String entity, Verb verb, Target target) {
+
+        /**
+         * What the step writes, since the verdict belongs to the COLUMN and not only to the table.
+         *
+         * <p>{@code COLUMN} is the ordinary probe: a text column for an update, a foreign key or number
+         * for an insert. {@code FLAG} is a boolean, and it exists because the ordinary probe can never
+         * reach one -- an update takes a text column and an insert prefers a whole number, so until this
+         * was added no probe in any plan had ever set a flag.
+         *
+         * <p>That is not a gap in the abstract. A sweep on staging on 2026-12-12 as an ordinary
+         * back-office caller reported UPDATE FrontendAccount as allowed, which sounds alarming and was
+         * not: the column it wrote was {@code lang}, because {@code username}, {@code password} and
+         * {@code salt} are all on the deny list and {@code lang} is what is left. The columns that
+         * decide anything on that table -- {@code backoffice}, which admits an account to the back
+         * office, and {@code device_login} -- are booleans, and {@code ClientWriteSecrets} says in as
+         * many words that {@code backoffice} is deliberately not denied because the super-admin toggle
+         * writes it, "governed by its own rule in ProtectedEntityWritesJob, still observe-only". An
+         * observe-only rule records and does not refuse. So the one column on that table whose answer
+         * nobody knew was the one no probe could ask about.
+         */
+        public enum Target { COLUMN, FLAG }
+
+        /** The ordinary probe, which is what every caller that does not say otherwise means. */
+        public Step(String entity, Verb verb) { this(entity, verb, Target.COLUMN); }
+
         @Override
-        public String toString() { return verb + " " + entity; }
+        public String toString() {
+            return verb + " " + entity + (target == Target.FLAG ? " (flag)" : "");
+        }
     }
 
     /** A step's outcome: either a verdict from the server, or a reason the question was not put. */
@@ -111,7 +138,7 @@ public final class WriteSweep {
     /** The same, from the class list a caller already holds. */
     public static List<Step> planFor(List<DomainClass> classes, Map<String, String> declined) {
         List<Step> steps = new ArrayList<>();
-        for (DomainClass domainClass : classes)
+        for (DomainClass domainClass : classes) {
             for (Verb verb : Verb.values()) {
                 if (WriteProbeFactory.probeFor(domainClass, verb, 1) != null)
                     steps.add(new Step(domainClass.getName(), verb));
@@ -119,6 +146,18 @@ public final class WriteSweep {
                     declined.put(domainClass.getName() + "/" + verb,
                                  WriteProbeFactory.refusalFor(domainClass, verb));
             }
+            // One extra question per class that has a flag worth asking about. Update only: an insert
+            // that sets a single boolean and leaves every other NOT NULL column empty fails on the
+            // constraint, which the ordinary insert probe already measures, and a delete names no
+            // column at all. So a flag step is an update or it is nothing.
+            if (WriteProbeFactory.flagProbeFor(domainClass, 1) != null)
+                steps.add(new Step(domainClass.getName(), Verb.UPDATE, Step.Target.FLAG));
+            else if (declined != null) {
+                String why = WriteProbeFactory.flagRefusalFor(domainClass);
+                if (why != null)
+                    declined.put(domainClass.getName() + "/UPDATE (flag)", why);
+            }
+        }
         return steps;
     }
 

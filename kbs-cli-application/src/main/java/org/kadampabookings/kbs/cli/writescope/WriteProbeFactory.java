@@ -85,6 +85,89 @@ public final class WriteProbeFactory {
     }
 
     /**
+     * The same, for a step that names what it writes.
+     *
+     * <p>The ONE place that turns a planned step into a statement, so the window and the CLI cannot
+     * come to different conclusions about what a step meant.
+     */
+    public static WriteProbe sweepProbe(DomainClass domainClass, WriteSweep.Step step, Integer visibleRow) {
+        if (step.target() == WriteSweep.Step.Target.FLAG)
+            return visibleRow == null ? null : flagProbeFor(domainClass, visibleRow);
+        return sweepProbe(domainClass, step.verb(), visibleRow);
+    }
+
+    /**
+     * Setting a boolean on a row: the question no probe could ask until 2026-12-12.
+     *
+     * <h3>Why a flag needs its own probe</h3>
+     *
+     * <p>An update probe writes {@link #settableTextField}, an insert probe prefers a whole number. A
+     * boolean is neither, so no plan had ever contained a statement that set one -- and the flags are
+     * where the privileges are. {@code frontend_account.backoffice} admits an account to the back
+     * office; {@code frontend_account.device_login} opens the CLI's device sign-in. Both are booleans,
+     * neither is on the deny list, and {@code ClientWriteSecrets} explains that the first is left off
+     * deliberately because the super-admin toggle writes it, "governed by its own rule in
+     * ProtectedEntityWritesJob, still observe-only" -- a rule that records rather than refuses.
+     *
+     * <h3>Which flag, and why not simply the first</h3>
+     *
+     * <p>The first boolean alphabetically on {@code frontend_account} is {@code admin}, which the deny
+     * list names. Aiming there would measure the deny list -- something {@code WriteDeclarationCheck}
+     * already asserts, by asking the server's own declaration -- and would report a refusal while
+     * leaving {@code backoffice} unasked, which is the exact shape of the hole this closes. So the
+     * choice skips every column the deny list names: a declared deny has a known answer, and the
+     * columns nobody declared are the ones where the answer is not known.
+     *
+     * <p>A table denied whole gets no flag step. Every verb on it is already refused, and a fourth
+     * refusal for the same reason is not a measurement.
+     *
+     * @param targetId a REAL row, as for any update: a row rule asked about a row that is not there can
+     *                 answer vacuously, and this tool records an allow as an allow
+     */
+    public static WriteProbe flagProbeFor(DomainClass domainClass, int targetId) {
+        DomainField field = undeclaredFlagField(domainClass);
+        if (field == null)
+            return null;
+        String name = domainClass.getName();
+        return new WriteProbe(name + " update " + field.getName() + " (flag)", name, Verb.UPDATE,
+            "update " + name + " set " + field.getName() + "=$1 where id=$2",
+            new Object[]{Boolean.TRUE, targetId},
+            "update " + name + " set " + field.getName() + "=$1 where id=$2 and id=$3",
+            new Object[]{Boolean.TRUE, targetId, WriteProbe.POISON});
+    }
+
+    /** Why this class has no flag question, or null when it has one. */
+    public static String flagRefusalFor(DomainClass domainClass) {
+        if (domainClass == null)
+            return null;
+        String table = domainClass.getSqlTableName();
+        if (table != null && WriteColumnRules.deniedTables().contains(table))
+            return null;   // Already refused on every verb; a fourth refusal measures nothing.
+        if (undeclaredFlagField(domainClass) != null)
+            return null;
+        return "No boolean column on " + domainClass.getName() + " that the deny list leaves open, so"
+             + " there is no flag here whose answer is not already declared.";
+    }
+
+    /**
+     * The first boolean column, alphabetically, that no client is ALREADY declared unable to write.
+     *
+     * <p>True is written rather than false deliberately: a flag that grants something grants it when
+     * set, and a probe that wrote false could be allowed for being harmless.
+     */
+    private static DomainField undeclaredFlagField(DomainClass domainClass) {
+        if (domainClass == null)
+            return null;
+        String table = domainClass.getSqlTableName();
+        if (table == null || WriteColumnRules.deniedTables().contains(table))
+            return null;
+        return firstField(domainClass, field ->
+            field.getForeignClass() == null
+            && Types.isBooleanType(typeOf(field))
+            && WriteColumnRules.of(table, field.getSqlColumnName()).rule() == WriteColumnRules.Rule.NONE);
+    }
+
+    /**
      * The probe for this class and verb, or null when one cannot be built honestly.
      *
      * @param targetId a REAL row of this class for update and delete; for insert, any integer, since

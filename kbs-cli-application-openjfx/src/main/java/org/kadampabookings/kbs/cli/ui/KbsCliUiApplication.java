@@ -7164,7 +7164,7 @@ public final class KbsCliUiApplication extends Application {
                         // sweepProbe, not probeFor: an insert needs no row to aim at, and deciding that
                         // here rather than there is how the window and the CLI came to disagree once.
                         WriteProbe probe = WriteProbeFactory.sweepProbe(
-                            RollbackProof.classOf(classes, step.entity()), step.verb(), id);
+                            RollbackProof.classOf(classes, step.entity()), step, id);
                         if (probe == null) {
                             String why = "No row of " + step.entity() + " this caller can see, so"
                                        + " there was nothing to aim at.";

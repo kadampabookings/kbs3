@@ -94,6 +94,53 @@ public class SweepProbeCheck {
                       .contains(WriteProbeFactory.UNBOUND_ID));
         }
 
+        section("A flag is asked about, and it is the one nobody had declared an answer for");
+        DomainClass account = classOf(classes, "FrontendAccount");
+        check("the model still has FrontendAccount", account != null);
+        if (account != null) {
+            WriteProbe flag = WriteProbeFactory.flagProbeFor(account, 4242);
+            check("FrontendAccount has a flag question at all", flag != null);
+            // THE WHOLE POINT. 'admin' is first alphabetically and the deny list names it; aiming
+            // there would re-measure the deny list and leave 'backoffice' -- the column that admits an
+            // account to the back office, deliberately left undenied, guarded only by an observe-only
+            // rule -- unasked. That was the shape of the hole.
+            check("and it aims at backoffice, not at a column the deny list already answers: "
+                  + (flag == null ? "—" : flag.statement()),
+                  flag != null && flag.statement().contains("set backoffice="));
+            check("it sets the flag TRUE, since a flag that grants something grants it when set",
+                  flag != null && java.util.Arrays.asList(flag.parameters()).contains(Boolean.TRUE));
+            check("and its companion still cannot succeed",
+                  flag != null && flag.companionParameters() != null
+                  && java.util.Arrays.asList(flag.companionParameters()).contains(WriteProbe.POISON));
+            check("with no visible row it is not asked — an update aims at a row",
+                  WriteProbeFactory.flagProbeFor(account, 0) != null
+                  && WriteProbeFactory.sweepProbe(account,
+                        new WriteSweep.Step("FrontendAccount", WriteProbe.Verb.UPDATE,
+                                            WriteSweep.Step.Target.FLAG), null) == null);
+        }
+
+        section("A table denied whole gets no flag question");
+        // Every verb on it is refused already; a fourth refusal for the same reason measures nothing.
+        DomainClass denied = classOf(classes, "Person");
+        check("Person is denied whole, so it has no flag step",
+              denied == null || WriteProbeFactory.flagProbeFor(denied, 4242) == null);
+
+        section("The plan carries the flag steps, and says so");
+        List<WriteSweep.Step> plan = WriteSweep.planFor(classes, new java.util.LinkedHashMap<>());
+        long flags = plan.stream().filter(st -> st.target() == WriteSweep.Step.Target.FLAG).count();
+        check("the plan now contains flag steps: " + flags + " of " + plan.size(), flags > 0);
+        check("a flag step says which kind it is, so a report cannot read as the ordinary one",
+              plan.stream().filter(st -> st.target() == WriteSweep.Step.Target.FLAG)
+                  .allMatch(st -> st.toString().endsWith(" (flag)")));
+        check("and an ordinary step reads exactly as it always did",
+              new WriteSweep.Step("Person", WriteProbe.Verb.UPDATE).toString().equals("UPDATE Person"));
+        check("the two-argument step is still the ordinary one",
+              new WriteSweep.Step("Person", WriteProbe.Verb.UPDATE).target()
+                  == WriteSweep.Step.Target.COLUMN);
+        check("FrontendAccount's flag step is in the plan",
+              plan.contains(new WriteSweep.Step("FrontendAccount", WriteProbe.Verb.UPDATE,
+                                                WriteSweep.Step.Target.FLAG)));
+
         section("How many questions this recovers");
         int inserts = 0;
         for (DomainClass c : classes)
