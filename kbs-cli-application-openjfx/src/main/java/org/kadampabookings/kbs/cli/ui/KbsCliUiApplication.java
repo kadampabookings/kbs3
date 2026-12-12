@@ -1748,6 +1748,28 @@ public final class KbsCliUiApplication extends Application {
                     protected void updateItem(String value, boolean empty) {
                         super.updateItem(value, empty);
                         setText(empty ? null : value);
+                        // THE ARROW IS A WAY THROUGH. The column already names the class a foreign key
+                        // points at; following it by hand means reading the name, typing it into the
+                        // box above and discovering a tick is hiding it.
+                        //
+                        // Only when the model HOLDS that class: a name no class answers to would be
+                        // a link to nowhere, and a cursor that changes over a word promises something.
+                        //
+                        // classNamed, NOT markOfClassNamed: the latter is null for a class no rule
+                        // judges, and that is a fact about the declaration rather than about whether
+                        // the class exists. Asking it here would have left the arrow dead on exactly
+                        // the classes nothing has been declared about -- the ones worth looking at.
+                        boolean leadsSomewhere = index == 3 && !empty && classNamed(value) != null;
+                        setCursor(leadsSomewhere ? javafx.scene.Cursor.HAND : null);
+                        setOnMouseClicked(!leadsSomewhere ? null : e -> {
+                            String said = showClassNamed(getItem());
+                            if (said != null)
+                                status.setText(said);
+                            // CONSUMED, or the table's own double-click handler fires too and puts
+                            // this field's NAME in the pad on the way past -- one click doing two
+                            // unrelated things, one of which edits the operator's working text.
+                            e.consume();
+                        });
                         paint();
                     }
 
@@ -1760,6 +1782,9 @@ public final class KbsCliUiApplication extends Application {
                     }
 
                     private void paint() {
+                        // UNDERLINED, because colour alone does not say "clickable" -- and this column
+                        // is already coloured for a different reason, so the colour is spoken for.
+                        setUnderline(getCursor() == javafx.scene.Cursor.HAND);
                         // A SELECTED ROW KEEPS ITS OWN INK. These colours are picked against the
                         // list's background; measured on the selection bar they are 1.68:1 to 2.48:1,
                         // which is legible as a shape and not as text. Clearing the style rather than
@@ -7676,6 +7701,45 @@ public final class KbsCliUiApplication extends Application {
      * own caveat is about what absence means in it — so while anything is filtered the header reads
      * "n of 109" rather than a bare total.
      */
+    /**
+     * Shows a class in the list above, whatever the filters currently hide.
+     *
+     * <p>Reached by clicking the class a foreign key points at. The arrow in the field table already
+     * names it; following it by hand means reading the name, scrolling to the box, typing it, and
+     * finding it is not there because a tick two inches away is hiding it.
+     *
+     * <p><b>It clears what hides the target, and says which.</b> A filter undone silently is worse
+     * than one that refuses: the list would be showing more than the box above it claims, and the next
+     * class somebody looks for would be found or not for reasons they cannot see. So the status line
+     * names each control it touched -- and it touches the fewest it can, trying the text box first and
+     * reaching for the tick only if the class is still not there.
+     *
+     * @return what happened, for the status line, or null when the model has no such class
+     */
+    private String showClassNamed(String name) {
+        DomainClass target = classNamed(name);
+        if (target == null)
+            return null;
+        List<String> cleared = new java.util.ArrayList<>();
+        if (!classes.getItems().contains(target) && classFilter != null
+            && !classFilter.getText().isBlank()) {
+            classFilter.setText("");            // its listener re-runs the filter
+            cleared.add("the class filter");
+        }
+        if (!classes.getItems().contains(target) && onlyReadable.isSelected()) {
+            // LAST, and only if the text box was not enough. This tick is a statement about what the
+            // operator wants to see rather than a search they left behind, so it is the more
+            // surprising of the two to find undone.
+            onlyReadable.setSelected(false);
+            cleared.add("“Only readable”");
+        }
+        classes.getSelectionModel().select(target);
+        classes.scrollTo(target);
+        return cleared.isEmpty() ? "✔ " + name + "."
+               : "✔ " + name + " — " + String.join(" and ", cleared)
+                 + (cleared.size() == 1 ? " was cleared to show it." : " were cleared to show it.");
+    }
+
     private void applyClassFilter() {
         if (allClasses.isEmpty() || classFilter == null)
             return;
