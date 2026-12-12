@@ -42,7 +42,47 @@ public final class WriteProbeFactory {
     /** The value an update probe writes. Never committed; recognisable if it ever is. */
     public static final String MARKER = "write-sweep-probe";
 
+    /**
+     * The id an insert probe uses when the caller can see no row of the class.
+     *
+     * <p>Postgres' int4 ceiling, which no sequence in this database is within a lifetime of reaching, so
+     * a foreign key written with it dangles and the statement fails 23503 -- AFTER the server has
+     * answered whether the caller was authorized, which is the only thing this measures.
+     */
+    public static final int UNBOUND_ID = Integer.MAX_VALUE;
+
     private WriteProbeFactory() {}
+
+    /**
+     * The probe a SWEEP uses, which is the one place that decides when a missing row stops a question.
+     *
+     * <h3>Why an insert does not need a row and the other two do</h3>
+     *
+     * <p>Update and delete AIM at a row: without one there is nothing to name, and naming a row that
+     * does not exist would ask a different question -- a row-scoped rule asked about a row that is not
+     * there can answer vacuously, and a vacuous allow recorded as an allow is worse than no answer.
+     *
+     * <p>An insert creates its row. The id is only a plausible VALUE for a foreign key, and this file's
+     * own note has always said so: "for insert, any integer, since the row is never kept". Requiring a
+     * visible row for it was a rule nothing argued for.
+     *
+     * <h3>What that cost, measured</h3>
+     *
+     * <p>A full sweep on staging on 2026-12-12 left 34 of 307 steps unanswered for want of a row, 12 of
+     * them inserts. Among them was INSERT AuthorizationSuperAdmin -- the precise write
+     * {@code GrantTableWritePolicy} exists to stop, whose own header reads "any client could insert a
+     * super-admin row naming its own person". The sweep could not ask the question the rule was written
+     * to answer, because the caller could not already see a super-admin row. Nor could it ask about
+     * MagicLink, GatewayParameter, Channel, Error, Topic, DevIssue, KdmCenter or four volunteer tables.
+     *
+     * @param visibleRow a row of this class the caller can see, or null when there is none
+     * @return the probe, or null when this verb genuinely cannot be asked
+     */
+    public static WriteProbe sweepProbe(DomainClass domainClass, Verb verb, Integer visibleRow) {
+        if (verb == Verb.INSERT)
+            return probeFor(domainClass, verb, visibleRow == null ? UNBOUND_ID : visibleRow);
+        return visibleRow == null ? null : probeFor(domainClass, verb, visibleRow);
+    }
 
     /**
      * The probe for this class and verb, or null when one cannot be built honestly.

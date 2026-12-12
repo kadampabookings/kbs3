@@ -1473,8 +1473,10 @@ public final class KbsCli {
             List<WriteSweep.Answer> answers = new ArrayList<>();
             for (WriteSweep.Step step : plan) {
                 Integer id = rowIdOf(step.entity(), reader, firstRow);
-                WriteProbe probe = id == null ? null
-                    : WriteProbeFactory.probeFor(classOf(classes, step.entity()), step.verb(), id);
+                // sweepProbe, not probeFor: the rule about when a missing row stops a question lives in
+                // one place, so this and the window cannot drift apart about it.
+                WriteProbe probe = WriteProbeFactory.sweepProbe(
+                    classOf(classes, step.entity()), step.verb(), id);
                 if (probe == null) {
                     answers.add(new WriteSweep.Answer(step, null,
                         "No row of " + step.entity() + " this caller can see, so there was nothing to"
