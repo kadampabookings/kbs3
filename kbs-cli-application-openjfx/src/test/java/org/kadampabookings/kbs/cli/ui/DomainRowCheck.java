@@ -271,8 +271,12 @@ public final class DomainRowCheck {
                     || denied > countDenied(partlyDenied)))
                 partlyDenied = c;
         }
-        check("the declaration marks eleven of the model's classes: " + markedInModel
-              + " of " + classesInModel, markedInModel == 11 && classesInModel == 109);
+        // THE COUNT IS A TRIPWIRE, and it is meant to be re-looked-at rather than quietly re-fitted:
+        // it fires whenever the declaration grows, which is the moment somebody should check that the
+        // panel marks what the server refuses. Last moved from 11 on 2026-12-12, when modality-fork
+        // 36ba2d486 added video and person_account_move to ClientWriteSecrets.
+        check("the declaration marks thirteen of the model's classes: " + markedInModel
+              + " of " + classesInModel, markedInModel == 13 && classesInModel == 109);
         check("and a class denied only in PART is not among them: "
               + (partlyDenied == null ? "none found"
                  : partlyDenied.getName() + " at " + countDenied(partlyDenied) + " columns"),
