@@ -21,7 +21,6 @@ import dev.webfx.stack.db.query.cli.DqlSubmitRunner;
 import dev.webfx.stack.db.query.cli.QueryParameters;
 import dev.webfx.stack.db.query.cli.ResultOrigin;
 import dev.webfx.stack.db.query.cli.ResultRules;
-import dev.webfx.stack.db.query.cli.ResultPrinter;
 import dev.webfx.stack.db.query.cli.Scratchpad;
 import dev.webfx.stack.db.query.cli.ServerEndpoint;
 import dev.webfx.stack.db.query.cli.ServerHistory;
@@ -8976,11 +8975,11 @@ public final class KbsCliUiApplication extends Application {
                 .run(statement, parameters, names);
             DqlEntityTable.Table entities = DqlEntityTable.from(KbsDataSource.ID, statement, result,
                                                                 claimsRuntime);
-            if (entities != null)
-                return new Result(entities.headers(), java.util.List.of(entities.cells()),
-                                  result.rowCount() + " rows, read with NO session");
-            ResultPrinter.Grid grid = ResultPrinter.asGrid(result, false);
-            return new Result(grid.headers(), grid.rows(), result.rowCount() + " rows, read with NO session");
+            // THE SAME TWO READINGS the signed-in path builds. This path built ONE and the Raw toggle
+            // was dead for every anonymous run -- on the tier this window exists to probe, and the one
+            // where what the server actually sent is most worth seeing. It was not a decision: the
+            // pair was added to execute() and this method was left as it was.
+            return bothReadings(result, entities, claimsRuntime, ", read with NO session");
         }
     }
 
@@ -10735,37 +10734,7 @@ public final class KbsCliUiApplication extends Application {
             DqlEntityTable.Table entities = DqlEntityTable.of(
                 org.kadampabookings.kbs.cli.config.KbsDataSource.ID, statement, result.queryResult(),
                 claimsRuntime);
-            // BOTH are built, always, and the toggle on the result bar chooses between them. The raw
-            // one is not a fallback any more -- it is the other half of the answer. What the server sent
-            // and what a client makes of it are different questions, and until 2026-12-11 the second
-            // could only be checked against the first when the drawn path happened to fail: the mapping
-            // was read from a compilation that disagreed with the server's, drew blanks and a site code
-            // in an ordinal's column, and nothing on screen could have shown it.
-            int columns = result.columnCount();
-            String[] headers = new String[columns];
-            for (int c = 0; c < columns; c++)
-                headers[c] = result.columnName(c);
-            java.util.List<String[]> rows = new java.util.ArrayList<>();
-            for (int r = 0; r < result.rowCount(); r++) {
-                String[] row = new String[columns];
-                for (int c = 0; c < columns; c++)
-                    row[c] = String.valueOf(result.value(r, c));
-                rows.add(row);
-            }
-            // STAMPED when it is on, because a mode that changes what the server compiles must not be
-            // invisible on the answer it produced: it is remembered across restarts, so the operator
-            // reading a result need not be the one who chose it. Off is left unsaid — it is the tool's
-            // ordinary state, and a note that said so on every result would be noise nobody reads.
-            String mode = claimsRuntime ? " · DQL runtime" : "";
-            Result raw = new Result(headers, rows, result.rowCount() + " rows, raw result set" + mode)
-                .asRawReading();
-            if (entities == null)
-                // An aggregate is not an entity, and a table quietly drawn the other way answers a
-                // question nobody asked. There is nothing to toggle to, and the toggle says so.
-                return raw;
-            return new Result(entities.headers(), java.util.List.of(entities.cells()),
-                              result.rowCount() + " rows, as a client draws them" + mode)
-                .withAlternate(raw);
+            return bothReadings(result, entities, claimsRuntime, "");
         }
     }
 
@@ -10804,6 +10773,51 @@ public final class KbsCliUiApplication extends Application {
         view.alternate = result.alternate();
         syncRawReading(view);
         copy.setDisable(!view.hasSomethingToCopy());
+    }
+
+    /**
+     * Both readings of one answer, paired so the Raw toggle can swap them.
+     *
+     * <p>ONE METHOD FOR BOTH PATHS, which is the point of it existing. A signed-in read and an
+     * anonymous one differ in who asks, not in what an answer is -- and when they each built their own
+     * result, only one of them grew the second reading and nothing said the other had not.
+     *
+     * <p>The raw one is not a fallback. What the server SENT and what a client MAKES of it are
+     * different questions, and the toggle is how the second is checked against the first; where there
+     * is nothing to map -- an aggregate is not an entity -- there is one reading and the toggle says so
+     * by going dead.
+     *
+     * @param how what to add to both notes about who asked, or "" -- a reading that does not say it was
+     *            read with no session is a row count somebody will misattribute
+     */
+    private Result bothReadings(DqlResult result, DqlEntityTable.Table entities, boolean claimsRuntime,
+                                String how) {
+        int columns = result.columnCount();
+        String[] headers = new String[columns];
+        for (int c = 0; c < columns; c++)
+            headers[c] = result.columnName(c);
+        java.util.List<String[]> rows = new java.util.ArrayList<>();
+        for (int r = 0; r < result.rowCount(); r++) {
+            String[] row = new String[columns];
+            for (int c = 0; c < columns; c++)
+                row[c] = String.valueOf(result.value(r, c));
+            rows.add(row);
+        }
+        // STAMPED when it is on, because a mode that changes what the server compiles must not be
+        // invisible on the answer it produced: it is remembered across restarts, so the operator
+        // reading a result need not be the one who chose it. Off is left unsaid -- it is the tool's
+        // ordinary state, and a note that said so on every result would be noise nobody reads.
+        String mode = claimsRuntime ? " · DQL runtime" : "";
+        Result raw = new Result(headers, rows,
+                                result.rowCount() + " rows, raw result set" + how + mode)
+            .asRawReading();
+        if (entities == null)
+            // An aggregate is not an entity, and a table quietly drawn the other way answers a
+            // question nobody asked. There is nothing to toggle to, and the toggle says so.
+            return raw;
+        return new Result(entities.headers(), java.util.List.of(entities.cells()),
+                          result.rowCount() + " rows, as a client draws them" + how + mode)
+            .withAlternate(raw);
     }
 
     /**
