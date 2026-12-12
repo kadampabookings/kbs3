@@ -50,6 +50,7 @@ import org.kadampabookings.kbs.cli.readscope.FieldSweepRunner;
 import org.kadampabookings.kbs.cli.readscope.SweepCensus;
 import org.kadampabookings.kbs.cli.readscope.VisibilityDeclaration;
 import org.kadampabookings.kbs.cli.config.KbsDataSource;
+import org.kadampabookings.kbs.cli.config.ServerEnvironment;
 import javafx.animation.Animation;
 import javafx.animation.Interpolator;
 import javafx.animation.PauseTransition;
@@ -167,6 +168,14 @@ public final class KbsCliUiApplication extends Application {
 
     /** Whether the next statement is asked with NO session at all. Volatile for the query thread. */
     private volatile boolean anonymousCaller;
+
+    /**
+     * Says which KIND of server everything here would be sent to -- the word beside the server box.
+     *
+     * <p>A field rather than a local because the word changes: it is the part of the server mark that
+     * does not depend on seeing a colour, so it is the part that has to be kept current.
+     */
+    private Label serverLabel;
 
     private final DqlEditor statementBox = new DqlEditor(KbsDataSource.ID,
         "select name,country.name from Organization order by name limit 20");
@@ -1172,7 +1181,7 @@ public final class KbsCliUiApplication extends Application {
         serverBox.valueProperty().addListener((o, was, is) -> showCaller());
         serverBox.getEditor().textProperty().addListener((o, was, is) -> showCaller());
 
-        Label serverLabel = new Label("server", Icons.server(15));
+        serverLabel = new Label("server", Icons.server(15));
         serverLabel.setGraphicTextGap(6);
         Label asLabel = new Label("as");
         signOut.setGraphic(Icons.signOut(15));
@@ -6731,6 +6740,7 @@ public final class KbsCliUiApplication extends Application {
     }
 
     private void restyleChrome() {
+        styleServerMark();
         restyleResultBar();
         restyleToolBar();
         styleTools();
@@ -6748,6 +6758,36 @@ public final class KbsCliUiApplication extends Application {
         // A refusal already on screen keeps the colours it was drawn in, so it is re-stated here --
         // otherwise the one red thing in the window stays light-theme red on a dark bar.
         styleStatus();
+    }
+
+    /**
+     * Frames the pad in the colour of the server a statement would be sent to, and names it.
+     *
+     * <p><b>Three channels for one fact</b>, because the fact is which database a write lands in:
+     * the frame's colour, the frame's THICKNESS (production draws thicker, which survives any colour
+     * vision), and the word in the label (which survives a monochrome screen). Red and green is the
+     * worst available axis for a safety distinction, a red-green deficiency being the common one; the
+     * colours are chosen to differ in brightness too, and {@link Theme#serverFrame} measures it.
+     *
+     * <p>Read from the EDITOR's text, not from {@code getValue()}: the box is editable, and a host
+     * being typed has not become the value yet. A mark that lagged a keystroke behind would be at its
+     * most wrong at exactly the moment somebody is changing which server they are pointed at.
+     *
+     * <p>Called from {@link #showCaller()}, which already runs on both the value and the editor text,
+     * and from {@link #restyleChrome()}, because every colour here is read at paint time.
+     */
+    private void styleServerMark() {
+        if (serverLabel == null)
+            return;
+        ServerEnvironment environment = ServerEnvironment.of(serverBox.getEditor().getText());
+        String colour = Theme.serverFrame(environment);
+        statementBox.setStyle("-fx-border-color: " + colour + "; -fx-border-width: "
+                              + Theme.serverFrameWidth(environment) + "; -fx-border-radius: 3;");
+        serverLabel.setText(environment == ServerEnvironment.UNKNOWN ? "server" : environment.label());
+        // The word takes the frame's colour only when there IS one. On UNKNOWN the frame is the ordinary
+        // hairline, and a label painted hairline-grey would be the least readable thing in the row.
+        serverLabel.setStyle(environment == ServerEnvironment.UNKNOWN ? ""
+            : "-fx-text-fill: " + colour + "; -fx-font-weight: bold;");
     }
 
     /** A hairline so the bar reads as a bar under the rows rather than a stray button floating below them. */
@@ -7630,6 +7670,7 @@ public final class KbsCliUiApplication extends Application {
         // underneath it would commit them as somebody else -- or as nobody.
         signOut.setDisable(sessionBusy || writeBatch.isOpen() || anonymousCaller
                            || selectedSlot == null);
+        styleServerMark();
         try {
             ServerEndpoint named = windowServer();
             // Locked once the bus is up: a process talks to one server, so the control stops offering a

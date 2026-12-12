@@ -6,6 +6,7 @@ import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.property.SimpleObjectProperty;
 import javafx.scene.Scene;
 import javafx.scene.paint.Color;
+import org.kadampabookings.kbs.cli.config.ServerEnvironment;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
@@ -357,6 +358,39 @@ final class Theme {
      */
     static String muted() {
         return DARK.get() ? "#a6acb2" : "#555555";
+    }
+
+    /**
+     * The frame around the pad, saying which kind of server a statement would be sent to.
+     *
+     * <h3>Chosen so the two states differ WITHOUT their hue</h3>
+     *
+     * <p>The obvious pair — the app's own success green and problem red — measured 1.27:1 apart in
+     * light and <b>1.00:1 in dark</b>: identical luminance, so stripped of hue the two frames are the
+     * same picture. Red and green is already the worst available axis, a red-green deficiency being
+     * the common one and carried by roughly one man in twelve. A pair that also matched in brightness
+     * would have left nothing at all.
+     *
+     * <p>These are 1.98:1 apart in light and 2.10:1 in dark, each still 3.30:1 or better against the
+     * pad it surrounds, where 3:1 is the bar for something that is not text. Production also draws
+     * THICKER — see {@link #serverFrameWidth} — which is a channel that survives any colour vision at
+     * all, and the server label says the word, which survives a monochrome screen.
+     *
+     * <p>Three channels for one fact is not belt and braces here. The fact is which database a write
+     * lands in.
+     */
+    static String serverFrame(ServerEnvironment environment) {
+        return switch (environment) {
+            case PRODUCTION -> DARK.get() ? "#E53935" : "#B3261E";
+            case STAGING -> DARK.get() ? "#81C784" : "#43A047";
+            case LOCAL -> DARK.get() ? "#7AA7E0" : "#1D4ED8";
+            case UNKNOWN -> hairline();
+        };
+    }
+
+    /** Production draws thicker, so the difference survives a reader who cannot see the colour. */
+    static double serverFrameWidth(ServerEnvironment environment) {
+        return environment.dangerous() ? 3 : environment == ServerEnvironment.UNKNOWN ? 1 : 1.5;
     }
 
     /**
