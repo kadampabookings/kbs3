@@ -39,7 +39,7 @@ final class DqlEditor extends CodeArea {
         // Line numbers off: the pad holds a handful of short statements, and a gutter on four lines reads
         // as a listing rather than as the box you type in.
         setLineNumbersEnabled(false);
-        setFont(Font.font("Monospaced", WindowLayout.DEFAULT_EDITOR_FONT_SIZE));
+        setFont(Font.font(Fonts.mono(), WindowLayout.DEFAULT_EDITOR_FONT_SIZE));
         if (initialText != null)
             setText(initialText);
     }
@@ -178,7 +178,7 @@ final class DqlEditor extends CodeArea {
 
     /** The point size the statement is drawn at. Monospaced throughout: this is code, not prose. */
     void setFontSize(int points) {
-        setFont(Font.font("Monospaced", points));
+        setFont(Font.font(Fonts.mono(), points));
     }
 
     /** Calls {@code whenChanged} after every edit — the replacement for {@code textProperty()}. */

@@ -103,22 +103,45 @@ final class DqlSyntaxDecorator implements SyntaxDecorator {
         // (it has ITALIC, UNDERLINE and STRIKE_THROUGH, but nothing between the two weights), and no
         // semibold monospace face is installed to reach one through the family instead.
         //
-        // The comment stays regular. It is the one span meant to recede, and it is the only one whose
-        // colour was picked to be quiet rather than to be read quickly.
-        // EVERY SPAN, THE COMMENT INCLUDED, as of 2026-12-12. The comment was the one exception, on the
-        // reasoning that it should recede -- but it recedes by COLOUR, and leaving it alone was the one
-        // thing that made Theme's measurements untrue of it. That file records why every other span is
-        // bold: the editor does not paint a thin stroke at full strength, so a ratio measured on a
-        // colour is only what lands on screen when the span is bold. The comment's 4.64:1 was therefore
-        // the one number in that palette the editor never delivered.
+        // THE COMMENT IS SEMI-BOLD, as of 2026-12-12, and getting there took a bundled font. It was
+        // regular once, on the reasoning that it should recede; that made it the one span the palette's
+        // contrast measurements were untrue of, since Theme records that this editor does not paint a
+        // thin stroke at full strength. Bold for a day, then semi-bold once JetBrains Mono was bundled.
         //
-        // Semi-bold was asked for and does not exist to be had: StyleAttributeMap has no weight between
-        // regular and BOLD, and the only route round it -- naming a semibold FONT FAMILY -- found no
-        // semibold or medium face in any monospaced family on this machine (Menlo, Andale Mono, PT
-        // Mono, Monospaced), each attempt falling back to System Regular, which is a proportional font
-        // in a code editor. Probed rather than assumed, on 2026-12-12.
-        boolean bold = true;
-        return StyleAttributeMap.builder().setTextColor(colour).setBold(bold).build();
+        // The control has no weight between regular and BOLD, so the semi-bold is reached the only way
+        // it can be: by naming a FAMILY that is itself semi-bold. JavaFX files JetBrains Mono's
+        // semibold face under its own family name, which is what makes this possible at all -- see
+        // Fonts, which also says what happens when the bundle is missing.
+        //
+        // It recedes by its grey, as it always should have; the weight is a hair under its neighbours
+        // rather than a step under them.
+        return styleFor(kind, colour, Fonts.semiBold());
+    }
+
+    /**
+     * The weight decision, apart from the fonts it depends on, so it can be asked both ways.
+     *
+     * @param semiBoldFamily the semi-bold family, or null when the bundled font did not load -- in
+     *                       which case a comment is BOLD like every other span, never regular: a
+     *                       regular span is the one case Theme's measured ratios do not describe.
+     */
+    static StyleAttributeMap styleFor(DqlColouring.Kind kind, javafx.scene.paint.Color colour,
+                                      String semiBoldFamily) {
+        if (kind == DqlColouring.Kind.COMMENT && semiBoldFamily != null)
+            return StyleAttributeMap.builder().setTextColor(colour)
+                .setFontFamily(semiBoldFamily).build();
+        // THE FAMILY IS NAMED, and leaving it out is not a tidier way of saying the same thing. A bold
+        // run does NOT inherit the control's font family: setBold alone resolves against a default, and
+        // with a real family as the base that default is PROPORTIONAL. Measured on 2026-12-12 at 15pt,
+        // twenty M's: plain 8.90 px/char, setBold alone 12.40, setBold with the family 8.90. In running
+        // text it showed as the opposite, lowercase words drawn TIGHT -- which is how Bruno found it,
+        // the coloured words sitting closer than the white ones around them.
+        //
+        // It was invisible until the bundle landed. The base was the logical name "Monospaced", whose
+        // default bold is also monospaced (9.00 against 8.90), so every coloured span had always been
+        // resolving to a different font and no one could tell.
+        return StyleAttributeMap.builder().setTextColor(colour).setBold(true)
+            .setFontFamily(Fonts.mono()).build();
     }
 
     private final Object dataSourceId;

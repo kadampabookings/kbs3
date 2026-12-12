@@ -69,12 +69,14 @@ public final class EditorRefusalColourCheck {
         section("Nothing else about the span changes");
         check("a refused class is still bold, like every other coloured span",
               styleOf(decorator, DqlColouring.Kind.CLASS, "AllocationRule").isBold());
-        // AND SO IS A COMMENT, as of 2026-12-12. It was the one span drawn at regular weight, on the
-        // reasoning that it should recede -- but Theme records that the editor does not paint a thin
-        // stroke at full strength, which made the comment's measured contrast the one ratio in that
-        // palette the editor never delivered. It recedes by its grey instead.
-        check("and so is a comment, which used to be the one exception",
-              styleOf(decorator, DqlColouring.Kind.COMMENT, "// a comment").isBold());
+        // A COMMENT IS THE ONE THAT IS NOT, and not in the way it used to not be. It was regular once,
+        // which made it the one span Theme's contrast ratios did not describe; it was bold for a day;
+        // it is SEMI-BOLD now, which the control can only express as a family rather than a weight. So
+        // isBold() is false again, for the opposite reason, and the family is what says so.
+        // BundledFontCheck owns that decision in full, both with the bundled font and without it.
+        StyleAttributeMap comment = styleOf(decorator, DqlColouring.Kind.COMMENT, "// a comment");
+        check("a comment is semi-bold, which is a family and not a weight: " + comment.getFontFamily(),
+              comment.getFontFamily() != null && !comment.isBold());
         // BOTH THEMES, because the point of the change was that they disagreed: the light theme's note
         // has always said the comment is "grey here rather than a sixth hue", while the dark theme kept
         // a green. Asked of each in turn rather than of whichever one happens to be on.
