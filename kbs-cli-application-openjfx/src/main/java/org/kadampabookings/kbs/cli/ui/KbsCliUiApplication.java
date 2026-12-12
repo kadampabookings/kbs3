@@ -7470,7 +7470,7 @@ public final class KbsCliUiApplication extends Application {
      * theme has, without either needing to know what the other knows.
      */
     private void styleTools() {
-        for (ToggleButton tool : new ToggleButton[]{domainTool, probesTool, sweepTool, settingsTool}) {
+        for (ToggleButton tool : new ToggleButton[]{domainTool, sweepTool, probesTool, settingsTool}) {
             String fill = tool.isSelected()
                 ? "-fx-background-color: " + Theme.toolSelected() + "; -fx-background-radius: 5;"
                 : "-fx-background-color: transparent;";
@@ -7500,14 +7500,22 @@ public final class KbsCliUiApplication extends Application {
         probesTool.setGraphic(Icons.probes(18));
         sweepTool.setGraphic(Icons.sweep(18));
         settingsTool.setGraphic(Icons.settings(18));
-        for (ToggleButton tool : new ToggleButton[]{domainTool, probesTool, sweepTool, settingsTool}) {
+        for (ToggleButton tool : new ToggleButton[]{domainTool, sweepTool, probesTool, settingsTool}) {
             tool.setPrefSize(32, 32);
             tool.setMinSize(32, 32);
             tool.setMaxSize(32, 32);
             // Focus is painted by styleTools(), so it has to be told when focus moves.
             tool.focusedProperty().addListener((o, was, focused) -> styleTools());
         }
-        toolBar = new HBox(new VBox(4, domainTool, probesTool, sweepTool, settingsTool));
+        // SWEEP SITS UNDER DOMAIN, because the sweep is a walk through the domain: every root, every
+        // class, in the model's own order. Scope follows, being the curated cases rather than the whole
+        // model. Moved there on 2026-12-12 at Bruno's request; the day before, the two tools' GLYPHS had
+        // been swapped instead, which was a misreading of the same wish and has been put back.
+        //
+        // This is also what settles the radar. The objection to it on Sweep was that the tool then read
+        // as a second Domain view -- but reading as the thing next to it is now the POINT, and the rail
+        // says in its order what the glyph says in its shape.
+        toolBar = new HBox(new VBox(4, domainTool, sweepTool, probesTool, settingsTool));
         ((VBox) toolBar.getChildren().get(0)).setAlignment(Pos.TOP_CENTER);
         toolBar.setPadding(new Insets(6, 4, 6, 4));
         restyleToolBar();

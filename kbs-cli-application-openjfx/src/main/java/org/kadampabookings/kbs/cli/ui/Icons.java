@@ -377,16 +377,17 @@ final class Icons {
     /**
      * The Scope tool: the curated cases, read and write, and the scenarios that run groups of them.
      *
-     * <p><b>The radar and the shield were swapped on 2026-12-11</b>, at Bruno's request: with the radar
-     * on Sweep, that tool read as a second Domain view, because the sweep walks the domain class by
-     * class and the rail was saying so twice. The shield now marks the tool that measures the whole
-     * model, and the radar the one that asks chosen questions of it.
+     * <p><b>The shield is back here, where it was before 2026-12-11.</b> It was swapped with the
+     * sweep's radar that day, and put back the next: the wish behind the request was to move the SWEEP
+     * TOOL up the rail, not to move the glyphs, and swapping the glyphs was a misreading of it. The
+     * rail now reads domain, sweep, scope, settings, and the shield marks Scope.
      *
-     * <p>Both glyphs were picked to name a SUBJECT and not a state, and that still holds either way
-     * round — see {@link #SHIELD} and {@link #RADAR}, whose notes argue it at length.
+     * <p>Both glyphs were picked to name a SUBJECT and not a state, and that holds either way round —
+     * see {@link #SHIELD} and {@link #RADAR}, whose notes argue it at length. That is what made the
+     * swap defensible for a day and what made putting it back cost nothing.
      */
     static Node probes(double size) {
-        return icon(size, false, RADAR);
+        return icon(size, false, SHIELD);
     }
 
     /**
@@ -396,10 +397,14 @@ final class Icons {
      * tidy anything away. Asked about it on 2026-12-11; lucide has no broom in any case, and a
      * hand-drawn one would be the only foreign shape among twenty-three lucide paths.
      *
-     * <p>It held the radar until the same day — see {@link #probes} for why the two changed places.
+     * <p>It held the shield for one day, 2026-12-11 to 2026-12-12, while the two glyphs were swapped
+     * — see {@link #probes}. The radar is the original and the current one, and the objection raised
+     * against it that day — that a radar on Sweep made the tool read as a second Domain view — is what
+     * the rail now says on purpose: Sweep sits directly under Domain, because a sweep is a walk through
+     * the domain.
      */
     static Node sweep(double size) {
-        return icon(size, false, SHIELD);
+        return icon(size, false, RADAR);
     }
 
     /** The Read tab of the Scope view: what a caller may see. */
