@@ -52,7 +52,13 @@ public class StatementStripCheck {
         check("it is a DqlEditor, not a text area", code != null);
         check("read-only, so the strip cannot be typed into", !code.isEditable());
         check("and it does not take focus from the grid", !code.isFocusTraversable());
-        check("nor is it wrapped — a statement's lines are its own", !code.isWrapText());
+        // WRAPPED, and it was not. "A statement's lines are its own" traded a small lie about where a
+        // line ended for a bigger one: a statement wider than the strip sat behind a horizontal
+        // scrollbar, so the label on a result was a control you had to operate to read -- and the
+        // column a result turns on is as likely to sit at character 200 as at character 20.
+        check("it wraps, so nothing is hidden off the right edge", code.isWrapText());
+        check("and it is as tall as what it holds, so there is no scrollbar either way",
+              code.isUseContentHeight());
 
         section("A DQL statement is coloured; the identity line above it is not");
         WindowCheckSupport.set(view, "statement", "select name from Organization where id=1");
@@ -68,16 +74,31 @@ public class StatementStripCheck {
         check("and one the entity colour, which is the point — the class names are the thing read",
               inks.contains(Theme.syntax().entity()));
 
-        section("No refusal red, because the answer is underneath");
+        section("No refusal red over an ANSWER, because the rows are underneath");
         // Organization.bunnyApiKey is refused to every caller by its own column rule, and the editor
-        // paints it red. Here it must not: this statement ran, and the rows are below it.
+        // paints it red. Over a result it must not: this statement ran, and the rows are below it.
+        // A prediction drawn over its own refutation is simply wrong.
         WindowCheckSupport.set(view, "statement", "select bunnyApiKey from Organization");
         WindowCheckSupport.call(view, "showStatement", true);
+        succeeded(view);
         check("a refused column is NOT red in a result's statement",
               !inksOf(code).contains(Theme.badMark()));
         check("while the editor beside it still paints that same column red, so this is a choice"
               + " about the strip and not a decorator that stopped working",
               paintsRed(app, "select bunnyApiKey from Organization"));
+
+        section("But red WHEN IT FAILED, because then the answer agrees with the prediction");
+        // The complement, and the reason the rule above is about answers rather than about strips.
+        // A refusal reading "this query reads data a client may not" beside an uncoloured statement
+        // leaves the operator hunting for the name it meant.
+        refused(app, view);
+        check("the refused column is red once the statement was refused",
+              inksOf(code).contains(Theme.badMark()));
+        // AND IT GOES AWAY AGAIN. The same tab is re-used by the next run, so a tab that stayed red
+        // after succeeding would be the first failure's prediction painted over a later answer.
+        succeeded(view);
+        check("and the red is gone again when the same tab next succeeds",
+              !inksOf(code).contains(Theme.badMark()));
 
         section("Prose stays prose");
         WindowCheckSupport.set(view, "statement",
@@ -138,6 +159,37 @@ public class StatementStripCheck {
     private static javafx.scene.paint.Color inkOf(Object style) throws Exception {
         return (javafx.scene.paint.Color) style.getClass()
             .getMethod("getTextColor").invoke(style);
+    }
+
+    /** The strip as a successful run leaves it: nothing is predicted over an answer. */
+    private static void succeeded(Object view) throws Exception {
+        java.lang.reflect.Method mark = view.getClass().getDeclaredMethod("markRefusals",
+            java.util.function.Predicate.class, java.util.function.BiPredicate.class);
+        mark.setAccessible(true);
+        mark.invoke(view, (java.util.function.Predicate<String>) name -> false,
+                    (java.util.function.BiPredicate<String, String>) (owner, field) -> false);
+    }
+
+    /** The strip as a refusal leaves it, judged against the caller that filled the tab. */
+    private static void refused(KbsCliUiApplication app, Object view) throws Exception {
+        java.lang.reflect.Method refusedClass = KbsCliUiApplication.class
+            .getDeclaredMethod("refusedToCaller", String.class, String.class);
+        java.lang.reflect.Method refusedField = KbsCliUiApplication.class
+            .getDeclaredMethod("refusedColumnToCaller", String.class, String.class, String.class);
+        refusedClass.setAccessible(true);
+        refusedField.setAccessible(true);
+        java.lang.reflect.Method mark = view.getClass().getDeclaredMethod("markRefusals",
+            java.util.function.Predicate.class, java.util.function.BiPredicate.class);
+        mark.setAccessible(true);
+        mark.invoke(view,
+            (java.util.function.Predicate<String>) name -> {
+                try { return (boolean) refusedClass.invoke(app, name, null); }
+                catch (Exception e) { throw new RuntimeException(e); }
+            },
+            (java.util.function.BiPredicate<String, String>) (owner, field) -> {
+                try { return (boolean) refusedField.invoke(app, owner, field, null); }
+                catch (Exception e) { throw new RuntimeException(e); }
+            });
     }
 
     /** Whether the window's own editor would paint that statement with the refusal red in it. */

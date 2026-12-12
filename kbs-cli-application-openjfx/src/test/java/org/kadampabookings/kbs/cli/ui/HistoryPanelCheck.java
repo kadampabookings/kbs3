@@ -2,6 +2,7 @@ package org.kadampabookings.kbs.cli.ui;
 
 import javafx.scene.control.Label;
 import javafx.scene.control.ListView;
+import javafx.scene.layout.Region;
 import javafx.scene.control.ToggleButton;
 import javafx.scene.layout.VBox;
 import org.kadampabookings.kbs.cli.config.StatementHistory;
@@ -139,6 +140,68 @@ public class HistoryPanelCheck {
         check("and it carries the dark theme's muted ink",
               note.getStyle().contains(Theme.muted()));
         Theme.DARK.set(false);
+
+        section("A narrow panel eats the text, never the buttons");
+        // The panel used to stop narrowing while the statement was already clipped and the buttons
+        // were cut off behind a horizontal scrollbar -- it was wide BECAUSE its contents did not fit.
+        store.clear();
+        store.record(new StatementHistory.Entry(8L, "wss://staging.kadampabookings.org:443", "bo",
+            "someone@example.invalid", "bo",
+            "select name,country.name from Organization order by name limit 20", List.of()), 100);
+        refresh.invoke(app);
+        javafx.scene.control.ListCell<StatementHistory.Entry> cell =
+            list.getCellFactory().call(list);
+        WindowCheckSupport.call(cell, "updateItem", list.getItems().get(0), false);
+        check("the cell asks for no width of its own, so the list cannot outgrow its viewport",
+              cell.getPrefWidth() == 0);
+        javafx.scene.layout.VBox row = (javafx.scene.layout.VBox) cell.getGraphic();
+        javafx.scene.layout.HBox detail = (javafx.scene.layout.HBox) row.getChildren().get(1);
+        check("and the row itself may go to nothing", row.getMinWidth() == 0
+              && detail.getMinWidth() == 0);
+
+        // IN A SCENE, WITH THE STYLESHEET ON IT. The first version laid this out detached: with no
+        // CSS applied no skin is built, so every width came back 0 and "the buttons kept their width"
+        // passed as 0 >= 0 -- against a row that was not measured at all. The guard below is there so
+        // that cannot come back quietly.
+        javafx.scene.Scene probe = new javafx.scene.Scene(new javafx.scene.Group(row), 500, 200);
+        Theme.applyOnce(probe);
+        row.applyCss();
+        row.layout();
+        double wanted = detail.prefWidth(-1);
+        check("the row was really measured, not laid out unstyled at zero: " + (int) wanted + "px",
+              wanted > 100);
+
+        javafx.scene.control.Label who = (javafx.scene.control.Label) detail.getChildren().get(1);
+        double whoWanted = who.prefWidth(-1);
+        detail.resize(wanted / 2, detail.prefHeight(-1));
+        detail.layout();
+        boolean buttonsWhole = true;
+        for (int i = 3; i < 6; i++) {
+            Region button = (Region) detail.getChildren().get(i);
+            buttonsWhole &= button.getWidth() >= button.prefWidth(-1) - 0.5 && button.getWidth() > 0;
+        }
+        check("every button keeps its whole width at half the room the row wanted", buttonsWhole);
+        check("and it is the timestamp that gave way instead", who.getWidth() < whoWanted);
+
+        section("Rerun is HELD while anything is running");
+        // The hazard this closes is the one setBusy's own javadoc names: ClientSideStateSession is per
+        // PROCESS, so moving the caller mid-run lands between becomeCaller and the read and answers a
+        // query in flight as somebody else. This button moves the picker, and slotPicker.setValue
+        // works perfectly well on a DISABLED ComboBox -- so being greyed out was never the guard.
+        store.clear();
+        store.record(new StatementHistory.Entry(9L, "wss://staging.kadampabookings.org:443", "bo", "u",
+            "", "select 1 from Person", List.of()), 100);
+        refresh.invoke(app);
+        javafx.scene.control.Button run =
+            (javafx.scene.control.Button) WindowCheckSupport.field(app, "run");
+        serverBox.getEditor().setText("wss://staging.kadampabookings.org:443");
+        run.setDisable(true);
+        status.setText("");
+        rerun.invoke(app, list.getItems().get(0));
+        check("a rerun during a run is refused", status.getText().startsWith("✖"));
+        check("and it says a run is what is in the way",
+              status.getText().contains("Something is running"));
+        run.setDisable(false);
 
         section("Rerun REFUSES when either side cannot name its server");
         // Both of these were holes: the first version made each emptiness test DISABLE the guard, so

@@ -100,6 +100,28 @@ public final class StatementHistory {
         }
 
         /** Which kind of server this ran against, for a row that has to say so. */
+        /**
+         * Whether that row is THE SAME ASK as this one, and so only an older timestamp of it.
+         *
+         * <p>Same statement, same values, same caller, same arm, same server. Iterating on a query --
+         * run, fix a name, run again -- is what fills this list, and twenty rows of one statement bury
+         * the twenty different ones underneath them.
+         *
+         * <p><b>The caller and the arm are part of the ask, not decoration.</b> This window exists to
+         * show that one statement answers differently depending on who sends it, so the same text run
+         * as the member and as the back office are two findings, not a repeat -- and the second must
+         * not silently delete the first. Only the time differs between rows this collapses.
+         */
+        public boolean isSameAsk(Entry other) {
+            return other != null
+                && statement.equals(other.statement())
+                && parameters.equals(other.parameters())
+                && slot.equals(other.slot())
+                && username.equals(other.username())
+                && arm.equals(other.arm())
+                && server.equals(other.server());
+        }
+
         public ServerEnvironment environment() {
             return ServerEnvironment.of(server);
         }
@@ -140,6 +162,7 @@ public final class StatementHistory {
         if (entry == null || entry.statement().isBlank())
             return;
         List<Entry> entries = load();
+        entries.removeIf(entry::isSameAsk);
         entries.add(0, entry);
         save(entries, limit);
     }

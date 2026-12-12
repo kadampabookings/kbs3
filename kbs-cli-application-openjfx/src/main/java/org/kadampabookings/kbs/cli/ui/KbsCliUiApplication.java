@@ -944,9 +944,15 @@ public final class KbsCliUiApplication extends Application {
             statementCode.setEditable(false);
             statementCode.setHighlightCurrentParagraph(false);
             statementCode.setFocusTraversable(false);
-            // NOT wrapped: a statement's lines are its own, and a wrapped line is a lie about where the
-            // line ended. The same judgement the TextArea above makes for the same text.
-            statementCode.setWrapText(false);
+            // WRAPPED, AND AS TALL AS WHAT IT HOLDS. It was not wrapped, on the reasoning that a
+            // statement's lines are its own and a wrapped line is a lie about where the line ended.
+            // That traded a small lie for a bigger one: a horizontal scrollbar on a strip you only
+            // READ is a control you must operate to read, and a statement scrolled out of sight is a
+            // label that has stopped labelling -- the column a result turns on is as likely to sit at
+            // character 200 as at character 20. useContentHeight is the control measuring itself,
+            // which also retires a lines × font-height sum that could only ever approximate it.
+            statementCode.setWrapText(true);
+            statementCode.setUseContentHeight(true);
             statementWho.setWrapText(true);
             statementWho.setPadding(new Insets(4, 8, 2, 8));
             // Re-measured when the strip's width changes, because how many lines WRAPPED prose takes is
@@ -959,6 +965,29 @@ public final class KbsCliUiApplication extends Application {
             holder.setCenter(table);
             tab.setContent(holder);
             tab.setUserData(this);
+        }
+
+        /**
+         * Whether the statement above this result marks the names its caller may not read.
+         *
+         * <h3>Red only where the answer AGREES with it</h3>
+         *
+         * <p>The strip deliberately had no refusal red: the editor's red is a PREDICTION -- this
+         * caller will be refused that name -- and a tab has the answer underneath it, so red over a
+         * statement that returned 1825 rows would contradict the rows.
+         *
+         * <p>That reasoning holds only while the statement SUCCEEDED. When it was refused the
+         * prediction and the outcome agree, and the red stops being a guess: it is the explanation,
+         * pointing at the name the server would not serve. A refusal reading "this query reads data a
+         * client may not" beside an uncoloured statement leaves the operator to find which name it
+         * meant, while the pad above has been saying so all along.
+         */
+        void markRefusals(java.util.function.Predicate<String> refusedClass,
+                          java.util.function.BiPredicate<String, String> refusedField) {
+            statementCode.setRefusedClass(refusedClass);
+            statementCode.setRefusedField(refusedField);
+            if (statementIsExecutable && !statementCode.getText().isEmpty())
+                statementCode.refreshColours();
         }
 
         /**
@@ -984,7 +1013,6 @@ public final class KbsCliUiApplication extends Application {
             // wrapped text area it always had.
             if (statementIsExecutable) {
                 statementCode.setText(statement);
-                sizeStatementCode();
                 statementStrip.getChildren().setAll(statementWho, statementCode);
             } else {
                 statementView.setText(statement);
@@ -1013,22 +1041,6 @@ public final class KbsCliUiApplication extends Application {
             statementView.setPrefRowCount(Math.min(5, Math.max(1, lines)));
         }
 
-        /**
-         * The same five-line cap for the coloured statement, measured rather than guessed.
-         *
-         * <p>The editor has no row count, so the height is lines × the font's own line height. Measured
-         * from the font in use, because the size follows the spinner: a constant right for 13pt clips
-         * its last line at 16. Longer statements scroll, as they did in the text area — the cap is
-         * there so a twenty-line statement does not leave no room for the answer it labels.
-         */
-        private void sizeStatementCode() {
-            javafx.scene.text.Text ruler = new javafx.scene.text.Text("X");
-            ruler.setFont(statementCode.getFont());
-            double lineHeight = Math.max(12, ruler.getLayoutBounds().getHeight());
-            int lines = Math.min(5, Math.max(1, statementCode.getText().split("\n", -1).length));
-            statementCode.setPrefHeight(lines * lineHeight + 12);
-        }
-
         /** Re-paints the statement after a theme flip, as every other coloured thing here is. */
         void refreshStatementColours() {
             if (statementIsExecutable && !statementCode.getText().isEmpty())
@@ -1038,7 +1050,6 @@ public final class KbsCliUiApplication extends Application {
         /** The font size follows the spinner, as the pad and the probe preview do. */
         void setStatementFontSize(int points) {
             statementCode.setFontSize(points);
-            sizeStatementCode();
         }
 
         void showRows() {
@@ -2319,12 +2330,15 @@ public final class KbsCliUiApplication extends Application {
      * actually belongs to, which after a hop is not the statement's root.
      */
     private boolean refusedColumnToTheRunningCaller(String className, String fieldName) {
+        return refusedColumnToCaller(className, fieldName, runningCallerName());
+    }
+
+    /** The same, about a named caller — see {@link #refusedToCaller} for why that is a distinct ask. */
+    private boolean refusedColumnToCaller(String className, String fieldName, String caller) {
         DomainClass owner = classNamed(className);
         DomainField field = owner == null ? null : owner.getFieldSilently(fieldName);
         if (field == null || owner.getSqlTableName() == null || field.getSqlColumnName() == null)
             return false;
-        Caller running = slotPicker.getValue();
-        String caller = running == null || running.anonymous() ? null : running.name();
         SweepCensus.Answer answer = census.get(keyFor(className, caller));
         boolean staff = censusArmFor(caller, answer) == VisibilityDeclaration.Arm.BACK_OFFICE;
         return ColumnRules.of(owner.getSqlTableName(), field.getSqlColumnName()).refuses(staff);
@@ -3072,6 +3086,9 @@ public final class KbsCliUiApplication extends Application {
             for (javafx.scene.control.Tab each : results.getTabs())
                 if (each.getUserData() instanceof ResultView view)
                     view.setStatementFontSize(points);
+            // And the history rows, which are the same control again. refresh() is what re-enters
+            // updateItem: a setAll of value-equal records would not, records being equal by value.
+            historyList.refresh();
             layout.saveEditorFontSize(points);
         });
 
@@ -7506,8 +7523,23 @@ public final class KbsCliUiApplication extends Application {
      * finding, and a red name is a finding.
      */
     private boolean refusedToTheRunningCaller(String className) {
+        return refusedToCaller(className, runningCallerName());
+    }
+
+    /** The picker's caller, or null for the anonymous one, which is what the marks are keyed by. */
+    private String runningCallerName() {
         Caller running = slotPicker.getValue();
-        String caller = running == null || running.anonymous() ? null : running.name();
+        return running == null || running.anonymous() ? null : running.name();
+    }
+
+    /**
+     * The same question asked about a NAMED caller.
+     *
+     * <p>Split out because a result tab's statement must be judged against the caller that filled it,
+     * not against whoever the picker happens to show now. The pad asks about the picker because the
+     * pad is about to run; a tab has already run, and by somebody who may since have been swapped.
+     */
+    private boolean refusedToCaller(String className, String caller) {
         VisibilityMark.Mark mark = classMarkFor(className, caller);
         return mark != null && mark.access() == VisibilityMark.Access.SHUT;
     }
@@ -7604,9 +7636,16 @@ public final class KbsCliUiApplication extends Application {
         clearAll.setGraphic(Icons.trash(14));
         clearAll.setGraphicTextGap(6);
         clearAll.setOnAction(e -> {
+            // RE-READ FIRST. The panel is filled when it opens and after this window's own runs, never
+            // when another window writes the file -- so a panel opened on an empty history made the
+            // file's only deletion path do nothing, silently, while rows sat on disk. The count in the
+            // question would understate what goes, too.
+            refreshHistory();
             int kept = historyList.getItems().size();
-            if (kept == 0)
+            if (kept == 0) {
+                status.setText("The history is empty — there is nothing to clear.");
                 return;
+            }
             // ASKED, unlike a single row. The whole list goes at once, nothing restores it, and the
             // values in it are the only record of what was bound to those questions.
             javafx.scene.control.Alert confirm = new javafx.scene.control.Alert(
@@ -7624,6 +7663,7 @@ public final class KbsCliUiApplication extends Application {
             status.setText("✔ The history was cleared, and its file deleted.");
         });
 
+        historyList.setMinWidth(0);
         historyList.setCellFactory(list -> new HistoryCell());
         historyList.setPlaceholder(new Label("Nothing has been run from this window yet."));
         VBox.setVgrow(historyList, Priority.ALWAYS);
@@ -7654,9 +7694,15 @@ public final class KbsCliUiApplication extends Application {
     /**
      * Writes one execution down.
      *
-     * <p>At the moment the tab is filled in, which is the one moment the caller, the statement and
-     * the values bound to it are all known and all agree -- {@code captureOrigin} has just run for
-     * exactly that reason, and this reads what it recorded rather than asking the picker again.
+     * <p><b>When the answer lands, not when the statement is sent.</b> A refusal, a timeout or a
+     * statement that never reached the server is not an execution, and a history of ATTEMPTS is a
+     * different list from a history of executions -- one whose Rerun button offers to repeat things
+     * that cannot be repeated.
+     *
+     * <p>It still records who ASKED rather than who is selected now, because it reads the origin
+     * {@code captureOrigin} took at dispatch. Between sending and answering the operator may have
+     * moved the picker, and a row naming the caller they happen to be on would be a lie about whose
+     * reach produced that answer -- which is the one lie this window is built to prevent.
      */
     private void rememberInHistory(ResultView view) {
         if (view == null || view.statement == null || view.statement.isBlank())
@@ -7674,12 +7720,12 @@ public final class KbsCliUiApplication extends Application {
     private void appendToPad(StatementHistory.Entry entry) {
         if (entry == null)
             return;
-        String current = statementBox.getText();
-        // APPENDED, never replacing: the pad is the operator's working text and this panel has no
-        // business discarding it. Two blank lines, which is the separator chooseStatements reads.
-        String joined = current == null || current.isBlank() ? entry.statement()
-                      : current.stripTrailing() + "\n\n" + entry.statement();
-        statementBox.setText(joined);
+        // THE PAD'S OWN APPEND, not a setText that rebuilds it. appendStatement exists for this and
+        // its javadoc says why the caret must follow: appended below the fold it looks exactly like
+        // nothing having happened, and the next thing typed lands wherever the caret was left. setText
+        // would also throw away the undo history and the selection, in the control whose whole
+        // justification here is that it is the operator's working text.
+        statementBox.appendStatement(entry.statement());
         statementBox.requestFocus();
         status.setText("✔ Appended to the pad. Its values were not filled in — running it will ask.");
     }
@@ -7700,6 +7746,19 @@ public final class KbsCliUiApplication extends Application {
     private void rerunFromHistory(StatementHistory.Entry entry) {
         if (entry == null || entry.statement().isBlank())
             return;
+        // HELD WHILE ANYTHING IS RUNNING, like every other trigger in this window. setBusy disables
+        // the picker for a reason it states: ClientSideStateSession is per PROCESS, so moving the
+        // caller mid-run lands between becomeCaller and the read, and gives a count answered as one
+        // caller and reported under another's name. This button moves the picker through
+        // slotPicker.setValue, which works perfectly well on a DISABLED ComboBox -- so a row clicked
+        // during a sweep would re-point the identity underneath it. run.isDisabled() already composes
+        // the session-busy flag and the in-flight one.
+        if (run.isDisabled()) {
+            status.setText("✖ Something is running. A rerun from the history moves the caller, and"
+                           + " moving it now would answer what is already in flight as somebody else."
+                           + " Wait for it to finish.");
+            return;
+        }
         ServerEndpoint here = windowServer();
         String mine = here == null ? "" : here.describe();
         // FAILS CLOSED ON EITHER SIDE. The first version made both emptiness tests DISABLE the guard,
@@ -7740,10 +7799,13 @@ public final class KbsCliUiApplication extends Application {
                            + " repeated — it would have run as somebody else.");
             return;
         }
-        if (!sameCaller)
-            status.setText("⚠ " + entry.who() + " is not signed in as they were, so this is being"
-                           + " asked as " + callerLabel() + " instead.");
-        runAll(List.of(new Chosen(entry.statement(), " · from history")),
+        // THE SUBSTITUTION TRAVELS WITH THE RESULT, not in a status line. runAll's own "Running…"
+        // overwrites the bar inside this same handler, so a warning left there is never seen at all;
+        // carried on the Chosen it reaches noteSuffix and the tab's description, and stays as long as
+        // the answer it qualifies -- which is what a substituted caller has to do.
+        String asked = sameCaller ? " · from history"
+            : " · from history, asked as " + callerLabel() + " rather than " + entry.who();
+        runAll(List.of(new Chosen(entry.statement(), asked)),
                entry.parameters().toArray(new String[0]), rerunOpensNewTab);
     }
 
@@ -7793,50 +7855,63 @@ public final class KbsCliUiApplication extends Application {
         private static final java.time.format.DateTimeFormatter WHEN =
             java.time.format.DateTimeFormatter.ofPattern("d MMM HH:mm:ss");
 
-        @Override
-        protected void updateItem(StatementHistory.Entry entry, boolean empty) {
-            super.updateItem(entry, empty);
-            if (empty || entry == null) {
-                setText(null);
-                setGraphic(null);
-                return;
-            }
-            // ONE LINE, with the breaks shown rather than honoured. A six-line statement would push
-            // every other row off the panel, and what a row has to do is be recognised, not read.
-            Label statement = new Label(entry.statement().strip().replaceAll("\\s*\n\\s*", " ⏎ "));
-            statement.setStyle("-fx-font-family: '" + Fonts.mono() + "';");
-            statement.setMaxWidth(Double.MAX_VALUE);
+        /**
+         * ONE editor per cell, not one per row. A CodeArea is an expensive control and updateItem runs
+         * on every scroll; cells are recycled, so this is as many editors as there are rows visible
+         * rather than as many as there are rows kept.
+         */
+        private final DqlEditor statementCode = new DqlEditor(KbsDataSource.ID, "");
 
-            Label where = new Label(entry.environment().label().isEmpty()
-                                    ? entry.server() : entry.environment().label());
-            where.setStyle("-fx-text-fill: " + Theme.serverFrame(entry.environment())
-                           + "; -fx-font-weight: bold;");
-            Label who = new Label(entry.who() + " · "
-                + java.time.LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(entry.whenMillis()),
-                    java.time.ZoneId.systemDefault()).format(WHEN)
-                + (entry.parameters().isEmpty() ? ""
-                   : " · " + entry.parameters().size() + " value"
-                     + (entry.parameters().size() == 1 ? "" : "s")));
-            who.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+        /**
+         * BUILT ONCE, like the editor and for the same reason. updateItem runs on every scroll tick,
+         * and the first version made two Labels, three Buttons with SVG graphics, three Tooltips and a
+         * fresh VBox each time -- and because the new VBox ADOPTED the editor, the CodeArea was
+         * removed from the live scene and re-added on every tick, re-running CSS over the whole
+         * control. That gave back most of what one-editor-per-cell was buying.
+         */
+        private final Label where = new Label();
+        private final Label who = new Label();
+        private final Button again = new Button();
+        private final Button append = new Button();
+        private final Button forget = new Button();
+        private final VBox row;
 
-            Button again = new Button();
+        /** The row this cell is showing. The handlers read it, so they can be wired once. */
+        private StatementHistory.Entry current;
+
+        private HistoryCell() {
+            // The result strip's recipe, for the same reasons it has one: a statement to READ, that
+            // cannot be typed into and does not take focus from the list it sits in.
+            statementCode.setEditable(false);
+            statementCode.setHighlightCurrentParagraph(false);
+            statementCode.setFocusTraversable(false);
+            // Wrapped and self-measuring, for the reason the strip is: a row whose statement runs off
+            // the right edge cannot be told from the one above it, which is the whole job of the list.
+            // A very long statement now makes a tall row rather than a hidden one.
+            statementCode.setWrapText(true);
+            statementCode.setUseContentHeight(true);
+            // NO REFUSAL RED here. The editor's red is a prediction about the caller at the pad, and
+            // these rows were run by somebody else, possibly on another arm -- a prediction about the
+            // wrong person is worse than none.
+
             again.setGraphic(Icons.rerun(13));
             again.setTooltip(new Tooltip("Run this again, with the values it was run with"));
-            again.setOnAction(e -> rerunFromHistory(entry));
+            again.setOnAction(e -> rerunFromHistory(current));
+            // THE BUTTON LOOKS THE WAY IT BEHAVES. rerunFromHistory refuses while anything is in
+            // flight, and a button that takes the click and then explains itself invites the click.
+            again.disableProperty().bind(run.disabledProperty());
 
-            Button append = new Button();
             append.setGraphic(Icons.code(13));
             append.setTooltip(new Tooltip("Append this to the pad"));
-            append.setOnAction(e -> appendToPad(entry));
+            append.setOnAction(e -> appendToPad(current));
 
-            Button forget = new Button();
             forget.setGraphic(Icons.trash(13));
             forget.setTooltip(new Tooltip("Forget this one, and the values bound to it"));
             forget.setOnAction(e -> {
                 // THE ROW, not its position. forget() re-reads the file, and another window of this
                 // tool writes the same one -- so a position taken from a list that has gone stale
                 // deletes somebody else's row and leaves this one's values on disk.
-                if (!statementHistory.forget(entry))
+                if (current != null && !statementHistory.forget(current))
                     status.setText("✖ That row was not in the history any more — nothing was deleted."
                                    + " Something else changed the file; the list has been re-read.");
                 refreshHistory();
@@ -7846,8 +7921,78 @@ public final class KbsCliUiApplication extends Application {
             HBox.setHgrow(slack, Priority.ALWAYS);
             HBox detail = new HBox(6, where, who, slack, again, append, forget);
             detail.setAlignment(Pos.CENTER_LEFT);
-            VBox row = new VBox(2, statement, detail);
+            row = new VBox(2, statementCode, detail);
             row.setMaxWidth(Double.MAX_VALUE);
+
+            // NOTHING IN A ROW MAY DEMAND A WIDTH. A ListView is as wide as its widest cell wants to
+            // be, and a cell is as wide as the sum of what its children insist on -- an editor with a
+            // skin's idea of a minimum, two labels sized to their text, three buttons. Together they
+            // held the panel open at a width the divider then refused to go below, with the statement
+            // clipped and the buttons cut off behind a horizontal scrollbar: the panel was wide BECAUSE
+            // its contents did not fit, which is backwards. prefWidth(0) on the cell is what stops the
+            // list sizing itself to its content; the rest lets the pieces give way in order -- the
+            // statement re-wraps, the timestamp ellipsises, the buttons keep their size, since a
+            // button you cannot press is not a saving. The domain and field panels do the same.
+            setPrefWidth(0);
+            row.setMinWidth(0);
+            detail.setMinWidth(0);
+            statementCode.setMinWidth(0);
+
+            // AND THE ORDER IS STATED, not left to how an HBox happens to distribute a shortfall.
+            // The three buttons are pinned at their preferred size and the two labels may go to
+            // nothing, so narrowing eats the timestamp -- which you can read from the row above or
+            // widen to see -- before it touches a control. Truncated text is still a row you can act
+            // on; a Rerun button clipped off the right edge is a row you cannot.
+            where.setMinWidth(0);
+            who.setMinWidth(0);
+            who.setTextOverrun(javafx.scene.control.OverrunStyle.ELLIPSIS);
+            for (Button fixed : new Button[] {again, append, forget})
+                fixed.setMinWidth(Region.USE_PREF_SIZE);
+        }
+
+        @Override
+        protected void updateItem(StatementHistory.Entry entry, boolean empty) {
+            super.updateItem(entry, empty);
+            current = empty ? null : entry;
+            if (empty || entry == null) {
+                setText(null);
+                setGraphic(null);
+                return;
+            }
+            // THE FONT READ HERE, not once in the constructor. The Settings spinner repaints the pad,
+            // the probe preview and every result tab; nothing told the cells, so a list could end up
+            // showing cells built before the change beside cells built after it.
+            statementCode.setFontSize(layout.editorFontSize() - 1);
+
+            // THE EDITOR'S OWN COLOURS, like the result strip and the probe preview. Which class,
+            // which hop, which column is exactly what a row has to be recognised by.
+            //
+            // KEPT WHOLE, with its line breaks. Collapsing it to one line would colour faster and lie:
+            // a statement opening with a // comment becomes, on one line, a statement that is ENTIRELY
+            // a comment -- every name after it grey, in a panel whose point is the names.
+            //
+            // ONE model replacement either way. setText already re-asks the decorator for every
+            // paragraph, so a refreshColours after it was a second full replacement on the hottest
+            // path here; the same text arriving again means a repaint was asked for (a theme flip
+            // comes through historyList.refresh()), and THAT is when refreshColours is the one to call.
+            String text = entry.statement().strip();
+            if (text.equals(statementCode.getText()))
+                statementCode.refreshColours();
+            else
+                statementCode.setText(text);
+
+            where.setText(entry.environment().label().isEmpty()
+                          ? entry.server() : entry.environment().label());
+            where.setStyle("-fx-text-fill: " + Theme.serverFrame(entry.environment())
+                           + "; -fx-font-weight: bold;");
+            who.setText(entry.who() + " · "
+                + java.time.LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(entry.whenMillis()),
+                    java.time.ZoneId.systemDefault()).format(WHEN)
+                + (entry.parameters().isEmpty() ? ""
+                   : " · " + entry.parameters().size() + " value"
+                     + (entry.parameters().size() == 1 ? "" : "s")));
+            who.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+
             setText(null);
             setGraphic(row);
         }
@@ -8658,6 +8803,9 @@ public final class KbsCliUiApplication extends Application {
         ResultView view = targetView(false);
         view.statement = statement;
         view.statementIsExecutable = true;   // this tab may last have held a scenario
+        // Analyze never installed refusal predicates, so without this it SHOWED the previous refusal's
+        // red over a captured plan, permanently -- nothing on this path would ever clear it.
+        view.markRefusals(name -> false, (owner, field) -> false);
         // The check above has already refused the case where the two identities are on different
         // servers, so the administrator's endpoint IS the host the plan was taken from. The identity
         // recorded is the caller UNDER TEST, whose plan this is, not the administrator who collected it.
@@ -9106,11 +9254,16 @@ public final class KbsCliUiApplication extends Application {
             ResultView view = i == 0 ? targetView(intoNewTab) : addView();
             view.statement = bound.get(i).statement();
             view.statementIsExecutable = true;   // this tab may last have held a scenario
+            // AND THE PREVIOUS RUN'S RED COMES OFF. A tab is re-used, and showStatement re-colours
+            // with whatever predicates are still on the decorator -- so a statement refused as fo left
+            // the NEXT statement red for the whole length of its query, which is precisely while it is
+            // a prediction, and cleared it when the answer landed, which is when it would have been
+            // evidence. Exactly inverted.
+            view.markRefusals(name -> false, (owner, field) -> false);
             // NOW, not when Copy is pressed: this is the one moment the picker is guaranteed to name the
             // caller these results come from.
             captureOrigin(view);
             view.typedParameters = bound.get(i).typed();
-            rememberInHistory(view);
             view.showStatement(showStatement.isSelected());
             // Its OWN description from the start, so clicking a tab that has not had its turn says so
             // rather than showing whatever the bar last happened to hold. A QUEUED tab counts as running
@@ -9157,6 +9310,15 @@ public final class KbsCliUiApplication extends Application {
                         // written into one tab under a status line describing another is this window's
                         // one unforgivable bug wearing a different hat.
                         results.getSelectionModel().select(view.tab);
+                        // HERE, and not where the tab was set up. A statement that was refused, or that
+                        // never reached the server, is not something that was run -- and a history of
+                        // attempts is a different list from a history of executions, with a Rerun
+                        // button that offers to repeat things which cannot be repeated. The anonymous
+                        // branch below counts: those rows WERE readable, they are merely not shown.
+                        rememberInHistory(view);
+                        // NO RED over an answer. Whatever the declaration predicts, the rows below are
+                        // what happened, and a prediction drawn over its own refutation is just wrong.
+                        view.markRefusals(name -> false, (owner, field) -> false);
                         // The gate is about ROWS SOMEBODY READ. A write's result is its row count and
                         // the statement that produced it -- which the operator has just confirmed on a
                         // dialog of its own -- so it carries an outcome of its own and skips this.
@@ -9194,6 +9356,13 @@ public final class KbsCliUiApplication extends Application {
                         view.clearRows();
                         view.showRows();
                         copy.setDisable(true);
+                        // RED NOW, because the answer agrees with the prediction. Judged against the
+                        // caller that filled this tab and not against the picker, which may have moved
+                        // between sending and failing -- a prediction about the wrong person would be
+                        // worse than none, in the window built to stop exactly that confusion.
+                        String refusedFor = view.origin.anonymous() ? null : view.origin.slot();
+                        view.markRefusals(name -> refusedToCaller(name, refusedFor),
+                                          (owner, field) -> refusedColumnToCaller(owner, field, refusedFor));
                         settled(view, ranAs, "refused");
                         describe(view, "✖ " + e.getMessage());
                         if (last)

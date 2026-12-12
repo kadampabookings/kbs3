@@ -126,6 +126,34 @@ public class StatementHistoryCheck {
         history.trim(500);
         check("raising it invents nothing", history.load().size() == 12);
 
+        section("Re-asking the same question replaces the older row rather than piling on it");
+        history.clear();
+        StatementHistory.Entry first = new StatementHistory.Entry(10L, "s", "bo", "u", "bo",
+            "select count(1) from Person where id=:id", List.of("1963"));
+        history.record(first, 100);
+        history.record(new StatementHistory.Entry(11L, "s", "bo", "u", "bo",
+            "select count(1) from Person where id=:id", List.of("1963")), 100);
+        check("the same ask twice leaves ONE row", history.load().size() == 1);
+        check("and it is the newer one, so the list reads newest-first truthfully",
+              history.load().get(0).whenMillis() == 11L);
+
+        history.record(new StatementHistory.Entry(12L, "s", "bo", "u", "bo",
+            "select count(1) from Person where id=:id", List.of("1964")), 100);
+        check("a different VALUE is a different ask", history.load().size() == 2);
+
+        // THE ONE THIS WINDOW EXISTS FOR. The same text asked by a different caller, or on a different
+        // arm, is the comparison the tool is built to make -- collapsing those would have the second
+        // probe silently delete the evidence of the first.
+        history.record(new StatementHistory.Entry(13L, "s", "fo", "u", "fo",
+            "select count(1) from Person where id=:id", List.of("1964")), 100);
+        check("a different CALLER is a different ask", history.load().size() == 3);
+        history.record(new StatementHistory.Entry(14L, "s", "fo", "u", "bo",
+            "select count(1) from Person where id=:id", List.of("1964")), 100);
+        check("and so is the same caller on a different ARM", history.load().size() == 4);
+        history.record(new StatementHistory.Entry(15L, "other", "fo", "u", "bo",
+            "select count(1) from Person where id=:id", List.of("1964")), 100);
+        check("and the same ask against another SERVER", history.load().size() == 5);
+
         section("A row from an older format is REFUSED, not read as if it fitted");
         // The dangerous shape, and the reason the version field exists. A version-1 line had no arm,
         // so a v2 parser reading it positionally would take "select * from Person" as the arm and the
@@ -133,11 +161,21 @@ public class StatementHistoryCheck {
         // different statement as a repeat is the worst thing this file could do.
         history.clear();
         Files.write(history.file(), List.of(
-            "1700000000000\ts\tbo\tu\tselect * from Person\t12345",      // a v1 line
+            // A real v1 line, which is refused twice over -- too few fields, and "s" where the time
+            // would be.
+            "1700000000000\ts\tbo\tu\tselect * from Person\t12345",
+            // AND THE LINE THAT ISOLATES THE VERSION TEST. Well formed in every other way: 7 fields,
+            // a parsable time, a statement where a statement goes. Only the version differs, so the
+            // version check is the ONLY thing that can refuse it -- delete that check and this line
+            // parses and appears under a Run button. The v1 line above would still be refused on
+            // length and on its unparsable time, so on its own it proved nothing about the version.
+            "1\t1700000000001\ts\tbo\tu\t\tselect * from Person",
             StatementHistory.format(new StatementHistory.Entry(2L, "s", "bo", "u", "", "select 2", List.of()))),
             StandardCharsets.UTF_8);
         List<StatementHistory.Entry> mixed = history.load();
-        check("the old line is dropped rather than misread", mixed.size() == 1);
+        check("neither old line survives", mixed.size() == 1);
+        check("and the one that only differs by VERSION is gone too, which is the test",
+              mixed.stream().noneMatch(e -> e.statement().equals("select * from Person")));
         check("and nothing claims to be a statement that was a parameter",
               mixed.stream().noneMatch(e -> e.statement().equals("12345")));
 
