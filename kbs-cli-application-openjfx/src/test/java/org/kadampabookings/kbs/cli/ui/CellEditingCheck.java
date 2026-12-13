@@ -611,6 +611,62 @@ public final class CellEditingCheck {
                     moved++;
             check("both rows' folded previews moved, since it is one country: " + moved, moved == 2);
         }
+
+        section("A group cell in the grid reads what its own columns read");
+        // The same fault on the other side of the window. A group cell is several fields drawn in
+        // one place, so a change to one of them has to show here as it shows in the column of its
+        // own -- and this one is harder to notice, because the grid is where a reader starts.
+        //
+        // TWO sub-fields, which is what makes it a GROUP: with one, the cell is an ordinary value
+        // cell and has always followed the change. That is why the first probe of this said the
+        // grid was fine.
+        String grouped = "select name,country.(name, east) from Organization";
+        QueryResultBuilder pair = QueryResultBuilder.create(2, 5);
+        pair.setValue(0, 0, 127); pair.setValue(0, 1, "A Centre");
+        pair.setValue(0, 2, 77);  pair.setValue(0, 3, "United Kingdom"); pair.setValue(0, 4, 1.76);
+        pair.setValue(1, 0, 156); pair.setValue(1, 1, "B Centre");
+        pair.setValue(1, 2, 77);  pair.setValue(1, 3, "United Kingdom"); pair.setValue(1, 4, 1.76);
+        var pairRows = pair.build();
+        Object groupedDrawn = both.invoke(app, new DqlResult(pairRows), grouped,
+            DqlEntityTable.of(org.kadampabookings.kbs.cli.config.KbsDataSource.ID, grouped, pairRows,
+                              false), false, "");
+        show.invoke(app, view, groupedDrawn);
+        // BACK TO THE ROWS: the section above left the graph on screen, and a grid that is not the
+        // centre has no cells to look at.
+        call(view, "showRows");
+        settle(stage);
+        check("the country column is drawn as a group, not one value: " + groupCell(grid, 0),
+              groupCell(grid, 0).contains("·"));
+        check("and reads what the server holds: " + groupCell(grid, 0),
+              groupCell(grid, 0).contains("United Kingdom"));
+        check("every member of it knows what it is called",
+              session(groupedDrawn) != null
+              && session(groupedDrawn).editable("country.name"));
+        session(groupedDrawn).set(0, "country.name", "United Kingdom2");
+        grid.refresh();
+        settle(stage);
+        check("the group cell now reads the change: " + groupCell(grid, 0),
+              groupCell(grid, 0).contains("United Kingdom2"));
+        check("with nothing left reading the old value: " + groupCell(grid, 0),
+              !groupCell(grid, 0).contains("United Kingdom · ")
+              && !groupCell(grid, 0).startsWith("United Kingdom1.76"));
+        check("and the other row moved too, since it is one country: " + groupCell(grid, 1),
+              groupCell(grid, 1).contains("United Kingdom2"));
+        check("the member beside it is untouched: " + groupCell(grid, 0),
+              groupCell(grid, 0).contains("1.76"));
+    }
+
+    /** A grid group cell, read as the text its pieces spell. */
+    private static String groupCell(TableView<?> grid, int row) {
+        TableCell<?, ?> cell = onScreen(grid, 1, row);
+        if (cell.getText() != null)
+            return cell.getText();
+        StringBuilder said = new StringBuilder();
+        if (cell.getGraphic() instanceof javafx.scene.Parent parent)
+            for (javafx.scene.Node piece : parent.getChildrenUnmodifiable())
+                if (piece instanceof javafx.scene.text.Text run)
+                    said.append(run.getText());
+        return said.toString();
     }
 
     /** The first folded country preview, read as the text its pieces spell. */

@@ -7073,28 +7073,52 @@ public final class KbsCliUiApplication extends Application {
         HBox flow = new HBox();
         flow.setAlignment(Pos.CENTER_LEFT);
         java.util.List<dev.webfx.stack.db.query.cli.DqlEntityTable.Value> members = new java.util.ArrayList<>();
-        collect(value, members);
+        collect(view, row, value, members);
         for (int i = 0; i < members.size(); i++) {
             if (i > 0)
                 flow.getChildren().add(gap(dev.webfx.stack.db.query.cli.DqlEntityTable.Value.JOIN));
             dev.webfx.stack.db.query.cli.DqlEntityTable.Value member = members.get(i);
-            javafx.scene.text.Text drawn = piece(member.text(),
+            // A CHANGE WAITING ON ONE OF THESE MEMBERS IS SHOWN HERE, as the graph's folded row
+            // shows it: a group cell is several fields drawn in one place, and a field that has
+            // been changed reads the same here as it does in the column of its own. Unquoted,
+            // unlike the graph's preview -- this cell joins its members with a separator rather
+            // than writing them as `name: value`, so there is nothing for quotes to disambiguate.
+            String waiting = member.path() == null ? null : changedAt(view, row, member.path());
+            String reads = waiting != null ? waiting : member.text();
+            javafx.scene.text.Text drawn = piece(reads,
                 member.isReference() ? Theme.syntax().entity() : Theme.plain(), true);
-            if (member.isReference())
+            // A CHANGED MEMBER IS NO LONGER WHAT IT NAMED. Re-pointing a link is not something this
+            // tool does, so a member that has been typed over is a value, and following it to the
+            // entity it used to name would open the wrong thing.
+            if (member.isReference() && waiting == null)
                 opensOnto(drawn, view, row, member.text());
             flow.getChildren().add(drawn);
         }
         return flow;
     }
 
-    /** Every member with something to show, in order, descending into nested groups. */
-    private static void collect(dev.webfx.stack.db.query.cli.DqlEntityTable.Value value, java.util.List<dev.webfx.stack.db.query.cli.DqlEntityTable.Value> members) {
+    /** What a change waiting on that path reads, or null when none waits. */
+    private static String changedAt(ResultView view, int row, String path) {
+        dev.webfx.stack.db.query.cli.DqlEntityEdit session = sessionOf(view.shown);
+        return session == null || row < 0 || path == null ? null : session.changedText(row, path);
+    }
+
+    /**
+     * Every member with something to show, in order, descending into nested groups.
+     *
+     * <p>A member held nothing and so was left out; now something has been typed into it, and
+     * leaving it out would make the change invisible in this cell while the column of its own
+     * showed it. So a member with a change waiting on it is shown whether or not it was empty —
+     * which also keeps the separators honest, since the thing being punctuated now exists.
+     */
+    private static void collect(ResultView view, int row,
+                                dev.webfx.stack.db.query.cli.DqlEntityTable.Value value, java.util.List<dev.webfx.stack.db.query.cli.DqlEntityTable.Value> members) {
         if (value.kind() == dev.webfx.stack.db.query.cli.DqlEntityTable.Value.Kind.GROUP && value.parts() != null) {
             for (dev.webfx.stack.db.query.cli.DqlEntityTable.Value part : value.parts())
-                collect(part, members);
+                collect(view, row, part, members);
             return;
         }
-        if (!value.text().isEmpty())
+        if (!value.text().isEmpty() || changedAt(view, row, value.path()) != null)
             members.add(value);
     }
 
