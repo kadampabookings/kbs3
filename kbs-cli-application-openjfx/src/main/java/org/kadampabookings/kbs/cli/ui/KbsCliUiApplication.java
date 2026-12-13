@@ -6890,6 +6890,7 @@ public final class KbsCliUiApplication extends Application {
      * <p>Re-asked from Theme at render time, like every other painted cell here, so a flip repaints.
      */
     private static TableCell<String[], String> valueCell(Result result, int column) {
+        boolean numeric = result.isNumeric(column);
         Tooltip tooltip = new Tooltip();
         tooltip.setWrapText(true);
         tooltip.setMaxWidth(520);
@@ -6908,6 +6909,11 @@ public final class KbsCliUiApplication extends Application {
                                 && result.isReference(getIndex(), column);
                 setTextFill(names ? Theme.syntax().entity() : Theme.plain());
                 setStyle("-fx-font-weight: bold;");
+                // A NUMBER IS READ FROM ITS LAST DIGIT, which is why every grid that shows them puts
+                // them against the right edge: ranged that way the units line up under the units and
+                // the eye can compare two rows without reading either. Text is read from its first
+                // letter and stays where it starts.
+                setAlignment(numeric ? Pos.CENTER_RIGHT : Pos.CENTER_LEFT);
             }
         };
     }
@@ -10305,7 +10311,7 @@ public final class KbsCliUiApplication extends Application {
                           java.util.Map<String[], SweptMark> icons, String outcome,
                           Result alternate, boolean rawReading,
                           java.util.List<dev.webfx.stack.db.query.cli.DqlEntityTree.Node> entities,
-                          boolean[][] references) {
+                          boolean[][] references, boolean[] numeric) {
 
         /**
          * The same result with nothing to explore -- every reading that is not drawn from entities.
@@ -10318,7 +10324,7 @@ public final class KbsCliUiApplication extends Application {
                int iconColumn, java.util.Map<String[], SweptMark> icons, String outcome,
                Result alternate, boolean rawReading) {
             this(headers, rows, note, verdictColumn, iconColumn, icons, outcome, alternate, rawReading,
-                 null, null);
+                 null, null, null);
         }
 
         /**
@@ -10342,13 +10348,32 @@ public final class KbsCliUiApplication extends Application {
         /** The same result, knowing the entities its rows were drawn from. */
         Result withEntities(java.util.List<dev.webfx.stack.db.query.cli.DqlEntityTree.Node> list) {
             return new Result(headers, rows, note, verdictColumn, iconColumn, icons, outcome,
-                              alternate, rawReading, list, references);
+                              alternate, rawReading, list, references, numeric);
         }
 
         /** The same result, knowing which of its cells name an object rather than describe one. */
         Result withReferences(boolean[][] marks) {
             return new Result(headers, rows, note, verdictColumn, iconColumn, icons, outcome,
-                              alternate, rawReading, entities, marks);
+                              alternate, rawReading, entities, marks, numeric);
+        }
+
+        /**
+         * The same result, knowing which of its columns hold numbers.
+         *
+         * <p>PER COLUMN, where the marks behind it are per cell, because alignment is a property of
+         * the column and not of one cell in it: a column right-aligned in some rows and left in
+         * others is a column that looks broken rather than one that looks precise. A column counts
+         * only if every value in it is a number -- one text row and the whole column stays left,
+         * which is the safe way round, since a number read as text merely sits where text sits.
+         */
+        Result withNumeric(boolean[] columns) {
+            return new Result(headers, rows, note, verdictColumn, iconColumn, icons, outcome,
+                              alternate, rawReading, entities, references, columns);
+        }
+
+        /** Whether that column holds numbers, and so is read down its last digit. */
+        boolean isNumeric(int column) {
+            return numeric != null && column >= 0 && column < numeric.length && numeric[column];
         }
 
         /** Whether any cell of that column is an identity — see DqlEntityTable.Table#isReference. */
@@ -10389,13 +10414,13 @@ public final class KbsCliUiApplication extends Application {
          */
         Result withAlternate(Result other) {
             return new Result(headers, rows, note, verdictColumn, iconColumn, icons, outcome,
-                              other, rawReading, entities, references);
+                              other, rawReading, entities, references, numeric);
         }
 
         /** The same result, marked as the raw reading. */
         Result asRawReading() {
             return new Result(headers, rows, note, verdictColumn, iconColumn, icons, outcome,
-                              alternate, true, entities, references);
+                              alternate, true, entities, references, numeric);
         }
 
         /**
@@ -11135,6 +11160,30 @@ public final class KbsCliUiApplication extends Application {
      * @param how what to add to both notes about who asked, or "" -- a reading that does not say it was
      *            read with no session is a row count somebody will misattribute
      */
+    /**
+     * Which of the drawn reading's columns hold nothing but numbers.
+     *
+     * <p>A column qualifies only when every value in it is one and at least one value is there. The
+     * asymmetry is deliberate: a number drawn as text merely sits where text sits, while a text
+     * column drawn as numbers claims that postcodes and part numbers are quantities.
+     */
+    private static boolean[] numericColumns(DqlEntityTable.Table entities) {
+        String[][] cells = entities.cells();
+        int columns = entities.headers().length;
+        boolean[] numeric = new boolean[columns];
+        for (int c = 0; c < columns; c++) {
+            boolean any = false, all = true;
+            for (int r = 0; r < cells.length && all; r++) {
+                if (c >= cells[r].length || cells[r][c].isEmpty())
+                    continue;                         // a null says nothing about the column's kind
+                any = true;
+                all = entities.isNumber(r, c);
+            }
+            numeric[c] = any && all;
+        }
+        return numeric;
+    }
+
     private Result bothReadings(DqlResult result, DqlEntityTable.Table entities, boolean claimsRuntime,
                                 String how) {
         int columns = result.columnCount();
@@ -11142,12 +11191,27 @@ public final class KbsCliUiApplication extends Application {
         for (int c = 0; c < columns; c++)
             headers[c] = result.columnName(c);
         java.util.List<String[]> rows = new java.util.ArrayList<>();
+        // THE RAW READING HAS ITS OWN TYPES, and they are not the drawn reading's: `id` arrives from
+        // the server as a number here and as an identity there, so each reading answers the question
+        // from what IT was handed rather than one borrowing the other's answer.
+        boolean[] rawNumeric = new boolean[columns];
+        java.util.Arrays.fill(rawNumeric, columns == 0 ? false : true);
+        boolean[] anyValue = new boolean[columns];
         for (int r = 0; r < result.rowCount(); r++) {
             String[] row = new String[columns];
-            for (int c = 0; c < columns; c++)
-                row[c] = String.valueOf(result.value(r, c));
+            for (int c = 0; c < columns; c++) {
+                Object value = result.value(r, c);
+                if (value != null) {
+                    anyValue[c] = true;
+                    if (!(value instanceof Number))
+                        rawNumeric[c] = false;
+                }
+                row[c] = String.valueOf(value);
+            }
             rows.add(row);
         }
+        for (int c = 0; c < columns; c++)
+            rawNumeric[c] = rawNumeric[c] && anyValue[c];   // an empty column is not a numeric one
         // STAMPED when it is on, because a mode that changes what the server compiles must not be
         // invisible on the answer it produced: it is remembered across restarts, so the operator
         // reading a result need not be the one who chose it. Off is left unsaid -- it is the tool's
@@ -11155,7 +11219,8 @@ public final class KbsCliUiApplication extends Application {
         String mode = claimsRuntime ? " · DQL runtime" : "";
         Result raw = new Result(headers, rows,
                                 result.rowCount() + " rows, raw result set" + how + mode)
-            .asRawReading();
+            .asRawReading()
+            .withNumeric(rawNumeric);
         if (entities == null)
             // An aggregate is not an entity, and a table quietly drawn the other way answers a
             // question nobody asked. There is nothing to toggle to, and the toggle says so.
@@ -11167,6 +11232,7 @@ public final class KbsCliUiApplication extends Application {
         return new Result(entities.headers(), java.util.List.of(entities.cells()),
                           result.rowCount() + " rows, as a client draws them" + how + mode)
             .withReferences(entities.references())
+            .withNumeric(numericColumns(entities))
             .withAlternate(raw.withEntities(dev.webfx.stack.db.query.cli.DqlEntityTree.rootsOf(entities)))
             .withEntities(dev.webfx.stack.db.query.cli.DqlEntityTree.rootsOf(entities));
     }

@@ -207,6 +207,51 @@ public class HeaderColoursCheck {
         check("and bold, like the identity beside it — one weight across the grid",
               nameCell.getStyle().contains("bold") && idCell.getStyle().contains("bold"));
 
+        section("9. a column of numbers is read from its last digit");
+        // ITS OWN STATEMENT, and a field of Organization itself. Bolting a fourth column onto the
+        // fixture above does not add a fourth value: the compiler asks the database for the terms it
+        // needs, which for two fields off one join is not the field list, so the number landed under
+        // `country.name` and `country.east` came back blank. Measured rather than assumed, and the
+        // assertion below is the guard -- a statement whose number does not arrive fails HERE, as a
+        // fixture that did not say what it meant, rather than passing as an alignment that works.
+        QueryResultBuilder measured = QueryResultBuilder.create(1, 3);
+        measured.setValue(0, 0, 242);
+        measured.setValue(0, 1, "A Centre");
+        measured.setValue(0, 2, 1.7689121);
+        var numericRows = measured.build();
+        String withNumber = "select id,name,latitude from Organization";
+        DqlEntityTable.Table numericEntities = DqlEntityTable.of(
+            org.kadampabookings.kbs.cli.config.KbsDataSource.ID, withNumber, numericRows, false);
+        Object drawnNumeric = both.invoke(app, new DqlResult(numericRows), numericEntities, false, "");
+        show.invoke(app, view, drawnNumeric);
+        stage.getScene().getRoot().applyCss();
+        stage.getScene().getRoot().layout();
+        javafx.scene.control.TableCell<?, ?> number = onScreen(grid, 2, 0);
+        javafx.scene.control.TableCell<?, ?> words = onScreen(grid, 1, 0);
+        javafx.scene.control.TableCell<?, ?> identity = onScreen(grid, 0, 0);
+        check("the number reached the column that has to range right: " + number.getText(),
+              "1.7689121".equals(number.getText()));
+        check("a numeric column ranges right: " + number.getAlignment(),
+              javafx.geometry.Pos.CENTER_RIGHT == number.getAlignment());
+        check("a text column starts where text starts: " + words.getAlignment(),
+              javafx.geometry.Pos.CENTER_LEFT == words.getAlignment());
+        check("an identity is text, however numeric its key looks: " + identity.getAlignment(),
+              javafx.geometry.Pos.CENTER_LEFT == identity.getAlignment());
+
+        // THE SAME COLUMN, THE OTHER READING, AND THE OTHER ANSWER. `id` is an identity where a
+        // client draws it and a number where the server sent it, so each reading has to decide from
+        // what IT was handed. One reading borrowing the other's answer would put `Organization 242`
+        // against the right edge, or leave a column of plain integers hanging off the left.
+        Object rawReading = call(drawnNumeric, "alternate");
+        show.invoke(app, view, rawReading);
+        stage.getScene().getRoot().applyCss();
+        stage.getScene().getRoot().layout();
+        javafx.scene.control.TableCell<?, ?> rawId = onScreen(grid, 0, 0);
+        check("raw, the id column is the number the server sent: " + rawId.getText(),
+              "242".equals(rawId.getText()));
+        check("so raw, it ranges right: " + rawId.getAlignment(),
+              javafx.geometry.Pos.CENTER_RIGHT == rawId.getAlignment());
+
         section("8. A theme flip repaints them");
         show.invoke(app, view, drawn);
         HBox before = (HBox) ((TableColumn<?, ?>) ((javafx.scene.control.TableView<?>) field(view, "table"))
