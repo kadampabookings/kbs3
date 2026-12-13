@@ -6889,6 +6889,43 @@ public final class KbsCliUiApplication extends Application {
      *
      * <p>Re-asked from Theme at render time, like every other painted cell here, so a flip repaints.
      */
+    /**
+     * A group's members, each drawn as it would be in a cell of its own.
+     *
+     * <p>FLATTENED, because the header above already says what the shape is:
+     * {@code country.(name, continent.name)} heads the column, so the cell's job is the values, not
+     * a second rendering of the structure. A nested group contributes its own members in order.
+     *
+     * <p>An absent member contributes nothing rather than an empty slot -- the separators are between
+     * what is there, so a country with no continent recorded reads as one name and not as a name
+     * followed by a dangling dot.
+     */
+    private static HBox groupBox(dev.webfx.stack.db.query.cli.DqlEntityTable.Value value) {
+        HBox flow = new HBox();
+        flow.setAlignment(Pos.CENTER_LEFT);
+        java.util.List<dev.webfx.stack.db.query.cli.DqlEntityTable.Value> members = new java.util.ArrayList<>();
+        collect(value, members);
+        for (int i = 0; i < members.size(); i++) {
+            if (i > 0)
+                flow.getChildren().add(gap(dev.webfx.stack.db.query.cli.DqlEntityTable.Value.JOIN));
+            dev.webfx.stack.db.query.cli.DqlEntityTable.Value member = members.get(i);
+            flow.getChildren().add(piece(member.text(),
+                member.isReference() ? Theme.syntax().entity() : Theme.plain(), true));
+        }
+        return flow;
+    }
+
+    /** Every member with something to show, in order, descending into nested groups. */
+    private static void collect(dev.webfx.stack.db.query.cli.DqlEntityTable.Value value, java.util.List<dev.webfx.stack.db.query.cli.DqlEntityTable.Value> members) {
+        if (value.kind() == dev.webfx.stack.db.query.cli.DqlEntityTable.Value.Kind.GROUP && value.parts() != null) {
+            for (dev.webfx.stack.db.query.cli.DqlEntityTable.Value part : value.parts())
+                collect(part, members);
+            return;
+        }
+        if (!value.text().isEmpty())
+            members.add(value);
+    }
+
     private static TableCell<String[], String> valueCell(Result result, int column) {
         boolean numeric = result.isNumeric(column);
         Tooltip tooltip = new Tooltip();
@@ -6904,6 +6941,17 @@ public final class KbsCliUiApplication extends Application {
                 } else {
                     tooltip.setText(value);
                     setTooltip(tooltip);
+                }
+                dev.webfx.stack.db.query.cli.DqlEntityTable.Value held = result.valueAt(getIndex(), column);
+                // A GROUP IS SEVERAL VALUES IN ONE CELL, so it is drawn as several: each member in
+                // the colour its own kind earns, the way it would be drawn in a column of its own.
+                // One string could not say that -- which is how `country.(name, continent.name)` came
+                // to print an array's address.
+                if (!empty && held != null && held.kind() == dev.webfx.stack.db.query.cli.DqlEntityTable.Value.Kind.GROUP) {
+                    setText(null);
+                    setGraphic(groupBox(held));
+                } else {
+                    setGraphic(null);                 // the cell is recycled; a stale box would stay
                 }
                 boolean names = !empty && value != null && !value.isBlank()
                                 && result.isReference(getIndex(), column);
@@ -10311,7 +10359,7 @@ public final class KbsCliUiApplication extends Application {
                           java.util.Map<String[], SweptMark> icons, String outcome,
                           Result alternate, boolean rawReading,
                           java.util.List<dev.webfx.stack.db.query.cli.DqlEntityTree.Node> entities,
-                          boolean[][] references, boolean[] numeric) {
+                          dev.webfx.stack.db.query.cli.DqlEntityTable.Value[][] values, boolean[] numeric) {
 
         /**
          * The same result with nothing to explore -- every reading that is not drawn from entities.
@@ -10348,13 +10396,19 @@ public final class KbsCliUiApplication extends Application {
         /** The same result, knowing the entities its rows were drawn from. */
         Result withEntities(java.util.List<dev.webfx.stack.db.query.cli.DqlEntityTree.Node> list) {
             return new Result(headers, rows, note, verdictColumn, iconColumn, icons, outcome,
-                              alternate, rawReading, list, references, numeric);
+                              alternate, rawReading, list, values, numeric);
         }
 
-        /** The same result, knowing which of its cells name an object rather than describe one. */
-        Result withReferences(boolean[][] marks) {
+        /** The same result, knowing what each of its cells held before it became a string. */
+        Result withValues(dev.webfx.stack.db.query.cli.DqlEntityTable.Value[][] cellValues) {
             return new Result(headers, rows, note, verdictColumn, iconColumn, icons, outcome,
-                              alternate, rawReading, entities, marks, numeric);
+                              alternate, rawReading, entities, cellValues, numeric);
+        }
+
+        /** What that cell held, or null where nothing recorded it. */
+        dev.webfx.stack.db.query.cli.DqlEntityTable.Value valueAt(int row, int column) {
+            return values != null && row >= 0 && row < values.length
+                   && column >= 0 && column < values[row].length ? values[row][column] : null;
         }
 
         /**
@@ -10368,7 +10422,7 @@ public final class KbsCliUiApplication extends Application {
          */
         Result withNumeric(boolean[] columns) {
             return new Result(headers, rows, note, verdictColumn, iconColumn, icons, outcome,
-                              alternate, rawReading, entities, references, columns);
+                              alternate, rawReading, entities, values, columns);
         }
 
         /** Whether that column holds numbers, and so is read down its last digit. */
@@ -10378,17 +10432,17 @@ public final class KbsCliUiApplication extends Application {
 
         /** Whether any cell of that column is an identity — see DqlEntityTable.Table#isReference. */
         boolean hasReferences(int column) {
-            if (references == null)
+            if (values == null)
                 return false;
-            for (boolean[] row : references)
-                if (column >= 0 && column < row.length && row[column])
+            for (dev.webfx.stack.db.query.cli.DqlEntityTable.Value[] row : values)
+                if (column >= 0 && column < row.length && row[column].isReference())
                     return true;
             return false;
         }
 
         boolean isReference(int row, int column) {
-            return references != null && row >= 0 && row < references.length
-                   && column >= 0 && column < references[row].length && references[row][column];
+            dev.webfx.stack.db.query.cli.DqlEntityTable.Value value = valueAt(row, column);
+            return value != null && value.isReference();
         }
 
         Result(String[] headers, java.util.List<String[]> rows, String note) {
@@ -10414,13 +10468,13 @@ public final class KbsCliUiApplication extends Application {
          */
         Result withAlternate(Result other) {
             return new Result(headers, rows, note, verdictColumn, iconColumn, icons, outcome,
-                              other, rawReading, entities, references, numeric);
+                              other, rawReading, entities, values, numeric);
         }
 
         /** The same result, marked as the raw reading. */
         Result asRawReading() {
             return new Result(headers, rows, note, verdictColumn, iconColumn, icons, outcome,
-                              alternate, true, entities, references, numeric);
+                              alternate, true, entities, values, numeric);
         }
 
         /**
@@ -11231,7 +11285,7 @@ public final class KbsCliUiApplication extends Application {
         // saying the entities had gone somewhere.
         return new Result(entities.headers(), java.util.List.of(entities.cells()),
                           result.rowCount() + " rows, as a client draws them" + how + mode)
-            .withReferences(entities.references())
+            .withValues(entities.values())
             .withNumeric(numericColumns(entities))
             .withAlternate(raw.withEntities(dev.webfx.stack.db.query.cli.DqlEntityTree.rootsOf(entities)))
             .withEntities(dev.webfx.stack.db.query.cli.DqlEntityTree.rootsOf(entities));
@@ -11552,9 +11606,11 @@ public final class KbsCliUiApplication extends Application {
      * be dimmed just because it fell between spans. It stays in ordinary ink: unremarkable, which is
      * the truth about it.
      */
-    private javafx.scene.text.Text gap(String between) {
+    private static javafx.scene.text.Text gap(String between) {
+        // The middle dot is in the set for the same reason the full stop is: it joins two names, in a
+        // group cell as the dot joins them in a header. One rule about punctuation between names.
         boolean punctuation = !between.isEmpty()
-                              && between.chars().allMatch(ch -> ".,()[] ".indexOf(ch) >= 0);
+                              && between.chars().allMatch(ch -> ".,()[] ·".indexOf(ch) >= 0);
         return piece(between, punctuation ? Theme.EXPIRED.get() : Theme.INK.get(), false);
     }
 
@@ -11605,12 +11661,13 @@ public final class KbsCliUiApplication extends Application {
     }
 
     /** One coloured run of a composed cell. */
-    private javafx.scene.text.Text piece(String said, javafx.scene.paint.Color colour, boolean bold) {
+    private static javafx.scene.text.Text piece(String said, javafx.scene.paint.Color colour,
+                                                boolean bold) {
         return piece(said, colour, bold, false);
     }
 
-    private javafx.scene.text.Text piece(String said, javafx.scene.paint.Color colour, boolean bold,
-                                         boolean italic) {
+    private static javafx.scene.text.Text piece(String said, javafx.scene.paint.Color colour,
+                                                boolean bold, boolean italic) {
         javafx.scene.text.Text piece = new javafx.scene.text.Text(said);
         piece.setFill(colour);
         if (bold || italic)

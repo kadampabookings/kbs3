@@ -107,6 +107,72 @@ public final class DqlEntityTableCellCheck {
         check("a table built without marks says no cell names anything",
             !new DqlEntityTable.Table(named.headers(), named.cells()).isReference(0, 0));
 
+        section("A group is several values in one cell");
+        // The compiler asks the database for the terms it needs, not for the field list: this group's
+        // two members arrive in columns 2 and 4, with the join keys that reach them in 1 and 3. Both
+        // facts were measured, and both bit — a fixture built on the field list put the members
+        // nowhere, and one that left the keys empty had no Country to read a name off, so the group
+        // came back empty while the statement and the code were both right.
+        QueryResultBuilder spread = QueryResultBuilder.create(1, 5);
+        spread.setValue(0, 0, 242);
+        spread.setValue(0, 1, 77);                  // the country this organization is in
+        spread.setValue(0, 2, "United Kingdom");
+        spread.setValue(0, 3, 5);                   // the continent that country is in
+        spread.setValue(0, 4, "Europe");
+        DqlEntityTable.Table grouped = DqlEntityTable.of(KbsDataSource.ID,
+            "select id,country.(name, continent.name) from Organization", spread.build(), false);
+        check("the table read as entities at all", grouped != null);
+        DqlEntityTable.Value group = grouped == null ? null : grouped.value(0, 1);
+        check("the group is marked as one", group != null
+              && group.kind() == DqlEntityTable.Value.Kind.GROUP);
+        check("and reads as its members, joined: " + quoted(group == null ? null : group.text()),
+              group != null && "United Kingdom · Europe".equals(group.text()));
+        check("nothing of an array's own spelling survives",
+              group != null && !group.text().contains("[L") && !group.text().contains("@"));
+        check("each member is kept, with its own kind",
+              group != null && group.parts() != null && group.parts().length == 2
+              && "United Kingdom".equals(group.parts()[0].text())
+              && "Europe".equals(group.parts()[1].text()));
+        check("a group is not an identity and not a number",
+              grouped != null && !grouped.isReference(0, 1) && !grouped.isNumber(0, 1));
+
+        section("A member inside a group keeps its own kind");
+        QueryResultBuilder inner = QueryResultBuilder.create(1, 5);
+        inner.setValue(0, 0, 242);
+        inner.setValue(0, 1, "A Centre");
+        inner.setValue(0, 2, 77);
+        inner.setValue(0, 3, 77);
+        inner.setValue(0, 4, "United Kingdom");
+        DqlEntityTable.Table withId = DqlEntityTable.of(KbsDataSource.ID,
+            "select name,country.(id, name) from Organization", inner.build(), false);
+        DqlEntityTable.Value mixed = withId == null ? null : withId.value(0, 1);
+        check("the identity member is named as an identity: "
+              + quoted(mixed == null || mixed.parts() == null ? null : mixed.parts()[0].text()),
+              mixed != null && mixed.parts() != null
+              && mixed.parts()[0].kind() == DqlEntityTable.Value.Kind.IDENTITY
+              && "Country 77".equals(mixed.parts()[0].text()));
+        check("while the name beside it is an ordinary value",
+              mixed != null && mixed.parts()[1].kind() == DqlEntityTable.Value.Kind.OTHER);
+        check("and the cell reads as both: " + quoted(mixed == null ? null : mixed.text()),
+              mixed != null && "Country 77 · United Kingdom".equals(mixed.text()));
+
+        section("An absent member is left out, not punctuated in");
+        QueryResultBuilder sparse = QueryResultBuilder.create(1, 3);
+        sparse.setValue(0, 0, 242);
+        sparse.setValue(0, 1, 77);
+        sparse.setValue(0, 2, "United Kingdom");
+        DqlEntityTable.Table partial = DqlEntityTable.of(KbsDataSource.ID,
+            "select id,country.(name, continent.name) from Organization", sparse.build(), false);
+        DqlEntityTable.Value oneOf = partial == null ? null : partial.value(0, 1);
+        // A country with no continent recorded must not read "United Kingdom · ".
+        check("no dangling separator: " + quoted(oneOf == null ? null : oneOf.text()),
+              oneOf != null && "United Kingdom".equals(oneOf.text()));
+        check("but the absent member is still recorded, so its absence is knowable",
+              oneOf != null && oneOf.parts() != null && oneOf.parts().length == 2
+              && oneOf.parts()[1].text().isEmpty());
+        check("and the printed cell says the same as the value",
+              partial != null && "United Kingdom".equals(partial.cells()[0][1]));
+
         section("A table is still a table");
         DqlEntityTable.Table table = DqlEntityTable.of(KbsDataSource.ID, statement, sent, false);
         check("one column, headed by what was asked for",

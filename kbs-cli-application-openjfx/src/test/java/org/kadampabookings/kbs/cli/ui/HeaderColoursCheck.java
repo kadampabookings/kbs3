@@ -252,6 +252,55 @@ public class HeaderColoursCheck {
         check("so raw, it ranges right: " + rawId.getAlignment(),
               javafx.geometry.Pos.CENTER_RIGHT == rawId.getAlignment());
 
+        section("10. a group is drawn as its members, each in its own colour");
+        // Columns 2 and 4 carry the members, 0 and 3 the keys that reach them — measured, because a
+        // fixture built on the field list leaves the group empty and every assertion below vacuous.
+        QueryResultBuilder inGroup = QueryResultBuilder.create(1, 5);
+        inGroup.setValue(0, 0, 242);
+        inGroup.setValue(0, 1, "A Centre");
+        inGroup.setValue(0, 2, 77);
+        inGroup.setValue(0, 3, 77);
+        inGroup.setValue(0, 4, "United Kingdom");
+        var groupRows = inGroup.build();
+        DqlEntityTable.Table groupEntities = DqlEntityTable.of(
+            org.kadampabookings.kbs.cli.config.KbsDataSource.ID,
+            "select name,country.(id, name) from Organization", groupRows, false);
+        show.invoke(app, view, both.invoke(app, new DqlResult(groupRows), groupEntities, false, ""));
+        stage.getScene().getRoot().applyCss();
+        stage.getScene().getRoot().layout();
+        javafx.scene.control.TableCell<?, ?> groupCell = onScreen(grid, 1, 0);
+        check("the group cell draws nodes, not a string",
+              groupCell != null && groupCell.getGraphic() instanceof javafx.scene.layout.HBox);
+        check("and holds no text of its own beside them", groupCell.getText() == null);
+        java.util.List<javafx.scene.text.Text> drawnParts = new java.util.ArrayList<>();
+        for (javafx.scene.Node node : ((javafx.scene.layout.HBox) groupCell.getGraphic()).getChildren())
+            if (node instanceof javafx.scene.text.Text text)
+                drawnParts.add(text);
+        check("three runs: a member, a separator, a member — not " + drawnParts.size(),
+              drawnParts.size() == 3);
+        check("the identity member is named: " + drawnParts.get(0).getText(),
+              "Country 77".equals(drawnParts.get(0).getText()));
+        check("and painted as an identity, exactly as it would be in a column of its own: "
+              + drawnParts.get(0).getFill(),
+              Theme.syntax().entity().equals(drawnParts.get(0).getFill()));
+        check("the member beside it is an ordinary value: " + drawnParts.get(2).getText(),
+              "United Kingdom".equals(drawnParts.get(2).getText())
+              && Theme.plain().equals(drawnParts.get(2).getFill()));
+        check("the separator between them recedes, being punctuation: " + drawnParts.get(1).getFill(),
+              Theme.EXPIRED.get().equals(drawnParts.get(1).getFill()));
+        check("a column that holds no group draws no box",
+              onScreen(grid, 0, 0).getGraphic() == null);
+        // THE RECYCLE PATH, ASKED DIRECTLY. A cell is reused down the whole table as it scrolls, so
+        // the one that just drew a group is the one that must come up blank on a row below the data.
+        // Asserting that a NEIGHBOUR has no box does not test this at all — it passed while the line
+        // that clears the box was deleted, because that column never had one to clear.
+        java.lang.reflect.Method updateItem = javafx.scene.control.Cell.class
+            .getDeclaredMethod("updateItem", Object.class, boolean.class);
+        updateItem.setAccessible(true);
+        updateItem.invoke(groupCell, null, true);
+        check("the cell that drew a group comes up blank when it is reused for an empty row",
+              groupCell.getGraphic() == null);
+
         section("8. A theme flip repaints them");
         show.invoke(app, view, drawn);
         HBox before = (HBox) ((TableColumn<?, ?>) ((javafx.scene.control.TableView<?>) field(view, "table"))
