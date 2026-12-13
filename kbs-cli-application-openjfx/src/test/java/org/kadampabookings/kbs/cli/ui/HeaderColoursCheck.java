@@ -54,7 +54,8 @@ public class HeaderColoursCheck {
         Method both = KbsCliUiApplication.class.getDeclaredMethod("bothReadings", DqlResult.class,
             DqlEntityTable.Table.class, boolean.class, String.class);
         Method show = KbsCliUiApplication.class.getDeclaredMethod("show", viewType, resultType);
-        Method headerText = KbsCliUiApplication.class.getDeclaredMethod("headerText", String.class);
+        Method headerText = KbsCliUiApplication.class.getDeclaredMethod("headerText", String.class,
+                                                                        String.class);
         for (Method m : new Method[]{both, show, headerText}) m.setAccessible(true);
 
         QueryResultBuilder sent = QueryResultBuilder.create(1, 3);
@@ -127,12 +128,53 @@ public class HeaderColoursCheck {
         section("5. A word the lexer does not know is not dimmed for it");
         // EXPIRED means absent in this window. A header it could not place is unremarkable, not absent,
         // and saying the second thing with the first thing's colour would be a different claim.
-        HBox unknown = (HBox) headerText.invoke(app, "zzqqx");
+        HBox unknown = (HBox) headerText.invoke(app, "zzqqx", null);
         boolean anyDim = unknown.getChildren().stream()
             .anyMatch(piece -> piece instanceof Text t && Theme.EXPIRED.get().equals(t.getFill()));
         check("an unrecognised header stays in ordinary ink", !anyDim);
 
-        section("6. A theme flip repaints them");
+        section("6. Painted against the statement's own class, not against every name in the model");
+        // WITHOUT A ROOT this is the flat set of every field name anywhere, which paints `country.name`
+        // whether or not Country has a `name`. The header has no `from` of its own to find one in, so
+        // it is handed the statement's -- and the colour then means what the pad above means by it.
+        WindowCheckSupport.set(view, "statement", statement);
+        WindowCheckSupport.set(view, "statementIsExecutable", true);
+        show.invoke(app, view, drawn);
+        HBox hop = (HBox) ((TableColumn<?, ?>) ((javafx.scene.control.TableView<?>) field(view, "table"))
+            .getColumns().get(2)).getGraphic();
+        check("a field reached through a hop is still a field", fill(hop, 2).equals(fieldInk));
+        // The group that started this: before the lexer descended into `.( … )`, everything inside was
+        // asked of Organization, so `continent` went plain while `name` passed by coincidence.
+        HBox group = (HBox) headerText.invoke(app, "country.(name,continent.name)", "Organization");
+        StringBuilder drew = new StringBuilder();
+        for (javafx.scene.Node piece : group.getChildren())
+            drew.append(((Text) piece).getFill().equals(fieldInk) ? "F" : ".");
+        check("every name in a `.( … )` group is coloured: " + drew, drew.indexOf(".") < 0
+              || drew.chars().filter(ch -> ch == 'F').count() == 4);
+        boolean allFields = group.getChildren().stream()
+            .filter(piece -> !((Text) piece).getText().matches("[.,()]+"))
+            .allMatch(piece -> ((Text) piece).getFill().equals(fieldInk));
+        check("including the one past the comma, which used to go plain", allFields);
+        // THROUGH show(), not by calling the painter with a root chosen here: the thing being asserted
+        // is that paintHeaders FINDS one. `name` is a field name somewhere in the model, so the flat
+        // set colours `zzqqx.name` happily; only a root can say Organization has no `zzqqx` to hang it
+        // off, and that once a hop fails the rest of the path is plain too.
+        Object odd = resultType.getDeclaredMethod("withEntities", List.class).invoke(
+            resultType.getDeclaredConstructor(String[].class, List.class, String.class)
+                .newInstance(new Object[]{new String[]{"zzqqx.name"},
+                                          List.<String[]>of(new String[]{"-"}), "an odd header"}),
+            List.of());
+        check("it counts as a reading of fields, so it is painted at all",
+              (boolean) call(odd, "fieldHeaders"));
+        show.invoke(app, view, odd);
+        HBox wrong = (HBox) ((TableColumn<?, ?>) ((javafx.scene.control.TableView<?>) field(view, "table"))
+            .getColumns().get(0)).getGraphic();
+        boolean anyField = wrong.getChildren().stream()
+            .anyMatch(piece -> ((Text) piece).getFill().equals(fieldInk));
+        check("a path off a name the class has not got is plain at every hop", !anyField);
+        WindowCheckSupport.set(view, "statement", "");
+
+        section("7. A theme flip repaints them");
         show.invoke(app, view, drawn);
         HBox before = (HBox) ((TableColumn<?, ?>) ((javafx.scene.control.TableView<?>) field(view, "table"))
             .getColumns().get(1)).getGraphic();

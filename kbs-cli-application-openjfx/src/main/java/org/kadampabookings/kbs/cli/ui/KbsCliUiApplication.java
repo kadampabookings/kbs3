@@ -11336,6 +11336,15 @@ public final class KbsCliUiApplication extends Application {
         Result result = view.shown;
         if (result == null)
             return;
+        // THE SAME ROOT THE PAD ABOVE USES, found from the same statement. Without one a header is
+        // lexed against the flat set of every field name in the model, which colours `country.name`
+        // whether or not Country has a `name` -- the old over-colouring, kept as the fallback for a
+        // statement whose scope cannot be told (an alias, two froms). Asking for the root is what
+        // makes the header's colour mean the same thing as the statement's.
+        String root = result.fieldHeaders() && view.statementIsExecutable
+                      ? dev.webfx.stack.db.query.cli.DqlColouring.rootClassOf(view.statement,
+                                                                             headerWords())
+                      : null;
         List<? extends TableColumn<String[], ?>> columns = view.table.getColumns();
         for (int c = 0; c < columns.size() && c < result.headers.length; c++) {
             TableColumn<String[], ?> column = columns.get(c);
@@ -11347,7 +11356,7 @@ public final class KbsCliUiApplication extends Application {
             // Text AND graphic would draw both. The header string stays reachable on the result, which
             // is where a repaint reads it from.
             column.setText(null);
-            column.setGraphic(headerText(result.headers[c]));
+            column.setGraphic(headerText(result.headers[c], root));
         }
     }
 
@@ -11362,7 +11371,7 @@ public final class KbsCliUiApplication extends Application {
      * <p>An HBox for the reason {@link #preview} gives at length: a TextFlow wraps, and asked how tall
      * it wants to be inside a header it answers for a paragraph.
      */
-    private javafx.scene.Node headerText(String header) {
+    private javafx.scene.Node headerText(String header, String root) {
         HBox flow = new HBox();
         // CENTRE, because that is where a header already sits. The label stretches this box to the
         // column's width, so CENTER_LEFT -- right for a cell, and what this was -- shunted every
@@ -11371,7 +11380,7 @@ public final class KbsCliUiApplication extends Application {
         flow.setAlignment(Pos.CENTER);
         Theme.Syntax palette = Theme.syntax();
         int at = 0;
-        for (dev.webfx.stack.db.query.cli.DqlColouring.Span span : headerSpans(header)) {
+        for (dev.webfx.stack.db.query.cli.DqlColouring.Span span : headerSpans(header, root)) {
             if (span.start() > at)
                 flow.getChildren().add(gap(header.substring(at, span.start())));
             flow.getChildren().add(piece(header.substring(span.start(), span.end()),
@@ -11421,15 +11430,23 @@ public final class KbsCliUiApplication extends Application {
     private dev.webfx.stack.db.query.cli.DqlColouring.Vocabulary headerWords =
         dev.webfx.stack.db.query.cli.DqlColouring.Vocabulary.EMPTY;
 
-    private java.util.List<dev.webfx.stack.db.query.cli.DqlColouring.Span> headerSpans(String header) {
+    private dev.webfx.stack.db.query.cli.DqlColouring.Vocabulary headerWords() {
+        if (headerWords.classNames().isEmpty()) {
+            var read = dev.webfx.stack.db.query.cli.DqlColouring.Vocabulary
+                .of(org.kadampabookings.kbs.cli.config.KbsDataSource.ID);
+            if (!read.classNames().isEmpty())
+                headerWords = read;
+        }
+        return headerWords;
+    }
+
+    private java.util.List<dev.webfx.stack.db.query.cli.DqlColouring.Span> headerSpans(String header,
+                                                                                      String root) {
         try {
-            if (headerWords.classNames().isEmpty()) {
-                var read = dev.webfx.stack.db.query.cli.DqlColouring.Vocabulary
-                    .of(org.kadampabookings.kbs.cli.config.KbsDataSource.ID);
-                if (!read.classNames().isEmpty())
-                    headerWords = read;
-            }
-            return dev.webfx.stack.db.query.cli.DqlColouring.spans(header, headerWords);
+            // A HEADER HAS NO `from` OF ITS OWN, so the root cannot be found from the header -- it is
+            // the statement's, handed down by paintHeaders. Null is the flat colouring, not none.
+            return dev.webfx.stack.db.query.cli.DqlColouring
+                .spans(header, headerWords(), false, root);
         } catch (Exception cannotLex) {
             // A header this tool cannot lex is drawn plain, which is what it would have been anyway.
             return java.util.List.of();

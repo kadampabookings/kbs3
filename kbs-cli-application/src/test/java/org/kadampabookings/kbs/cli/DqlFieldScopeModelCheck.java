@@ -58,6 +58,21 @@ public class DqlFieldScopeModelCheck {
         check("while a plain column points nowhere, and says so instead of throwing",
               words.schema().targetOf("DocumentLine", "siteOrd") == null);
 
+        section("The statement from the window, with its `.( … )` group");
+        // THE REPORTED CASE, against the real model and not a fixture. `continent.name` came out white
+        // beside an amber `name` -- and the amber was the misleading half: Organization has a `name`
+        // of its own, so the group resolved against the ROOT and the first item passed by coincidence.
+        // Both are Country's. If this line ever goes plain again, the group scope has been lost.
+        paints("every name inside the group is Country's, not Organization's",
+               "select country.(name, continent.name) from Organization", words,
+               "KKKKKK FFFFFFF..FFFF. FFFFFFFFF.FFFF. KKKK CCCCCCCCCCCC");
+        check("because the model really does hop that way: Organization.country → Country",
+              "Country".equals(words.schema().targetOf("Organization", "country")));
+        check("and Country.continent → Continent",
+              "Continent".equals(words.schema().targetOf("Country", "continent")));
+        check("while Organization has no `continent` of its own, which is what made it visible",
+              !words.schema().hasField("Organization", "continent"));
+
         section("The real model does not make the colourer bolder than it is");
         check("a subquery is still two scopes",
               DqlColouring.rootClassOf("select (select count(1) from AllocationRule) from Book", words) == null);
