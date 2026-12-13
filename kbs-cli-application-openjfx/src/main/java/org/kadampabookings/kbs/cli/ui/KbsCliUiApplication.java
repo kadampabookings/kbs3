@@ -12324,7 +12324,7 @@ public final class KbsCliUiApplication extends Application {
                 // AN OBJECT PREVIEWS ITSELF, in parts, because a preview is made of the same two kinds
                 // of name the rest of this window colours: fields and classes. Written as one flat
                 // string it would be the only place where `name` stopped looking like a field.
-                setGraphic(object ? preview(twig) : null);
+                setGraphic(object ? preview(view, rowOf(this), twig) : null);
                 setText(object || nothing ? null : treeReads(view, this, twig));
                 // A value that NAMES an entity is written as one, in the class colour: `Country 77` is
                 // not a string that happens to start with a word. An empty answer is dimmed, because
@@ -12419,6 +12419,25 @@ public final class KbsCliUiApplication extends Application {
     }
 
     /**
+     * What a scalar inside a preview reads while a change waits on it, or null when none does.
+     *
+     * <p>Quoted as {@link dev.webfx.stack.db.query.cli.DqlEntityTree.Node#preview()} quotes it, and
+     * for its reason: in a preview there is no room to say whether a value is empty, zero or absent,
+     * so a text value wears quotes and the others do not. Whether it IS text is asked of the session,
+     * which resolved the field to parse the value in the first place -- not inferred from what is
+     * stored, which for a null says nothing about the column's type.
+     */
+    private static String pendingText(ResultView view, int row,
+                                      dev.webfx.stack.db.query.cli.DqlEntityTree.Node scalar) {
+        dev.webfx.stack.db.query.cli.DqlEntityEdit session = sessionOf(view.shown);
+        if (session == null || row < 0 || scalar == null)
+            return null;
+        String changed = session.changedText(row, scalar.path());
+        return changed == null ? null
+             : session.textual(scalar.path()) ? "'" + changed + "'" : changed;
+    }
+
+    /**
      * One object's preview, drawn in the same colours its fields would be drawn in if opened.
      *
      * <p>Built from {@code previewed()} and nothing else, so what this shows and what
@@ -12426,7 +12445,7 @@ public final class KbsCliUiApplication extends Application {
      * agreeing, which is the only thing that stops a coloured rendering and a textual one drifting
      * apart until the one nobody looks at is wrong.
      */
-    private HBox preview(dev.webfx.stack.db.query.cli.DqlEntityTree.Node twig) {
+    private HBox preview(ResultView view, int row, dev.webfx.stack.db.query.cli.DqlEntityTree.Node twig) {
         Theme.Syntax palette = Theme.syntax();
         // AN HBOX AND NOT A TEXTFLOW, which is what this was until a row came out five hundred pixels
         // tall. A TextFlow WRAPS: asked how tall it would like to be, it answers for the width it is
@@ -12443,11 +12462,19 @@ public final class KbsCliUiApplication extends Application {
             first = false;
             flow.getChildren().add(piece(scalar.label(), palette.field(), true));
             flow.getChildren().add(piece(": ", Theme.INK.get(), false));
+            // A CHANGE WAITING ON ONE OF THESE FIELDS IS SHOWN HERE TOO. A preview is the folded-up
+            // form of the lines underneath it, and those read changedText already (see treeReads):
+            // showing the stored value here meant the same field read two ways in one window
+            // depending on whether its row happened to be open. It is the more misleading of the
+            // two positions, since a folded row is the one a reader is NOT looking closely at.
+            String waiting = pendingText(view, row, scalar);
             // The same rule one line deeper: inside a preview a value is still a value, and the
             // grid's own group cell (groupBox) has always drawn it plain and bold. Only the
             // punctuation between them stays quiet.
-            flow.getChildren().add(piece(scalar.preview(),
-                                         scalar.empty() ? Theme.EXPIRED.get() : Theme.plain(), true));
+            flow.getChildren().add(piece(waiting != null ? waiting : scalar.preview(),
+                // Dimmed for an EMPTY value -- but a field that was empty and now holds something
+                // typed is no longer empty, and dimming it would say the change had not taken.
+                waiting == null && scalar.empty() ? Theme.EXPIRED.get() : Theme.plain(), true));
         }
         if (twig.previewTruncated())
             flow.getChildren().add(piece(first ? "…" : ", …", Theme.EXPIRED.get(), false));

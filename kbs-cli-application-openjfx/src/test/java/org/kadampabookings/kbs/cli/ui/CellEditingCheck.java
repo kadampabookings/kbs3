@@ -544,6 +544,96 @@ public final class CellEditingCheck {
         for (int c = 0; c < grid.getColumns().size(); c++)
             check("column " + c + " of the raw reading is not editable",
                   !grid.getColumns().get(c).isEditable());
+
+        section("A folded row reads what its own lines read");
+        // The shape that showed this up: two organisations pointing at ONE country. Editing the
+        // country's name updated both rows' name LINES -- one entity, seen twice -- while both
+        // rows' folded previews went on showing what the server holds. The folded row is the one
+        // a reader is not looking closely at, which makes it the worse of the two places to be
+        // out of date.
+        // The id columns are the reading's own, not asked for here: a row carries its key and each
+        // link carries the key of what it reaches, so four columns answer a two-field statement.
+        String linked = "select name,country.name from Organization";
+        QueryResultBuilder joined = QueryResultBuilder.create(2, 4);
+        joined.setValue(0, 0, 127); joined.setValue(0, 1, "A Centre");
+        joined.setValue(0, 2, 77); joined.setValue(0, 3, "United Kingdom");
+        joined.setValue(1, 0, 156); joined.setValue(1, 1, "B Centre");
+        joined.setValue(1, 2, 77); joined.setValue(1, 3, "United Kingdom");
+        var joinedRows = joined.build();
+        Object linkedDrawn = both.invoke(app, new DqlResult(joinedRows), linked,
+            DqlEntityTable.of(org.kadampabookings.kbs.cli.config.KbsDataSource.ID, linked, joinedRows, false), false, "");
+        show.invoke(app, view, linkedDrawn);
+        explore.invoke(app, view);
+        settle(stage);
+        for (TreeItem<DqlEntityTree.Node> root : tree.getRoot().getChildren()) {
+            root.setExpanded(true);
+            for (TreeItem<DqlEntityTree.Node> branch : root.getChildren())
+                branch.setExpanded(true);
+        }
+        settle(stage);
+        check("the folded country reads what the server holds: " + foldedCountry(tree),
+              foldedCountry(tree).contains("'United Kingdom'"));
+        TreeTableCell<?, ?> countryName = null;
+        for (javafx.scene.Node node : tree.lookupAll(".tree-table-cell"))
+            if (node instanceof TreeTableCell<?, ?> cell
+                && cell.getTableColumn() == tree.getColumns().get(1)
+                && "United Kingdom".equals(cell.getText()))
+                countryName = cell;
+        check("the country's name line was found", countryName != null);
+        if (countryName != null) {
+            countryName.startEdit();
+            ((TextField) countryName.getGraphic()).setText("United Kingdom2");
+            ((TreeTableCell<Object, Object>) countryName).commitEdit(countryName.getItem());
+            settle(stage);
+            // COUNTED ACROSS THE GRAPH rather than read back off the cell that was typed into: a
+            // commit refreshes the tree, and the cell object that was edited may by then be drawing
+            // another line entirely. Both rows' name lines should read it, for the same reason both
+            // folded rows do -- it is one country.
+            int lines = 0;
+            for (javafx.scene.Node node : tree.lookupAll(".tree-table-cell"))
+                if (node instanceof TreeTableCell<?, ?> cell
+                    && cell.getTableColumn() == tree.getColumns().get(1)
+                    && "United Kingdom2".equals(cell.getText()))
+                    lines++;
+            check("both name lines read it, since it is one country: " + lines, lines == 2);
+            String folded = foldedCountry(tree);
+            check("and so does the folded row above it: " + folded,
+                  folded.contains("United Kingdom2"));
+            check("quoted as the preview quotes a text value, not bare",
+                  folded.contains("'United Kingdom2'"));
+            check("with nothing left reading the old value: " + folded,
+                  !folded.contains("'United Kingdom'"));
+            // ONE ENTITY SEEN TWICE. Both organisations point at country 77, so both folded rows
+            // have to move -- the same reason both name lines did.
+            int moved = 0;
+            for (String each : foldedCountries(tree))
+                if (each.contains("'United Kingdom2'"))
+                    moved++;
+            check("both rows' folded previews moved, since it is one country: " + moved, moved == 2);
+        }
+    }
+
+    /** The first folded country preview, read as the text its pieces spell. */
+    private static String foldedCountry(TreeTableView<DqlEntityTree.Node> tree) {
+        java.util.List<String> all = foldedCountries(tree);
+        return all.isEmpty() ? "" : all.get(0);
+    }
+
+    /** Every folded country preview in the graph, each as one string. */
+    private static java.util.List<String> foldedCountries(TreeTableView<DqlEntityTree.Node> tree) {
+        java.util.List<String> said = new java.util.ArrayList<>();
+        for (javafx.scene.Node node : tree.lookupAll(".tree-table-cell"))
+            if (node instanceof TreeTableCell<?, ?> cell
+                && cell.getTableColumn() == tree.getColumns().get(1)
+                && cell.getItem() instanceof DqlEntityTree.Node twig && "country".equals(twig.label())
+                && cell.getGraphic() instanceof javafx.scene.layout.HBox box) {
+                StringBuilder reading = new StringBuilder();
+                for (javafx.scene.Node piece : box.getChildren())
+                    if (piece instanceof javafx.scene.text.Text run)
+                        reading.append(run.getText());
+                said.add(reading.toString());
+            }
+        return said;
     }
 
     /** The session behind a drawn reading. */
