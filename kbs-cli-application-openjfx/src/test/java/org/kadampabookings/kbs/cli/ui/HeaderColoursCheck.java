@@ -1,0 +1,158 @@
+package org.kadampabookings.kbs.cli.ui;
+
+import dev.webfx.stack.db.query.QueryResultBuilder;
+import dev.webfx.stack.db.query.cli.DqlEntityTable;
+import dev.webfx.stack.db.query.cli.DqlResult;
+import javafx.scene.Node;
+import javafx.geometry.Pos;
+import javafx.scene.control.TableColumn;
+import javafx.scene.layout.HBox;
+import javafx.scene.paint.Color;
+import javafx.scene.text.Text;
+import javafx.stage.Stage;
+
+import java.lang.reflect.Method;
+import java.util.List;
+
+import static org.kadampabookings.kbs.cli.ui.WindowCheckSupport.call;
+import static org.kadampabookings.kbs.cli.ui.WindowCheckSupport.check;
+import static org.kadampabookings.kbs.cli.ui.WindowCheckSupport.field;
+import static org.kadampabookings.kbs.cli.ui.WindowCheckSupport.section;
+
+/**
+ * Column headers painted as the fields they are — and NOT painted where they are not fields.
+ *
+ * <h3>Why this check exists</h3>
+ *
+ * <p>Because a colour in this window is a claim about what a word IS, and the same word means
+ * different things in the two readings of one answer. In the drawn reading {@code id} is the field
+ * the statement asked for; in the raw reading beside it, {@code id} is a column the server named.
+ * Painting both the same teal would say they are the same thing, one table apart, and the whole
+ * point of keeping both readings is that they are not.
+ *
+ * <p>So the assertions here are mostly about restraint: what is left alone. A plan's headers, a
+ * receipt's {@code rows changed}, the server's column names — all plain. Only the one reading whose
+ * headers came out of the statement is coloured, and it is coloured by the same lexer and the same
+ * palette as the statement sitting directly above it.
+ *
+ * @author Claude Code
+ */
+public class HeaderColoursCheck {
+
+    public static void main(String[] args) {
+        WindowCheckSupport.run("HeaderColoursCheck", HeaderColoursCheck::checks);
+    }
+
+    private static void checks() throws Exception {
+        KbsCliUiApplication app = new KbsCliUiApplication();
+        Stage stage = new Stage();
+        app.start(stage);
+        stage.show();
+
+        Class<?> resultType = Class.forName("org.kadampabookings.kbs.cli.ui.KbsCliUiApplication$Result");
+        Class<?> viewType = Class.forName("org.kadampabookings.kbs.cli.ui.KbsCliUiApplication$ResultView");
+        Method both = KbsCliUiApplication.class.getDeclaredMethod("bothReadings", DqlResult.class,
+            DqlEntityTable.Table.class, boolean.class, String.class);
+        Method show = KbsCliUiApplication.class.getDeclaredMethod("show", viewType, resultType);
+        Method headerText = KbsCliUiApplication.class.getDeclaredMethod("headerText", String.class);
+        for (Method m : new Method[]{both, show, headerText}) m.setAccessible(true);
+
+        QueryResultBuilder sent = QueryResultBuilder.create(1, 3);
+        sent.setValue(0, 0, 242);
+        sent.setValue(0, 1, "A Centre");
+        sent.setValue(0, 2, "United Kingdom");
+        var rows = sent.build();
+        String statement = "select id,name,country.name from Organization";
+        DqlEntityTable.Table entities = DqlEntityTable.of(
+            org.kadampabookings.kbs.cli.config.KbsDataSource.ID, statement, rows, false);
+        Object view = call(app, "targetView", false);
+        Object drawn = both.invoke(app, new DqlResult(rows), entities, false, "");
+
+        section("1. Only one reading has headers that are fields at all");
+        check("the drawn one does", (boolean) call(drawn, "fieldHeaders"));
+        Object raw = call(drawn, "alternate");
+        check("the raw one does not — those are the server's column names",
+              raw != null && !(boolean) call(raw, "fieldHeaders"));
+
+        section("2. The drawn reading's headers are lexed and coloured");
+        show.invoke(app, view, drawn);
+        List<?> columns = (List<?>) ((javafx.scene.control.TableView<?>) field(view, "table")).getColumns();
+        check("there is a column for each field asked for: " + columns.size(), columns.size() == 3);
+        Color fieldInk = Theme.syntax().field();
+        for (Object each : columns) {
+            TableColumn<?, ?> column = (TableColumn<?, ?>) each;
+            // Text AND graphic would draw the header twice.
+            check("a painted header carries no plain text of its own", column.getText() == null);
+            check("it is drawn instead", column.getGraphic() instanceof HBox);
+        }
+        HBox path = (HBox) ((TableColumn<?, ?>) columns.get(2)).getGraphic();
+        // A header sits in the middle of its column whether it is painted or plain. Asserted because
+        // the box is stretched to the column's width, so the alignment that is right for a CELL quietly
+        // left-aligns a header, and only the two readings side by side show it.
+        check("a painted header sits where a plain one sits", path.getAlignment() == Pos.CENTER);
+        check("a dotted path is three pieces, not one string: " + path.getChildren().size(),
+              path.getChildren().size() == 3);
+        check("the field before the dot is in the field colour",
+              fill(path, 0).equals(fieldInk) && said(path, 0).equals("country"));
+        // Punctuation joining two names, dimmed as the explorer dims the dot in `country · Country 77`.
+        check("the dot between them is dimmed", said(path, 1).equals(".")
+              && fill(path, 1).equals(Theme.EXPIRED.get()));
+        check("and the field after it is a field too",
+              fill(path, 2).equals(fieldInk) && said(path, 2).equals("name"));
+
+        section("3. The raw reading is left alone");
+        show.invoke(app, view, raw);
+        for (Object each : (List<?>) ((javafx.scene.control.TableView<?>) field(view, "table")).getColumns()) {
+            TableColumn<?, ?> column = (TableColumn<?, ?>) each;
+            // THE HONEST CASE. `id` is here too, and it is a column, not a field. Teal would say it was
+            // the same word as the one in the reading next door.
+            check("a server column name stays plain: " + column.getText(),
+                  column.getGraphic() == null && column.getText() != null);
+        }
+
+        section("4. So is everything that was never a reading of rows");
+        Object receipt = resultType
+            .getDeclaredConstructor(String[].class, List.class, String.class)
+            .newInstance(new Object[]{new String[]{"#", "rows changed", "statement"},
+                                       List.<String[]>of(new String[]{"1", "11483", "update …"}),
+                                       "a receipt"});
+        check("a write receipt's headers are labels this tool wrote, not fields",
+              !(boolean) call(receipt, "fieldHeaders"));
+        show.invoke(app, view, receipt);
+        TableColumn<?, ?> changed =
+            (TableColumn<?, ?>) ((javafx.scene.control.TableView<?>) field(view, "table")).getColumns().get(1);
+        check("so they are drawn as written: " + changed.getText(),
+              changed.getGraphic() == null && "rows changed".equals(changed.getText()));
+
+        section("5. A word the lexer does not know is not dimmed for it");
+        // EXPIRED means absent in this window. A header it could not place is unremarkable, not absent,
+        // and saying the second thing with the first thing's colour would be a different claim.
+        HBox unknown = (HBox) headerText.invoke(app, "zzqqx");
+        boolean anyDim = unknown.getChildren().stream()
+            .anyMatch(piece -> piece instanceof Text t && Theme.EXPIRED.get().equals(t.getFill()));
+        check("an unrecognised header stays in ordinary ink", !anyDim);
+
+        section("6. A theme flip repaints them");
+        show.invoke(app, view, drawn);
+        HBox before = (HBox) ((TableColumn<?, ?>) ((javafx.scene.control.TableView<?>) field(view, "table"))
+            .getColumns().get(1)).getGraphic();
+        Color was = fill(before, 0);
+        Theme.DARK.set(!Theme.DARK.get());
+        HBox after = (HBox) ((TableColumn<?, ?>) ((javafx.scene.control.TableView<?>) field(view, "table"))
+            .getColumns().get(1)).getGraphic();
+        // A header is painted ONCE. refresh() re-asks Theme for every cell and no header at all, so
+        // without a repaint the field colours above the rows stay in the palette the window just left.
+        check("the header follows the window into the other palette", !fill(after, 0).equals(was));
+        check("and it is the new palette's field colour", fill(after, 0).equals(Theme.syntax().field()));
+        Theme.DARK.set(!Theme.DARK.get());
+    }
+
+    private static String said(HBox flow, int at) {
+        return ((Text) flow.getChildren().get(at)).getText();
+    }
+
+    private static Color fill(HBox flow, int at) {
+        Node piece = flow.getChildren().get(at);
+        return (Color) ((Text) piece).getFill();
+    }
+}

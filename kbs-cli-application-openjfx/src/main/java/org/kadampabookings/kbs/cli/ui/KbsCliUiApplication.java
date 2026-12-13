@@ -1669,6 +1669,10 @@ public final class KbsCliUiApplication extends Application {
             for (javafx.scene.control.Tab each : results.getTabs())
                 if (each.getUserData() instanceof ResultView view) {
                     view.table.refresh();
+                    // A HEADER IS NOT A CELL: it is painted once and refresh() does not re-ask Theme
+                    // for it, so without this the field colours above the rows stay in the palette the
+                    // window just left.
+                    paintHeaders(view);
                     // Same reason, same fix: the tree paints a field's name from Theme at render time.
                     view.explorer.refresh();
                     // And the statement above it, which is painted from Theme exactly as the pad is.
@@ -10259,6 +10263,24 @@ public final class KbsCliUiApplication extends Application {
                  null);
         }
 
+        /**
+         * Whether {@link #headers} are DQL field paths, and not column names or labels.
+         *
+         * <p>TRUE FOR EXACTLY ONE KIND OF ANSWER: the drawn reading of a read, whose headers come from
+         * {@code entities.headers()} and are therefore what the statement asked for — {@code name},
+         * {@code country.(name, continent.name)}. Everything else in this window has headers that only
+         * LOOK like them. The raw reading's are the server's column names, where {@code id} is a
+         * column and not a field; a plan's, a write receipt's and a sweep's are labels this tool wrote
+         * ({@code #}, {@code rows changed}). Painting any of those as fields would be a claim about
+         * where the words came from, and it would be false.
+         *
+         * <p>Derived rather than stored because the pair of facts already says it and a third field
+         * could disagree with them: entities behind it, and not the raw reading of them.
+         */
+        boolean fieldHeaders() {
+            return entities != null && !rawReading;
+        }
+
         /** The same result, knowing the entities its rows were drawn from. */
         Result withEntities(java.util.List<dev.webfx.stack.db.query.cli.DqlEntityTree.Node> list) {
             return new Result(headers, rows, note, verdictColumn, iconColumn, icons, outcome,
@@ -10996,6 +11018,8 @@ public final class KbsCliUiApplication extends Application {
         table.getColumns().addAll(columns);
         table.getItems().addAll(result.rows);
         view.shown = result;
+        // AFTER shown is set, because that is what says whether these headers are fields at all.
+        paintHeaders(view);
         // The pair travels WITH the result, so a tab that has no second reading cannot inherit one from
         // whatever was in this tab before: every path through here sets it, and most set it to null.
         view.alternate = result.alternate();
@@ -11289,6 +11313,127 @@ public final class KbsCliUiApplication extends Application {
                                    piece(" · ", Theme.EXPIRED.get(), false, false),
                                    piece(twig.target(), palette.entity(), true, false));
         return named;
+    }
+
+    /**
+     * The column headers of a drawn reading, painted as the fields they are.
+     *
+     * <p>In that reading a header IS a field path — it is what the statement asked for — so it is
+     * painted by the same lexer and the same palette as the statement sitting directly above the
+     * table. The two agreeing is the point: a word is one colour in this window, wherever it appears.
+     *
+     * <p>ONLY THAT READING. {@link Result#fieldHeaders()} says which, and says why: the raw reading's
+     * headers are the server's column names, where {@code id} is a column that happens to be spelled
+     * like a field, and a plan's or a receipt's are labels this tool wrote. Run through the lexer they
+     * would come out coloured, and the colour would be a claim about their origin that is not true.
+     * Those keep their plain text.
+     *
+     * <p>Called from {@code show} and again on a theme flip, for the reason the flip handler gives
+     * about cells: a header is painted from Theme once, so unlike a cell it is not re-asked by
+     * {@code refresh()} and would otherwise keep the other theme's palette over the new background.
+     */
+    private void paintHeaders(ResultView view) {
+        Result result = view.shown;
+        if (result == null)
+            return;
+        List<? extends TableColumn<String[], ?>> columns = view.table.getColumns();
+        for (int c = 0; c < columns.size() && c < result.headers.length; c++) {
+            TableColumn<String[], ?> column = columns.get(c);
+            if (!result.fieldHeaders()) {
+                column.setGraphic(null);
+                column.setText(result.headers[c]);
+                continue;
+            }
+            // Text AND graphic would draw both. The header string stays reachable on the result, which
+            // is where a repaint reads it from.
+            column.setText(null);
+            column.setGraphic(headerText(result.headers[c]));
+        }
+    }
+
+    /**
+     * One header, lexed and coloured.
+     *
+     * <p>NO RED HERE, unlike the statement pad, which paints a refused class or field in the padlock's
+     * ink. A column that came back was read. Marking it refused would have the answer on screen
+     * contradicting itself, and the pad above already says whatever there is to say about the
+     * statement.
+     *
+     * <p>An HBox for the reason {@link #preview} gives at length: a TextFlow wraps, and asked how tall
+     * it wants to be inside a header it answers for a paragraph.
+     */
+    private javafx.scene.Node headerText(String header) {
+        HBox flow = new HBox();
+        // CENTRE, because that is where a header already sits. The label stretches this box to the
+        // column's width, so CENTER_LEFT -- right for a cell, and what this was -- shunted every
+        // painted header to the left edge while the plain ones beside it in the raw reading stayed
+        // centred. The two readings would then differ in a way that has nothing to do with colour.
+        flow.setAlignment(Pos.CENTER);
+        Theme.Syntax palette = Theme.syntax();
+        int at = 0;
+        for (dev.webfx.stack.db.query.cli.DqlColouring.Span span : headerSpans(header)) {
+            if (span.start() > at)
+                flow.getChildren().add(gap(header.substring(at, span.start())));
+            flow.getChildren().add(piece(header.substring(span.start(), span.end()),
+                                         colourOf(span.kind(), palette), true));
+            at = span.end();
+        }
+        if (at < header.length())
+            flow.getChildren().add(gap(header.substring(at)));
+        return flow;
+    }
+
+    /**
+     * What sits BETWEEN two names in a header, dimmed where it is punctuation and not where it is not.
+     *
+     * <p>The dot in {@code country.name} is punctuation joining two names, exactly as the one in
+     * {@link #named} is, and it is dimmed for the same reason. But EXPIRED means something in this
+     * window — a value that is absent — so a word the lexer did not recognise, an alias say, must not
+     * be dimmed just because it fell between spans. It stays in ordinary ink: unremarkable, which is
+     * the truth about it.
+     */
+    private javafx.scene.text.Text gap(String between) {
+        boolean punctuation = !between.isEmpty()
+                              && between.chars().allMatch(ch -> ".,()[] ".indexOf(ch) >= 0);
+        return piece(between, punctuation ? Theme.EXPIRED.get() : Theme.INK.get(), false);
+    }
+
+    /** The decorator's colour rule, minus the refusals — see {@link #headerText}. */
+    private static javafx.scene.paint.Color colourOf(dev.webfx.stack.db.query.cli.DqlColouring.Kind kind,
+                                                     Theme.Syntax palette) {
+        return switch (kind) {
+            case KEYWORD -> palette.keyword();
+            case CLASS -> palette.entity();
+            case FIELD -> palette.field();
+            case PARAMETER -> palette.parameter();
+            case COMMENT -> palette.comment();
+        };
+    }
+
+    /**
+     * The vocabulary headers are lexed against, settled once it has one.
+     *
+     * <p>Cached the way {@code DqlSyntaxDecorator} caches its own, and for the same reason: the domain
+     * model is not loaded when the window opens, and a vocabulary read before it is loaded is empty.
+     * Caching THAT would leave every header in this window colourless for the rest of the session,
+     * with nothing on screen to say why.
+     */
+    private dev.webfx.stack.db.query.cli.DqlColouring.Vocabulary headerWords =
+        dev.webfx.stack.db.query.cli.DqlColouring.Vocabulary.EMPTY;
+
+    private java.util.List<dev.webfx.stack.db.query.cli.DqlColouring.Span> headerSpans(String header) {
+        try {
+            if (headerWords.classNames().isEmpty()) {
+                var read = dev.webfx.stack.db.query.cli.DqlColouring.Vocabulary
+                    .of(org.kadampabookings.kbs.cli.config.KbsDataSource.ID);
+                if (!read.classNames().isEmpty())
+                    headerWords = read;
+            }
+            return dev.webfx.stack.db.query.cli.DqlColouring.spans(header, headerWords);
+        } catch (Exception cannotLex) {
+            // A header this tool cannot lex is drawn plain, which is what it would have been anyway.
+            return java.util.List.of();
+        }
     }
 
     /** One coloured run of a composed cell. */
