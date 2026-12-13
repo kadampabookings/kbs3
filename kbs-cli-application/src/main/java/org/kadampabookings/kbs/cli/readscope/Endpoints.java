@@ -92,6 +92,86 @@ public final class Endpoints {
     public static final List<Endpoint> ENDPOINTS =
         List.of(CLAIMABLE_BOOKINGS, PUSH_SUBSCRIPTION_ID, LIVESTREAM_COUNTS, CART_PENDING_BOOKINGS);
 
+    // ---------------------------------------------------------------------------------------------------
+    // What each endpoint has to be given
+
+    /** What kind of thing a value is, which decides how a caller is asked for it. */
+    public enum Kind { TEXT, SECRET, FLAG, LIST }
+
+    /**
+     * One value an endpoint has to be given before it can be called.
+     *
+     * <p>{@code SECRET} marks the one that is a CREDENTIAL rather than a parameter. The cart uuid is
+     * what authorises the read-back -- it is the whole of the guest's claim to those bookings -- so the
+     * command line asks for it at a prompt rather than taking it as a word, where it would sit in the
+     * shell's history. Anything asking for it owes the same: never echoed, never saved with the call,
+     * never written into a favourite or a log.
+     */
+    public record Argument(String label, String hint, Kind kind) {
+        public boolean secret() {
+            return kind == Kind.SECRET;
+        }
+    }
+
+    /**
+     * The values {@code endpoint} must be given, in the order {@link #argumentFor} expects them.
+     *
+     * <p>Here rather than in the two callers, so the command line and the window cannot come to two
+     * opinions about what an endpoint takes -- and so that the day a fifth endpoint is added, there is
+     * one list to add it to.
+     */
+    public static List<Argument> argumentsOf(Endpoint endpoint) {
+        if (endpoint == CART_PENDING_BOOKINGS)
+            return List.of(
+                new Argument("Cart uuid", "from the booking's link — the credential, not a parameter", Kind.SECRET),
+                new Argument("Event id", "the event the bookings belong to", Kind.TEXT),
+                new Argument("Include cancelled", "the server's includeCancelled flag", Kind.FLAG),
+                new Argument("Document ids", "one or more, separated by commas", Kind.LIST));
+        if (endpoint == CLAIMABLE_BOOKINGS)
+            return List.of(new Argument("Scope", "video | audio", Kind.TEXT));
+        if (endpoint == PUSH_SUBSCRIPTION_ID)
+            return List.of(new Argument("Endpoint URL", "the https:// endpoint of a push subscription", Kind.TEXT));
+        if (endpoint == LIVESTREAM_COUNTS)
+            return List.of(new Argument("Scheduled item id", "the livestream's scheduled item", Kind.TEXT));
+        return List.of();
+    }
+
+    /**
+     * What goes on the bus: the values in the shape the endpoint unpacks.
+     *
+     * <p>The cart endpoint's {@code Request} is {@code [cartUuid, eventId, includeCancelled, [ids…]]} and
+     * refuses anything else with {@link #INVALID_CART_REQUEST}; the other three take one value.
+     */
+    public static Object argumentFor(Endpoint endpoint, List<String> values) {
+        List<Argument> wanted = argumentsOf(endpoint);
+        if (values.size() != wanted.size())
+            throw new IllegalArgumentException(endpoint.name() + " takes " + wanted.size()
+                                               + ", given " + values.size());
+        if (endpoint == CART_PENDING_BOOKINGS) {
+            List<Object> ids = new ArrayList<>();
+            for (String id : values.get(3).split(","))
+                if (!id.isBlank())
+                    ids.add(typed(id.trim()));
+            return new Object[] { values.get(0), typed(values.get(1)),
+                                  Boolean.parseBoolean(values.get(2)), ids.toArray() };
+        }
+        return new Object[] { typed(values.get(0)) };
+    }
+
+    /**
+     * A word as the bus should carry it: a number as a number, true/false as a boolean, else text.
+     *
+     * <p>The distinction is the server's, not a nicety: {@code livestreamCounts} looks up a scheduled
+     * item by id, and the string "42" is not the number 42 to a bound parameter.
+     */
+    public static Object typed(String word) {
+        if (word.matches("-?\\d{1,18}"))
+            return Long.parseLong(word);
+        if (word.equals("true") || word.equals("false"))
+            return Boolean.parseBoolean(word);
+        return word;
+    }
+
     public static Endpoint byName(String name) {
         for (Endpoint endpoint : ENDPOINTS)
             if (endpoint.name().equals(name))

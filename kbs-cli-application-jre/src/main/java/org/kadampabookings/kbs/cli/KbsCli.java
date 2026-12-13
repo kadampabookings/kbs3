@@ -4192,6 +4192,9 @@ public final class KbsCli {
                 : "Usage: call " + endpoint.name() + " <value> — " + endpoint.summary());
 
         return withCaller(parsed, slot, (kind, timeoutMillis) -> {
+            // THE SHAPE IS Endpoints', not this method's. The window asks for the same values at the
+            // same endpoint, and two places spelling out what cartPendingBookings unpacks is two places
+            // to get it wrong -- the server answers a wrong shape with one word, "Invalid".
             Object argument;
             if (cart) {
                 char[] secret = ConsolePrompt.readPassword("Cart uuid (from the booking's link): ");
@@ -4199,12 +4202,10 @@ public final class KbsCli {
                     throw new IllegalArgumentException("No cart uuid given.");
                 String cartUuid = new String(secret);
                 Arrays.fill(secret, '\0');
-                List<Object> ids = new ArrayList<>();
-                for (String id : words.get(2).split(","))
-                    ids.add(typedWord(id.trim()));
-                argument = new Object[] { cartUuid, typedWord(words.get(1)), false, ids.toArray() };
+                argument = Endpoints.argumentFor(endpoint,
+                    List.of(cartUuid, words.get(1), "false", words.get(2)));
             } else
-                argument = new Object[] { typedWord(words.get(1)) };
+                argument = Endpoints.argumentFor(endpoint, List.of(words.get(1)));
             System.out.println("endpoint " + endpoint.name() + " (" + endpoint.address() + ")");
             BusCallRunner.Outcome outcome = new BusCallRunner(timeoutMillis).call(endpoint.address(), argument);
             if (outcome.refused())

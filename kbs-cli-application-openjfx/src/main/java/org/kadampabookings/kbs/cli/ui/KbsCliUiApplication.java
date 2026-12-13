@@ -34,7 +34,9 @@ import dev.webfx.stack.db.query.cli.DomainModelDescription;
 import dev.webfx.stack.orm.domainmodel.DomainClass;
 import dev.webfx.stack.orm.domainmodel.DomainField;
 import org.kadampabookings.kbs.cli.analyze.DqlAnalyze;
+import dev.webfx.stack.db.query.cli.BusCallRunner;
 import org.kadampabookings.kbs.cli.readscope.ColumnRules;
+import org.kadampabookings.kbs.cli.readscope.Endpoints;
 import org.kadampabookings.kbs.cli.writescope.WriteColumnRules;
 import org.kadampabookings.kbs.cli.readscope.Invariant;
 import org.kadampabookings.kbs.cli.readscope.Probe;
@@ -343,6 +345,8 @@ public final class KbsCliUiApplication extends Application {
 
     /** The fourth view: the sweep, its diff and the census behind both. */
     private final ToggleButton sweepTool = new ToggleButton();
+    /** The rail's Endpoints tool: the calls this tool may make that are not statements. */
+    private final ToggleButton endpointsTool = new ToggleButton();
 
     /** The History tool: what has been run, by whom, against which server. */
     private final ToggleButton historyTool = new ToggleButton();
@@ -415,7 +419,14 @@ public final class KbsCliUiApplication extends Application {
 
     /** The two views, built once each and swapped in and out of the holder. */
     private javafx.scene.Node domainPanel, settingsPanel, probesPanel, sweepPanel, writePanel,
-                              writeSweepPanel;
+                              writeSweepPanel, endpointsPanel;
+
+    /** The Endpoints panel's parts: the allow-list, who a run would go out as, and what it found. */
+    private ListView<Endpoints.Endpoint> endpointList;
+    private ListView<String[]> endpointChecks;
+    private Label endpointsCaller, endpointsProgress, endpointsNote;
+    private final Button endpointsRun = new Button("Run checks");
+    private final Button endpointsCall = new Button("Call…");
 
     /** Read once, written at several different moments — see {@link WindowLayout#saveDarkMode}. */
     private final WindowLayout layout = new WindowLayout(Path.of("conf"));
@@ -1678,6 +1689,7 @@ public final class KbsCliUiApplication extends Application {
         // every row and scrolls nothing, which on a run with a hundred quiet lines is a panel
         // that cannot be read at all. The list scrolls itself; the rest of the view is short.
         sweepPanel = buildSweepPanel();
+        endpointsPanel = buildEndpointsPanel();
         writePanel = scrollable(buildWritePanel());
         writeSweepPanel = scrollable(buildWriteSweepPanel());
         scopeTabs = buildScopeTabs();
@@ -3136,6 +3148,7 @@ public final class KbsCliUiApplication extends Application {
         sweepTool.setOnAction(event -> chooseTool(root, answerSplit, openSweepTab));
         historyTool.setOnAction(event -> chooseTool(root, answerSplit, PANEL_HISTORY));
         savedTool.setOnAction(event -> chooseTool(root, answerSplit, PANEL_SAVED));
+        endpointsTool.setOnAction(event -> chooseTool(root, answerSplit, PANEL_ENDPOINTS));
         settingsTool.setOnAction(event -> chooseTool(root, answerSplit, PANEL_SETTINGS));
         hideBrowser.setOnAction(event ->
             setBrowserShowing(root, browser, answerSplit, layout, false));
@@ -5005,6 +5018,445 @@ public final class KbsCliUiApplication extends Application {
         }
         cache.put(entity, id);
         return id;
+    }
+
+    /** True while a run of the endpoint checks is in flight — one at a time, as the sweeps are. */
+    private boolean endpointsRunning;
+
+    /**
+     * Calls every check that has something to say about this caller, and judges each answer.
+     *
+     * <p>ON ONE CONNECTION, inside {@link #asCaller}, as the sweeps are: each check signs in on the
+     * connection it is given, and two runs at once would let one check be answered as the other run's
+     * caller — a wrong verdict in a tool whose whole output is "what does THIS caller get".
+     *
+     * <p>The run holds the kind it started with. The picker above can move while the calls are in
+     * flight, and a verdict judged against the expectation for a caller the window has since stopped
+     * being is worse than no verdict: it reads as an answer to a question nobody asked.
+     */
+    private void runEndpointChecks() {
+        if (endpointsRunning || sweepRunning || scenarioRunning) {
+            endpointsProgress.setText("✖ Another run is in flight. One at a time: they share a"
+                                      + " connection, and a call answered as the other run's caller"
+                                      + " would be judged against the wrong expectation.");
+            return;
+        }
+        Endpoints.CallerKind kind;
+        try {
+            kind = callerKind();
+        } catch (RuntimeException | java.io.IOException noSession) {
+            endpointsProgress.setText("✖ " + noSession.getMessage());
+            return;
+        }
+        List<Endpoints.EndpointCheck> asking = new ArrayList<>();
+        for (Endpoints.EndpointCheck check : Endpoints.checks())
+            if (check.expectationFor(kind) != null)
+                asking.add(check);
+        if (asking.isEmpty()) {
+            endpointsProgress.setText("✖ No check declares anything for that caller.");
+            return;
+        }
+        endpointsRunning = true;
+        endpointsRun.setDisable(true);
+        endpointChecks.getItems().clear();
+        endpointsProgress.setText(callingAs(kind) + ": " + asking.size() + " checks…");
+        long timeout = timeoutMillis;
+        Thread worker = new Thread(() -> {
+            List<String[]> rows = new ArrayList<>();
+            int[] tally = {0, 0};      // held, violated
+            String failure = null;
+            try {
+                asCaller(() -> {
+                    BusCallRunner runner = new BusCallRunner(timeout);
+                    for (Endpoints.EndpointCheck check : asking) {
+                        Endpoints.Expect expect = check.expectationFor(kind);
+                        BusCallRunner.Outcome outcome =
+                            runner.call(check.endpoint().address(), check.argument().get());
+                        String problem = expect.judge(outcome);
+                        if (problem == null) {
+                            tally[0]++;
+                            rows.add(new String[]{"✓", check.name(), expect.description()});
+                        } else {
+                            tally[1]++;
+                            rows.add(new String[]{"✗", check.name(),
+                                                  "expected " + expect.description() + "; " + problem});
+                        }
+                    }
+                    return null;
+                });
+            } catch (Exception broke) {
+                failure = broke.getMessage() == null ? broke.toString() : broke.getMessage();
+            }
+            String couldNotRun = failure;
+            javafx.application.Platform.runLater(() -> {
+                endpointChecks.getItems().setAll(rows);
+                endpointsRunning = false;
+                endpointsRun.setDisable(false);
+                if (couldNotRun != null)
+                    // THE ROWS STAY. A run that broke half way has still answered the checks it got
+                    // through, and throwing them away would hide a violation behind a failure.
+                    endpointsProgress.setText("✖ " + couldNotRun
+                        + (rows.isEmpty() ? "" : " (" + rows.size() + " asked before it stopped)"));
+                else
+                    endpointsProgress.setText(tally[1] == 0
+                        ? tally[0] + " held — " + callingAs(kind).toLowerCase(java.util.Locale.ROOT)
+                        : "✖ " + tally[1] + " VIOLATED, " + tally[0] + " held — "
+                          + callingAs(kind).toLowerCase(java.util.Locale.ROOT));
+            });
+        }, "endpoint-checks");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    /**
+     * The endpoints this tool may call, what each must answer, and a run that asks.
+     *
+     * <h3>Why a panel of its own</h3>
+     *
+     * <p>Every other measuring tool on the rail asks what a client STATEMENT may do: the probes, the
+     * sweep, the write sweep. These four are not statements. They run as the SERVER behind their own
+     * guards -- a guest's read-back of the cart it has just submitted, a member's claimable recordings,
+     * a device's push row, a livestream's support counts -- so no probe can see them, and what they
+     * answer to whom was until now only askable from the terminal.
+     *
+     * <h3>The list is an allow-list, and that is the point</h3>
+     *
+     * <p>A bus address is an operation and the next one along may write, so {@code Endpoints.ENDPOINTS}
+     * is the whole set this tool will call. The panel draws that list rather than offering a box to type
+     * an address into: a window that called whatever it was given would turn a read-scope tool into a
+     * way to run any operation as a signed-in caller.
+     *
+     * <h3>What a check expects depends on who is asking</h3>
+     *
+     * <p>Each check declares an expectation PER KIND of caller -- member, guest, nobody -- and a kind it
+     * says nothing about is not run as that kind. So the panel names the kind the window currently is,
+     * above the button: without it a reader would see nine checks and a run of six and have no way to
+     * tell which six, or why.
+     */
+    private javafx.scene.Node buildEndpointsPanel() {
+        Label title = new Label("The calls this tool may make to the server, and what each must answer");
+        title.setWrapText(true);
+        // AND ITS OWN HEIGHT. A wrapped Label in a VBox short of room shrinks towards its minimum,
+        // which is one ellipsised line -- the trap the sweep panel's progress bar documents, in its
+        // other form. The note below already carried this line; the title did not, and showed "…".
+        title.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
+        title.setStyle("-fx-font-weight: bold;");
+
+        endpointsNote = new Label("These four run AS THE SERVER behind their own guards, which is why no"
+            + " probe sees them: the probes ask what a client statement may read, and an endpoint is not"
+            + " a statement. The list is an allow-list on purpose — a bus address is an operation, and"
+            + " the next one along may write.\n\nA check asserts either the server's exact refusal"
+            + " sentence or a reply of the declared SHAPE: the keys it may carry and nothing else, which"
+            + " is how \"no amounts\", \"no persons\" and \"no e-mail\" are held.");
+        endpointsNote.setWrapText(true);
+        endpointsNote.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
+
+        endpointList = new ListView<>();
+        endpointList.getItems().setAll(Endpoints.ENDPOINTS);
+        endpointList.setCellFactory(list -> new ListCell<>() {
+            @Override
+            protected void updateItem(Endpoints.Endpoint endpoint, boolean empty) {
+                super.updateItem(endpoint, empty);
+                if (empty || endpoint == null) {
+                    setText(null);
+                    setGraphic(null);
+                    return;
+                }
+                Label name = new Label(endpoint.name());
+                name.setStyle("-fx-font-weight: bold; -fx-text-fill: "
+                              + Theme.css(Theme.syntax().entity()) + ";");
+                Label address = new Label(endpoint.address());
+                address.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+                Label says = new Label(endpoint.summary());
+                says.setWrapText(true);
+                says.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+                // WRAPPED TO THE LIST, not to a number. A fixed width is wrong the moment the panel is
+                // dragged wider, and a cell with no width at all lays its label out on one line and
+                // scrolls the rest of the sentence off the side -- which is what the first version did.
+                says.maxWidthProperty().bind(endpointList.widthProperty().subtract(34));
+                address.maxWidthProperty().bind(endpointList.widthProperty().subtract(34));
+                VBox lines = new VBox(1, name, address, says);
+                lines.setPadding(new Insets(3, 0, 3, 0));
+                setText(null);
+                setGraphic(lines);
+            }
+        });
+        // FOUR ROWS OF THREE LINES. The list is the allow-list, and an allow-list a reader has to
+        // scroll to see the end of is one they can believe has more in it than it has.
+        endpointList.setPrefHeight(310);
+        endpointList.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
+        endpointList.setPlaceholder(new Label("No endpoints."));
+
+        endpointsCaller = new Label();
+        endpointsCaller.setWrapText(true);
+        endpointsCaller.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
+
+        endpointsRun.setOnAction(event -> runEndpointChecks());
+        endpointsCall.setOnAction(event -> callEndpoint(endpointList.getSelectionModel().getSelectedItem()));
+        endpointsCall.setTooltip(new Tooltip("Call the selected endpoint with values you give, as the"
+            + " caller in the header, and show what comes back."));
+        // NOTHING SELECTED, NOTHING TO CALL. The button says which endpoint it would call by being
+        // reachable only from a chosen row: there is no name box, because the list IS the allow-list.
+        endpointsCall.disableProperty().bind(
+            endpointList.getSelectionModel().selectedItemProperty().isNull());
+        endpointList.setOnMouseClicked(clicked -> {
+            if (clicked.getClickCount() == 2)
+                callEndpoint(endpointList.getSelectionModel().getSelectedItem());
+        });
+        endpointsRun.setTooltip(new Tooltip("Call each endpoint as the caller in the header, and judge"
+            + " the answer against what the check declares for that kind of caller."));
+        endpointsProgress = new Label();
+        endpointsProgress.setWrapText(true);
+        endpointsProgress.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
+
+        endpointChecks = new ListView<>();
+        endpointChecks.setCellFactory(list -> new ListCell<>() {
+            @Override
+            protected void updateItem(String[] row, boolean empty) {
+                super.updateItem(row, empty);
+                if (empty || row == null) {
+                    setText(null);
+                    setGraphic(null);
+                    return;
+                }
+                javafx.scene.text.Text mark = new javafx.scene.text.Text(row[0] + " ");
+                mark.setFill("✓".equals(row[0]) ? Theme.goodMark()
+                             : "✗".equals(row[0]) ? Theme.badMark() : Theme.mutedMark());
+                mark.setStyle("-fx-font-weight: bold;");
+                javafx.scene.text.Text named = new javafx.scene.text.Text(row[1]);
+                named.setFill(Theme.plain());
+                named.setStyle("-fx-font-weight: bold;");
+                javafx.scene.text.TextFlow top = new javafx.scene.text.TextFlow(mark, named);
+                Label said = new Label(row[2]);
+                said.setWrapText(true);
+                said.maxWidthProperty().bind(endpointChecks.widthProperty().subtract(34));
+                said.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+                VBox lines = new VBox(2, top, said);
+                lines.setPadding(new Insets(3, 0, 3, 0));
+                setText(null);
+                setGraphic(lines);
+            }
+        });
+        endpointChecks.setPlaceholder(new Label("Nothing run yet."));
+        VBox.setVgrow(endpointChecks, javafx.scene.layout.Priority.ALWAYS);
+
+        VBox body = new VBox(8, title, endpointsNote, endpointList, endpointsCaller,
+                             new HBox(6, endpointsRun, endpointsCall), endpointsProgress, endpointChecks);
+        body.setPadding(new Insets(10));
+        showEndpointCaller();
+        return body;
+    }
+
+    /**
+     * Which kind of caller the endpoints' guards will see this window as.
+     *
+     * <p>The same three-way the terminal makes, and deliberately the same order: a window with no
+     * session is nobody, the cart-link slot is a guest, and anything else holds an account. Asked afresh
+     * every time rather than kept, because the picker in the header moves.
+     */
+    private Endpoints.CallerKind callerKind() throws java.io.IOException {
+        if (anonymousCaller)
+            return Endpoints.CallerKind.ANONYMOUS;
+        return VisibilityDeclaration.Arm.GUEST_USERNAME.equals(callerEntry().username())
+             ? Endpoints.CallerKind.GUEST : Endpoints.CallerKind.MEMBER;
+    }
+
+    /**
+     * Calls one endpoint with values the operator gives, and shows what the server answers.
+     *
+     * <h3>Why a dialog that stays open</h3>
+     *
+     * <p>Because the question is never asked once. "What does this caller get for scope=video" is
+     * followed by audio, and by the same call as somebody else — and a dialog that shut on every answer
+     * would make the operator retype the argument to ask the obvious next question. Call leaves it up,
+     * with the last reply underneath.
+     *
+     * <h3>The cart uuid is not a parameter</h3>
+     *
+     * <p>It is the whole of a guest's claim to those bookings: whoever holds it reads them. The command
+     * line asks for it at a prompt rather than as a word, to keep it out of shell history; this asks for
+     * it in a password field and clears it when the dialog closes. It is not saved with the call, does
+     * not reach the history file or a favourite, and is never echoed into the reply pane.
+     *
+     * <p>Nor is the REPLY saved. cartPendingBookings answers with bookings, claimableBookings with a
+     * person's documents: real answers about real people, which is the point of asking. They stay on
+     * screen for as long as the dialog is open and go no further.
+     */
+    private void callEndpoint(Endpoints.Endpoint endpoint) {
+        if (endpoint == null)
+            return;
+        Endpoints.CallerKind kind;
+        try {
+            kind = callerKind();
+        } catch (RuntimeException | java.io.IOException noCaller) {
+            // NO CALLER, NO CALL. callerEntry throws when the chosen slot holds no usable session, and
+            // reading it is an IO operation; either way the answer is the same and it is said where the
+            // run would have been reported, not in a second dialog on top of the one being opened.
+            endpointsProgress.setText("✖ " + noCaller.getMessage());
+            return;
+        }
+        callDialog(endpoint, kind).showAndWait();
+    }
+
+    /**
+     * The dialog {@link #callEndpoint} shows: built apart from the showing, so what it asks for can be
+     * read by a check without a modal window nobody is there to close.
+     */
+    private Alert callDialog(Endpoints.Endpoint endpoint, Endpoints.CallerKind kind) {
+        Alert ask = themedAlert(Alert.AlertType.INFORMATION);
+        ask.initOwner(stage);
+        ask.setTitle("Call " + endpoint.name());
+        ask.setHeaderText(endpoint.name() + " — " + callingAs(kind).toLowerCase(java.util.Locale.ROOT));
+        Label address = new Label(endpoint.address());
+        address.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+        javafx.scene.layout.GridPane grid = new javafx.scene.layout.GridPane();
+        grid.setHgap(8);
+        grid.setVgap(6);
+        // THE SECOND COLUMN TAKES THE SLACK. Without it the fields keep their preferred width and run
+        // off the side of a dialog sized to its labels: an endpoint URL is longer than any column count.
+        javafx.scene.layout.ColumnConstraints labels = new javafx.scene.layout.ColumnConstraints();
+        javafx.scene.layout.ColumnConstraints fields = new javafx.scene.layout.ColumnConstraints();
+        fields.setHgrow(Priority.ALWAYS);
+        fields.setFillWidth(true);
+        grid.getColumnConstraints().setAll(labels, fields);
+        java.util.List<Endpoints.Argument> wanted = Endpoints.argumentsOf(endpoint);
+        java.util.List<java.util.function.Supplier<String>> reads = new ArrayList<>();
+        java.util.List<javafx.scene.control.TextInputControl> typed = new ArrayList<>();
+        int row = 0;
+        for (Endpoints.Argument argument : wanted) {
+            Label name = new Label(argument.label());
+            javafx.scene.Node control;
+            switch (argument.kind()) {
+                case SECRET -> {
+                    javafx.scene.control.PasswordField secret = new javafx.scene.control.PasswordField();
+                    secret.setMaxWidth(Double.MAX_VALUE);
+                    typed.add(secret);
+                    reads.add(secret::getText);
+                    control = secret;
+                }
+                case FLAG -> {
+                    javafx.scene.control.CheckBox flag = new javafx.scene.control.CheckBox();
+                    flag.setStyle("-fx-mark-color: " + Theme.css(Theme.plain()) + ";"
+                                  + "-fx-mark-highlight-color: transparent;");
+                    reads.add(() -> String.valueOf(flag.isSelected()));
+                    control = flag;
+                }
+                default -> {
+                    TextField text = new TextField();
+                    text.setMaxWidth(Double.MAX_VALUE);
+                    typed.add(text);
+                    reads.add(text::getText);
+                    control = text;
+                }
+            }
+            Label hint = new Label(argument.hint());
+            hint.setStyle("-fx-text-fill: " + Theme.muted() + "; -fx-font-size: 11px;");
+            grid.add(name, 0, row);
+            grid.add(control, 1, row);
+            grid.add(hint, 1, row + 1);
+            row += 2;
+        }
+        javafx.scene.control.TextArea answered = new javafx.scene.control.TextArea();
+        answered.setEditable(false);
+        answered.setWrapText(true);
+        answered.setPrefRowCount(10);
+        answered.setPromptText("The reply appears here. It is not saved anywhere.");
+        // AND THE PROMPT IN THE THEME'S QUIET INK. Modena's own prompt colour is derived from the
+        // control's background for a LIGHT control; on this one it comes out barely above the panel.
+        answered.setStyle("-fx-font-family: monospace; -fx-font-size: 12px;"
+                          + "-fx-prompt-text-fill: " + Theme.muted() + ";");
+        Label state = new Label();
+        VBox body = new VBox(8, address, grid, state, answered);
+        body.setPadding(new Insets(4, 6, 0, 0));
+        ask.getDialogPane().setContent(body);
+        ask.getDialogPane().setPrefWidth(520);
+        ask.setResizable(true);
+        ButtonType call = new ButtonType("Call", javafx.scene.control.ButtonBar.ButtonData.APPLY);
+        ask.getButtonTypes().setAll(call, ButtonType.CLOSE);
+        Button caller = (Button) ask.getDialogPane().lookupButton(call);
+        caller.setDefaultButton(true);
+        // THE DIALOG STAYS. A DialogPane button closes the dialog unless the action is consumed, and
+        // this one is here to be pressed again with the next value.
+        caller.addEventFilter(javafx.event.ActionEvent.ACTION, pressed -> {
+            pressed.consume();
+            java.util.List<String> values = new ArrayList<>();
+            for (java.util.function.Supplier<String> each : reads)
+                values.add(each.get() == null ? "" : each.get());
+            caller.setDisable(true);
+            state.setText("Calling…");
+            state.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+            long timeout = timeoutMillis;
+            Thread worker = new Thread(() -> {
+                String mark, said;
+                try {
+                    Object argument = Endpoints.argumentFor(endpoint, values);
+                    BusCallRunner.Outcome outcome =
+                        asCaller(() -> new BusCallRunner(timeout).call(endpoint.address(), argument));
+                    mark = outcome.refused() ? "refused" : "answered";
+                    said = outcome.refused() ? outcome.refusal() : Endpoints.render(outcome.reply());
+                } catch (Exception failed) {
+                    mark = "failed";
+                    said = String.valueOf(failed.getMessage());
+                }
+                String markSaid = mark, text = said;
+                Platform.runLater(() -> {
+                    state.setText(markSaid.equals("answered") ? "answered" : markSaid);
+                    state.setStyle("-fx-text-fill: " + Theme.css(markSaid.equals("answered")
+                        ? Theme.goodMark() : Theme.badMark()) + ";");
+                    answered.setText(text);
+                    caller.setDisable(false);
+                });
+            }, "endpoint-call");
+            worker.setDaemon(true);
+            worker.start();
+        });
+        // THE CREDENTIAL DOES NOT OUTLIVE THE DIALOG, and neither does the answer. Nothing here is
+        // written to the history store or a favourite; clearing the fields is what is left to do, and
+        // it hangs off the dialog rather than off the line after showAndWait, so it still happens when
+        // the window is closed by the escape key or by the title bar.
+        ask.setOnHidden(gone -> {
+            for (javafx.scene.control.TextInputControl field : typed)
+                field.clear();
+            answered.clear();
+        });
+        return ask;
+    }
+
+    /**
+     * How a caller kind reads in a sentence.
+     *
+     * <p>{@code CallerKind.label()} is a word for a column -- "member", "guest", "anonymous" -- and a
+     * window that writes "as a anonymous" is a window somebody stops reading carefully.
+     */
+    private static String callingAs(Endpoints.CallerKind kind) {
+        return switch (kind) {
+            case MEMBER -> "Calling as a member";
+            case GUEST -> "Calling as a guest";
+            case ANONYMOUS -> "Calling with no session at all";
+        };
+    }
+
+    /** Says who the run would go out as, and how many of the checks have anything to say about them. */
+    private void showEndpointCaller() {
+        if (endpointsCaller == null)
+            return;
+        Endpoints.CallerKind kind;
+        try {
+            kind = callerKind();
+        } catch (RuntimeException | java.io.IOException noSession) {
+            endpointsCaller.setText("No caller: " + noSession.getMessage());
+            endpointsCaller.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+            endpointsRun.setDisable(true);
+            return;
+        }
+        int says = 0;
+        for (Endpoints.EndpointCheck check : Endpoints.checks())
+            if (check.expectationFor(kind) != null)
+                says++;
+        endpointsCaller.setText(callingAs(kind) + " — " + says + " of "
+            + Endpoints.checks().size() + " checks declare what that caller must get.");
+        endpointsCaller.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+        endpointsRun.setDisable(false);
     }
 
     private javafx.scene.Node buildSweepPanel() {
@@ -8054,7 +8506,12 @@ public final class KbsCliUiApplication extends Application {
                                        censusNote, censusLegend, censusMarksFor, sweepNote,
                                        sweepAgainst, sweepDeclaredNote,
                                        writeNote, writeRefusal, historyNote, savedNote,
-                                       classHistoryNote, classSavedNote})
+                                       classHistoryNote, classSavedNote,
+                                       // Built during a LIGHT startup like the rest: without these two
+                                       // the panel's explanation and its caller line kept #555555 on
+                                       // #3c3f41 -- 1.42:1, measured off a screenshot, the same number
+                                       // this comment was written for the first time.
+                                       endpointsNote, endpointsCaller})
             if (quiet != null)
                 quiet.setStyle("-fx-text-fill: " + Theme.muted() + ";");
     }
@@ -8075,7 +8532,8 @@ public final class KbsCliUiApplication extends Application {
         // drawn, so rows already on screen keep the previous theme's colours -- and a staging green
         // left at the light theme's value on a dark panel is a row saying the wrong thing quietly.
         for (ListView<?> painted : new ListView<?>[]{classes, sweepDiff, sweepDeclared, historyList,
-                                                     savedList, classHistoryList, classSavedList})
+                                                     savedList, classHistoryList, classSavedList,
+                                                     endpointList, endpointChecks})
             if (painted != null)
                 painted.refresh();
         // A refusal already on screen keeps the colours it was drawn in, so it is re-stated here --
@@ -8321,6 +8779,7 @@ public final class KbsCliUiApplication extends Application {
             && (PANEL_SWEEP.equals(openPanel) || PANEL_WRITE_SWEEP.equals(openPanel)));
         historyTool.setSelected(showing && PANEL_HISTORY.equals(openPanel));
         savedTool.setSelected(showing && PANEL_SAVED.equals(openPanel));
+        endpointsTool.setSelected(showing && PANEL_ENDPOINTS.equals(openPanel));
         settingsTool.setSelected(showing && PANEL_SETTINGS.equals(openPanel));
         domainTool.setTooltip(new Tooltip(domainTool.isSelected()
             ? "Hide the Domain panel" : "Show the Domain panel"));
@@ -8335,6 +8794,9 @@ public final class KbsCliUiApplication extends Application {
         savedTool.setTooltip(new Tooltip(savedTool.isSelected()
             ? "Hide the favourites"
             : "Show the statements you kept: the ones no cap and no Clear history will take"));
+        endpointsTool.setTooltip(new Tooltip(endpointsTool.isSelected()
+            ? "Hide the endpoints"
+            : "Show the endpoints: the server calls this tool may make, which no statement can"));
         settingsTool.setTooltip(new Tooltip(settingsTool.isSelected() ? "Hide Settings" : "Show Settings"));
         styleTools();
         panelTitle.setText(titleOfPanel(openPanel));
@@ -8343,7 +8805,8 @@ public final class KbsCliUiApplication extends Application {
     private static final String PANEL_DOMAIN = "domain", PANEL_PROBES = "probes",
                                 PANEL_SETTINGS = "settings", PANEL_SWEEP = "sweep",
                                 PANEL_WRITE = "write", PANEL_WRITE_SWEEP = "write-sweep",
-                                PANEL_HISTORY = "history", PANEL_SAVED = "saved";
+                                PANEL_HISTORY = "history", PANEL_SAVED = "saved",
+                                PANEL_ENDPOINTS = "endpoints";
 
     /**
      * Which of the Scope view's two tabs is the open one — one of {@link #PANEL_PROBES} or
@@ -8809,6 +9272,13 @@ public final class KbsCliUiApplication extends Application {
         if (PANEL_SAVED.equals(tool)) {
             refreshSaved();
             return savedPanel;
+        }
+        if (PANEL_ENDPOINTS.equals(tool)) {
+            // RE-ASKED ON EVERY OPEN, like the write panel's slots: what a check expects depends on
+            // which KIND of caller the window is, and the picker above can have moved since the panel
+            // was last looked at.
+            showEndpointCaller();
+            return endpointsPanel;
         }
         if (PANEL_PROBES.equals(tool) || PANEL_WRITE.equals(tool)) {
             openScopeTab = tool;
@@ -9908,6 +10378,8 @@ public final class KbsCliUiApplication extends Application {
             return "History";
         if (PANEL_SAVED.equals(tool))
             return "Favourites";
+        if (PANEL_ENDPOINTS.equals(tool))
+            return "Endpoints";
         return domainTitle;
     }
 
@@ -9919,8 +10391,8 @@ public final class KbsCliUiApplication extends Application {
      * theme has, without either needing to know what the other knows.
      */
     private void styleTools() {
-        for (ToggleButton tool : new ToggleButton[]{domainTool, sweepTool, probesTool, historyTool, savedTool,
-                                                    settingsTool}) {
+        for (ToggleButton tool : new ToggleButton[]{domainTool, sweepTool, probesTool, endpointsTool,
+                                                    historyTool, savedTool, settingsTool}) {
             String fill = tool.isSelected()
                 ? "-fx-background-color: " + Theme.toolSelected() + "; -fx-background-radius: 5;"
                 : "-fx-background-color: transparent;";
@@ -9951,9 +10423,13 @@ public final class KbsCliUiApplication extends Application {
         sweepTool.setGraphic(Icons.sweep(18));
         historyTool.setGraphic(Icons.history(18));
         savedTool.setGraphic(Icons.star(18));
+        // THE SERVER'S OWN GLYPH, the one the header puts beside the host. It means the same thing in
+        // both places -- this is the server, not the model -- and that is the distinction the panel is
+        // for: everything else on the rail asks what a STATEMENT may do.
+        endpointsTool.setGraphic(Icons.server(18));
         settingsTool.setGraphic(Icons.settings(18));
-        for (ToggleButton tool : new ToggleButton[]{domainTool, sweepTool, probesTool, historyTool, savedTool,
-                                                    settingsTool}) {
+        for (ToggleButton tool : new ToggleButton[]{domainTool, sweepTool, probesTool, endpointsTool,
+                                                    historyTool, savedTool, settingsTool}) {
             tool.setPrefSize(32, 32);
             tool.setMinSize(32, 32);
             tool.setMaxSize(32, 32);
@@ -9970,8 +10446,10 @@ public final class KbsCliUiApplication extends Application {
         // says in its order what the glyph says in its shape.
         // History sits after the two measuring tools and before Settings: it is about what has already
         // been asked, which is neither a question nor a preference.
-        toolBar = new HBox(new VBox(4, domainTool, sweepTool, probesTool, historyTool, savedTool,
-                                    settingsTool));
+        // ENDPOINTS AFTER SCOPE: the rail runs from what the model holds, through what a statement may
+        // do with it, to the calls that are not statements at all. Then the two record-keeping tools.
+        toolBar = new HBox(new VBox(4, domainTool, sweepTool, probesTool, endpointsTool, historyTool,
+                                    savedTool, settingsTool));
         ((VBox) toolBar.getChildren().get(0)).setAlignment(Pos.TOP_CENTER);
         toolBar.setPadding(new Insets(6, 4, 6, 4));
         restyleToolBar();

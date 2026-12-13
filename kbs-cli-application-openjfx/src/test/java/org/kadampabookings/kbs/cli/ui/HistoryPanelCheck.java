@@ -51,11 +51,14 @@ public class HistoryPanelCheck {
         VBox rail = (VBox) ((javafx.scene.layout.HBox) bar).getChildren().get(0);
         ToggleButton history = (ToggleButton) WindowCheckSupport.field(app, "historyTool");
         ToggleButton saved = (ToggleButton) WindowCheckSupport.field(app, "savedTool");
-        check("the rail holds six tools", rail.getChildren().size() == 6);
-        check("History is the fourth, after the two that measure and before Settings",
-              rail.getChildren().get(3) == history);
+        // SEVEN since Endpoints joined them on 2026-12-13. It sits with the measuring tools, being
+        // another question put to the server -- so History moved one down and still sits where it
+        // belongs: after everything that asks, before Settings.
+        check("the rail holds seven tools: " + rail.getChildren().size(), rail.getChildren().size() == 7);
+        check("History comes after the three that ask and before Settings",
+              rail.getChildren().get(4) == history);
         check("and Favourites sits beside it, being the same rows kept on purpose",
-              rail.getChildren().get(4) == saved);
+              rail.getChildren().get(5) == saved);
         check("and it carries a glyph of its own",
               history.getGraphic() != null
               && !WindowCheckSupport.svgOf(history.getGraphic())
