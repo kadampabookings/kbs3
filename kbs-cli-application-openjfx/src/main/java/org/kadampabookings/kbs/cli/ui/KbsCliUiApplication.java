@@ -6847,16 +6847,35 @@ public final class KbsCliUiApplication extends Application {
                 }
                 // Re-decided per cell rather than cached: a theme flip rebuilds nothing here, and a
                 // verdict left in the other theme's red is the one thing on screen that would be
-                // hardest to see. Untouched for every other column, so ordinary results keep the text
-                // colour the theme gives them.
+                // hardest to see.
                 if (coloured)
                     setTextFill(empty || value == null ? Theme.plain() : markColour(value));
+                // ONE WEIGHT ACROSS THE GRID. Every other column of a result is drawn by valueCell,
+                // which is bold, so a verdict left at regular would be the one lighter column in the
+                // table -- the lightest thing on screen would be the one saying refused. Theme records
+                // that a coloured span in this window needs the weight to reach its colour.
+                setStyle("-fx-font-weight: bold;");
             }
         };
     }
 
     /**
-     * A cell that may be naming an object rather than describing one — {@code Organization 242}.
+     * One cell of a result grid: bold, and coloured by WHAT IT HOLDS.
+     *
+     * <p>Two kinds, and the colour is the whole of the difference. An identity is named --
+     * {@code Organization 242} -- in the entity colour, as the explorer names it. Everything else is
+     * a value, in {@link Theme#plain}: the same two-way split the statement above the table already
+     * draws, where the names of things are coloured and the literals are not.
+     *
+     * <p>THE GRID USED TO TAKE WHITE AS THE CONTROL GAVE IT, which is not the window's white. A table
+     * cell left alone is drawn in the stylesheet's text colour -- a grey derived from the control
+     * base -- so values sat a shade under the statement quoting them, in a window where every other
+     * white is Theme's. They are the window's colour now, at the weight this window gives text it
+     * means you to read.
+     *
+     * <p>A VERDICT IS NEITHER, and keeps {@link #readableCell}: its red and green are a measurement,
+     * saying the answer disagreed with the declaration, which is a different kind of statement from
+     * the two this cell's colours make. It is bold like the rest, so the grid has one weight.
      *
      * <p>DRAWN AS THE EXPLORER DRAWS IT, in the entity colour and the same weight, because it is the
      * same fact about the same object: the grid saying {@code ID[Organization:242]} while the graph
@@ -6870,7 +6889,7 @@ public final class KbsCliUiApplication extends Application {
      *
      * <p>Re-asked from Theme at render time, like every other painted cell here, so a flip repaints.
      */
-    private static TableCell<String[], String> namingCell(Result result, int column) {
+    private static TableCell<String[], String> valueCell(Result result, int column) {
         Tooltip tooltip = new Tooltip();
         tooltip.setWrapText(true);
         tooltip.setMaxWidth(520);
@@ -6888,7 +6907,7 @@ public final class KbsCliUiApplication extends Application {
                 boolean names = !empty && value != null && !value.isBlank()
                                 && result.isReference(getIndex(), column);
                 setTextFill(names ? Theme.syntax().entity() : Theme.plain());
-                setStyle(names ? "-fx-font-weight: bold;" : "");
+                setStyle("-fx-font-weight: bold;");
             }
         };
     }
@@ -11059,14 +11078,14 @@ public final class KbsCliUiApplication extends Application {
             column.setCellValueFactory(features -> new SimpleStringProperty(
                 index < features.getValue().length ? features.getValue()[index] : ""));
             boolean coloured = index == result.verdictColumn();
-            // ONLY WHERE THERE IS ONE TO DRAW. A column with no identity in it keeps the cell it
-            // always had, untouched, rather than every cell in the window gaining an explicit text
-            // fill it did not need -- and the test is exact, not a guess at the column's type: these
-            // are the cells whose value WAS an EntityId when the row was built.
-            boolean names = result.hasReferences(index);
+            // THE VERDICT COLUMN KEEPS ITS OWN CELL, because its colour is a measurement and not a
+            // kind: red and green there mean the answer disagreed with the declaration, which is a
+            // different thing from what valueCell's two colours say. Everything else in a result grid
+            // is either an identity or a value, and one cell draws both.
             column.setCellFactory(index == result.iconColumn()
                 ? ignored -> iconCell(result)
-                : names ? ignored -> namingCell(result, index) : ignored -> readableCell(coloured));
+                : coloured ? ignored -> readableCell(true)
+                : ignored -> valueCell(result, index));
             // THE ICON IS WIDTH TOO. preferredWidth measures the text alone, so the column that gained
             // a glyph asks for exactly what it asked for before and the widest number in it is then the
             // one that gets truncated — the "49,6…" failure, in the column the icon was added to help

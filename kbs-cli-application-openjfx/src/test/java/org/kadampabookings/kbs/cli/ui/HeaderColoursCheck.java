@@ -200,6 +200,12 @@ public class HeaderColoursCheck {
                   idCell.getFont().getStyle()) || idCell.getStyle().contains("bold"));
         check("while the value beside it is not painted as an identity: " + nameCell.getTextFill(),
               !Theme.syntax().entity().equals(nameCell.getTextFill()));
+        // THE WINDOW'S WHITE, not the control's. A cell left alone is drawn in the stylesheet's text
+        // colour, a grey off the control base, so values sat a shade under the statement quoting them.
+        check("a value is in the window's own plain ink: " + nameCell.getTextFill(),
+              Theme.plain().equals(nameCell.getTextFill()));
+        check("and bold, like the identity beside it — one weight across the grid",
+              nameCell.getStyle().contains("bold") && idCell.getStyle().contains("bold"));
 
         section("8. A theme flip repaints them");
         show.invoke(app, view, drawn);
