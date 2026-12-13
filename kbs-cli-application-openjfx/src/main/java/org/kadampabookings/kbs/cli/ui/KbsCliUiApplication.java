@@ -12441,13 +12441,34 @@ public final class KbsCliUiApplication extends Application {
             @Override
             protected void updateItem(dev.webfx.stack.db.query.cli.DqlEntityTree.Node twig, boolean empty) {
                 super.updateItem(twig, empty);
+                // LEAVE AN OPEN EDITOR ALONE, as the grid does: a redraw must not take the control
+                // out from under the hand using it, nor write the old reading back over it.
+                if (isEditing())
+                    return;
                 boolean nothing = empty || twig == null;
                 boolean object = !nothing && (twig.row() || twig.link());
+                // A LEAF THAT HOLDS A FLAG IS A BOX, the one the grid draws, for the grid's reasons.
+                // Only a leaf: a preview is a line of text with several values on it, and a box
+                // cannot sit inside a sentence -- `asksForPassport: ☐, name: 'Le Mans'` reads worse
+                // than the word does. So an object keeps its preview and spells its flags out.
+                //
+                // NOT CENTRED, where the grid centres. There, a column of boxes IS a column and reads
+                // as one; here every line holds a different field, so a box floating in the middle of
+                // a wide value column would be the one value that had drifted away from its name.
+                boolean flag = !nothing && !object && twig.isBoolean();
                 // AN OBJECT PREVIEWS ITSELF, in parts, because a preview is made of the same two kinds
                 // of name the rest of this window colours: fields and classes. Written as one flat
                 // string it would be the only place where `name` stopped looking like a field.
-                setGraphic(object ? preview(view, rowOf(this), twig) : null);
-                setText(object || nothing ? null : treeReads(view, this, twig));
+                setGraphic(object ? preview(view, rowOf(this), twig)
+                           : flag ? tick(treeReads(view, this, twig), !writable() ? null : set -> {
+                               Result holding = view.shown;
+                               if (holding != null && holding.editable())
+                                   applyEdit(view, holding, rowOf(this), twig.path(),
+                                             String.valueOf(set));
+                               updateItem(getItem(), isEmpty());
+                           })
+                           : null);
+                setText(object || flag || nothing ? null : treeReads(view, this, twig));
                 // A value that NAMES an entity is written as one, in the class colour: `Country 77` is
                 // not a string that happens to start with a word. An empty answer is dimmed, because
                 // 'null' is a word and would otherwise read like a value somebody stored.
@@ -12480,6 +12501,33 @@ public final class KbsCliUiApplication extends Application {
                 super.startEdit();
                 if (!isEditing())
                     return;
+                dev.webfx.stack.db.query.cli.DqlEntityTree.Node twig = getItem();
+                if (twig != null && twig.isBoolean()) {
+                    // THE SAME BOX, as in the grid: a flag opened for editing must not ask for the
+                    // words "true" or "false" when the line is already drawing the thing itself.
+                    javafx.scene.control.CheckBox flag = new javafx.scene.control.CheckBox();
+                    flag.setSelected(Boolean.parseBoolean(treeReads(view, this, twig)));
+                    flag.setStyle("-fx-mark-color: " + Theme.css(Theme.plain()) + ";"
+                                  + "-fx-mark-highlight-color: transparent;");
+                    flag.setFocusTraversable(false);
+                    flag.setOnAction(fired -> {
+                        Result holding = view.shown;
+                        if (holding != null && holding.editable())
+                            applyEdit(view, holding, rowOf(this), twig.path(),
+                                      String.valueOf(flag.isSelected()));
+                        super.commitEdit(twig);
+                        updateItem(getItem(), isEmpty());
+                    });
+                    flag.setOnKeyPressed(key -> {
+                        if (key.getCode() == javafx.scene.input.KeyCode.ESCAPE
+                            || key.getCode() == javafx.scene.input.KeyCode.ENTER)
+                            cancelEdit();
+                    });
+                    setText(null);
+                    setGraphic(flag);
+                    flag.requestFocus();
+                    return;
+                }
                 javafx.scene.control.TextField box = new javafx.scene.control.TextField(
                     getText() == null ? "" : getText());
                 box.setOnAction(fired -> commitEdit(getItem()));

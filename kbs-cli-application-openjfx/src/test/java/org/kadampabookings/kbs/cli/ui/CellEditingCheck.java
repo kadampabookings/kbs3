@@ -791,6 +791,79 @@ public final class CellEditingCheck {
               wordCell.getGraphic() instanceof javafx.scene.control.TextField);
         wordCell.cancelEdit();
 
+        section("A flag in the tree is a box on its own line, and words inside a preview");
+        // A KNOWN STARTING POINT rather than whatever the sections above left behind: Le Mans
+        // stores false, and this puts a change to true on it.
+        session(flagged).set(0, 1, "true");
+        explore.invoke(app, view);
+        TreeTableView<DqlEntityTree.Node> graph =
+            (TreeTableView<DqlEntityTree.Node>) field(view, "explorer");
+        TreeItem<DqlEntityTree.Node> site = graph.getRoot().getChildren().get(0);
+        site.setExpanded(true);
+        settle(stage);
+        // THE LEAF: the flag on a line of its own, under the row it belongs to.
+        javafx.scene.control.CheckBox leaf = treeBox(graph, "asksForPassport");
+        check("a flag on its own line draws a box", leaf != null);
+        TreeTableCell<?, ?> leafCell = treeCell(graph, "asksForPassport");
+        check("and the line carries no text beside it",
+              leafCell.getText() == null || leafCell.getText().isEmpty());
+        check("reading what the line reads, the waiting change included",
+              leaf != null && leaf.isSelected());
+        // NOT CENTRED, where the grid centres: every line here holds a different field, so a box in
+        // the middle of a wide column would be the one value drifted away from its own name.
+        check("ranged beside its name rather than centred: " + leafCell.getAlignment(),
+              leafCell.getAlignment() != javafx.geometry.Pos.CENTER);
+        // THE PREVIEW KEEPS ITS WORDS: a box cannot sit inside a sentence.
+        TreeTableCell<?, ?> folded = foldedCell(graph);
+        String spelt = previewText(folded);
+        check("the folded row still spells the flag out: " + spelt,
+              spelt != null && spelt.contains("asksForPassport"));
+        check("and draws no box of its own",
+              !(folded.getGraphic() instanceof javafx.scene.control.CheckBox));
+        // ONE CLICK, as in the grid -- and here it clicks the change back off.
+        check("the leaf's box is the control, not a drawing of one",
+              !leaf.isMouseTransparent() && leaf.getOnAction() != null);
+        leaf.setSelected(false);
+        leaf.getOnAction().handle(new javafx.event.ActionEvent());
+        settle(stage);
+        check("clicking it changes the line",
+              treeBox(graph, "asksForPassport") != null
+              && !treeBox(graph, "asksForPassport").isSelected());
+        // ONE ANSWER, TWO VIEWS: the tree writes by PATH and the grid by COLUMN, onto one field --
+        // so a click here is a click there, and this put the row back to what it stores.
+        check("and the session agrees, which is what the grid reads from",
+              !session(flagged).waiting(0, 1));
+        // The other way, to prove the click writes rather than only redraws.
+        javafx.scene.control.CheckBox again2 = treeBox(graph, "asksForPassport");
+        again2.setSelected(true);
+        again2.getOnAction().handle(new javafx.event.ActionEvent());
+        settle(stage);
+        check("and clicking it on writes a change the grid can see",
+              "true".equals(session(flagged).changedText(0, "asksForPassport")));
+        javafx.scene.control.CheckBox undo = treeBox(graph, "asksForPassport");
+        undo.setSelected(false);
+        undo.getOnAction().handle(new javafx.event.ActionEvent());
+        settle(stage);
+
+        // AND THE EDITOR TOO, so a flag opened here is never asked for as the words true or false.
+        TreeTableCell<?, ?> flagLine = treeCell(graph, "asksForPassport");
+        flagLine.startEdit();
+        check("opening a flag line gives a box", 
+              flagLine.getGraphic() instanceof javafx.scene.control.CheckBox);
+        check("and it reads what the line reads",
+              flagLine.getGraphic() instanceof javafx.scene.control.CheckBox onLine
+              && !onLine.isSelected());
+        flagLine.cancelEdit();
+        settle(stage);
+        TreeTableCell<?, ?> wordLine = treeCell(graph, "name");
+        wordLine.startEdit();
+        check("while a word on a line is still asked for as a word",
+              wordLine.getGraphic() instanceof javafx.scene.control.TextField);
+        wordLine.cancelEdit();
+        settle(stage);
+        call(view, "showRows");
+        settle(stage);
+
         section("A group cell in the grid reads what its own columns read");
         // The same fault on the other side of the window. A group cell is several fields drawn in
         // one place, so a change to one of them has to show here as it shows in the column of its
@@ -833,6 +906,35 @@ public final class CellEditingCheck {
               groupCell(grid, 1).contains("United Kingdom2"));
         check("the member beside it is untouched: " + groupCell(grid, 0),
               groupCell(grid, 0).contains("1.76"));
+    }
+
+    /** The checkbox on the tree's line for that field, or null when the line draws none. */
+    private static javafx.scene.control.CheckBox treeBox(TreeTableView<DqlEntityTree.Node> tree,
+                                                         String label) {
+        TreeTableCell<?, ?> cell = treeCell(tree, label);
+        return cell != null && cell.getGraphic() instanceof javafx.scene.control.CheckBox box
+             ? box : null;
+    }
+
+    /** The value cell of the first FOLDED line — a row, previewing its fields. */
+    private static TreeTableCell<?, ?> foldedCell(TreeTableView<DqlEntityTree.Node> tree) {
+        var valueColumn = tree.getColumns().get(1);
+        for (javafx.scene.Node node : tree.lookupAll(".tree-table-cell"))
+            if (node instanceof TreeTableCell<?, ?> cell && cell.getTableColumn() == valueColumn
+                && cell.getItem() instanceof DqlEntityTree.Node twig && twig.row())
+                return cell;
+        return null;
+    }
+
+    /** The words a folded line previews, read off the pieces it is drawn from. */
+    private static String previewText(TreeTableCell<?, ?> cell) {
+        if (cell == null || !(cell.getGraphic() instanceof javafx.scene.layout.HBox flow))
+            return null;
+        StringBuilder said = new StringBuilder();
+        for (javafx.scene.Node piece : flow.getChildren())
+            if (piece instanceof javafx.scene.text.Text drawn)
+                said.append(drawn.getText());
+        return said.toString();
     }
 
     /** What colour the tick inside a box is actually painted, or null if it is not painted. */
