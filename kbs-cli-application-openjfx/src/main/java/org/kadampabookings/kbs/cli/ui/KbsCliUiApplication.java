@@ -12329,14 +12329,26 @@ public final class KbsCliUiApplication extends Application {
                 // A value that NAMES an entity is written as one, in the class colour: `Country 77` is
                 // not a string that happens to start with a word. An empty answer is dimmed, because
                 // 'null' is a word and would otherwise read like a value somebody stored.
+                //
+                // EVERYTHING ELSE IS A VALUE, and is written the way the grid writes one: Theme.plain
+                // and bold. These two views show the same answer, and a value that is white in the
+                // table and grey in the tree says the tree is showing something lesser. It is not —
+                // it is the same row, opened up. The ink was INK (#C8C8C8 in the dark theme) because
+                // this cell predates plain() being settled on, and the grid moved without it.
                 Theme.Syntax palette = Theme.syntax();
                 setTextFill(nothing ? Theme.INK.get()
                             : twig.link() ? palette.entity()
-                            : twig.empty() ? Theme.EXPIRED.get() : Theme.INK.get());
-                setStyle(nothing || !twig.link() ? null : "-fx-font-weight: bold;");
-                // The grid's wash, for the grid's reason, on the same change seen from the other side.
+                            : twig.empty() ? Theme.EXPIRED.get() : Theme.plain());
+                // WEIGHT FOR EVERY VALUE, not only for a link, and unconditionally as in the grid:
+                // colour is what distinguishes the kinds of value here, so weight is free to be the
+                // one constant. A dimmed 'null' stays dimmed; it is the ink that says so.
+                String weight = "-fx-font-weight: bold;";
+                setStyle(nothing ? null : weight);
+                // The grid's wash, for the grid's reason, on the same change seen from the other side
+                // — APPENDED to the weight, not put in its place. Replacing the style here un-bolded
+                // the one cell in the tree that most needs to look like the value it is holding.
                 if (!nothing && waitingHere(view, this, twig))
-                    setStyle("-fx-background-color: " + Theme.pendingCell() + ";");
+                    setStyle(weight + " -fx-background-color: " + Theme.pendingCell() + ";");
             }
 
             @Override
@@ -12431,8 +12443,11 @@ public final class KbsCliUiApplication extends Application {
             first = false;
             flow.getChildren().add(piece(scalar.label(), palette.field(), true));
             flow.getChildren().add(piece(": ", Theme.INK.get(), false));
+            // The same rule one line deeper: inside a preview a value is still a value, and the
+            // grid's own group cell (groupBox) has always drawn it plain and bold. Only the
+            // punctuation between them stays quiet.
             flow.getChildren().add(piece(scalar.preview(),
-                                         scalar.empty() ? Theme.EXPIRED.get() : Theme.INK.get(), false));
+                                         scalar.empty() ? Theme.EXPIRED.get() : Theme.plain(), true));
         }
         if (twig.previewTruncated())
             flow.getChildren().add(piece(first ? "…" : ", …", Theme.EXPIRED.get(), false));

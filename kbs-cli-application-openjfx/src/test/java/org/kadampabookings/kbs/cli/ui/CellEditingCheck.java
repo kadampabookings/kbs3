@@ -259,6 +259,35 @@ public final class CellEditingCheck {
         if (onName != null) {
             check("and it already carries the grid's change: " + onName.getText(),
                   "The Centre".equals(onName.getText()));
+            // ONE ANSWER, TWO VIEWS, ONE WAY OF WRITING A VALUE. The two are the same row — the
+            // tree is it opened up — so a value cannot be white in the table and grey in the
+            // graph without the graph implying it is showing something lesser. Asked against the
+            // GRID cell rather than against a colour written here, so the pair moves together and
+            // this fails if either side is changed alone.
+            TableCell<?, ?> sameInGrid = onScreen(grid, 1, 0);
+            check("the graph writes a value in the ink the grid writes it in: "
+                  + onName.getTextFill() + " vs " + sameInGrid.getTextFill(),
+                  onName.getTextFill().equals(sameInGrid.getTextFill()));
+            // ON A LINE NOTHING IS WAITING ON. Asked of `name`, this passed a mutation that took
+            // the weight away: that cell is pending, and the amber-wash branch sets the weight
+            // again on its way past. `id` is the same kind of line with nothing waiting on it, so
+            // it answers for the ordinary case the eye actually spends its time on.
+            TreeItem<DqlEntityTree.Node> second = tree.getRoot().getChildren().get(1);
+            second.setExpanded(true);
+            settle(stage);
+            TreeTableCell<?, ?> quiet = null;
+            for (javafx.scene.Node node : tree.lookupAll(".tree-table-cell"))
+                if (node instanceof TreeTableCell<?, ?> cell
+                    && cell.getTableColumn() == tree.getColumns().get(1)
+                    && "B Centre".equals(cell.getText()))
+                    quiet = cell;
+            check("a line with nothing waiting on it was found", quiet != null);
+            check("and in the same weight, so neither view looks like the lesser one",
+                  onName.getStyle().contains("bold") && sameInGrid.getStyle().contains("bold")
+                  && quiet != null && quiet.getStyle().contains("bold"));
+            check("which is the window's own value ink, not the dimmer chrome one",
+                  Theme.plain().equals(onName.getTextFill())
+                  && !Theme.INK.get().equals(onName.getTextFill()));
             onName.startEdit();
             check("it opens for typing", onName.getGraphic() instanceof TextField);
             ((TextField) onName.getGraphic()).setText("A Third Name");
