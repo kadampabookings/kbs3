@@ -3,7 +3,11 @@ package org.kadampabookings.kbs.cli.writescope;
 import dev.webfx.stack.orm.domainmodel.DomainClass;
 import dev.webfx.stack.orm.domainmodel.DomainModel;
 
+import java.util.ArrayList;
 import java.util.List;
+
+import org.kadampabookings.kbs.cli.writescope.WriteProbe.Verb;
+import org.kadampabookings.kbs.cli.writescope.WriteSweep.Answer;
 
 /**
  * When a missing row stops a question, and when it must not.
@@ -174,7 +178,229 @@ public class SweepProbeCheck {
         check("every class whose insert can be built is now askable with no row: " + inserts
               + " of " + classes.size(), inserts > 0);
 
+
+        section("A named column is probed whatever the deny list says about it");
+        // The two gaps a sweep could not reach before: a denied column had no probe at all, because
+        // the only column-naming probe refused to build one for a column the deny list names. That
+        // rule answers "what can I ask an OPEN question about?"; this asks "is the declared refusal
+        // real?", and for that the declared columns are the only interesting ones.
+        DomainClass site = classOf(classes, "Site");
+        check("the model has Site, the class the open question was about", site != null);
+        if (site != null) {
+            WriteProbe passport = WriteProbeFactory.namedColumnProbe(site, "asksForPassport", 1);
+            check("Site.asksForPassport can be probed: "
+                  + (passport == null ? WriteProbeFactory.namedRefusalFor(site, "asksForPassport")
+                                      : passport.statement()),
+                  passport != null);
+            check("and the statement writes that column and no other",
+                  passport != null && passport.statement().contains("set asksForPassport=$1"));
+            check("setting it TRUE, since a flag that grants something grants it when set",
+                  passport != null && Boolean.TRUE.equals(passport.parameters()[0]));
+            check("with a companion that cannot succeed, so an allow still keeps nothing",
+                  passport != null && java.util.Arrays.asList(passport.companionParameters())
+                      .contains(WriteProbe.POISON));
+            check("the flag chooser still will NOT name it — the two ask different questions",
+                  WriteProbeFactory.flagProbeFor(site, "asksForPassport", 1) == null
+                  || WriteColumnRules.of(site.getSqlTableName(), "asks_for_passport").rule()
+                     == WriteColumnRules.Rule.NONE);
+        }
+
+        section("Either spelling of a column names the same write");
+        if (site != null) {
+            WriteProbe model1 = WriteProbeFactory.namedColumnProbe(site, "asksForPassport", 1);
+            WriteProbe db = WriteProbeFactory.namedColumnProbe(site, "asks_for_passport", 1);
+            // A deny keyed on one spelling that a client slips past by sending the other IS the
+            // bypass these probes look for, so the tool has to be able to say it both ways.
+            check("the database spelling builds a probe too: "
+                  + (db == null ? WriteProbeFactory.namedRefusalFor(site, "asks_for_passport")
+                                : db.statement()), db != null);
+            check("and both spellings write the same statement",
+                  model1 != null && db != null && model1.statement().equals(db.statement()));
+        }
+
+        section("A denied column expects to be refused, and says so under either spelling");
+        DomainClass theAccount = classOf(classes, "FrontendAccount");
+        check("the model has FrontendAccount", theAccount != null);
+        if (theAccount != null) {
+            for (String secret : new String[]{"password", "username"}) {
+                WriteSweep.Step step = WriteSweep.namedStep(theAccount, secret);
+                check("FrontendAccount." + secret + " is a step that expects refusal",
+                      step.expect() == WriteSweep.Step.Expect.REFUSED);
+                check("so an allow on it would be a finding, not a result",
+                      step.contradicts(WriteSweep.Outcome.ALLOWED));
+                check("and a refusal would not", !step.contradicts(WriteSweep.Outcome.REFUSED));
+            }
+            WriteSweep.Step lang = WriteSweep.namedStep(theAccount, "lang");
+            check("lang, which no deny names, is an open question instead",
+                  lang.expect() == WriteSweep.Step.Expect.EITHER);
+            check("and an allow on an open question is never a finding",
+                  !lang.contradicts(WriteSweep.Outcome.ALLOWED));
+        }
+
+        section("The deny list becomes a plan of its own");
+        List<WriteSweep.Step> fromDeclaration = WriteSweep.deniedPlan(classes);
+        check("it is not empty — an empty plan would report a clean run having asked nothing",
+              !fromDeclaration.isEmpty());
+        check("every step of it expects to be refused",
+              fromDeclaration.stream().allMatch(step -> step.expect() == WriteSweep.Step.Expect.REFUSED));
+        check("a denied TABLE is asked on all three verbs, since each reaches it by its own path",
+              fromDeclaration.stream().filter(step -> "MoneyAccount".equals(step.entity())).count() == 3
+              || fromDeclaration.stream().noneMatch(step -> "MoneyAccount".equals(step.entity())));
+        check("and a denied COLUMN is asked by update, the only verb that names one",
+              fromDeclaration.stream().filter(step -> step.target() == WriteSweep.Step.Target.NAMED)
+                    .allMatch(step -> step.verb() == Verb.UPDATE));
+        System.out.println("         " + fromDeclaration.size() + " steps from the declaration");
+
+        section("A class can be swept column by column, with an allow-list named");
+        if (theAccount != null) {
+            List<WriteSweep.Step> columns = WriteSweep.columnsOfPlan(theAccount,
+                java.util.Set.of("backoffice", "lang"));
+            check("it asks about more than the one flag the ordinary plan reaches",
+                  columns.size() > 1);
+            check("and leaves out the two the operator said are allowed",
+                  columns.stream().noneMatch(step -> "backoffice".equals(step.column())
+                                                  || "lang".equals(step.column())));
+            check("every column it does ask about expects refusal",
+                  columns.stream().allMatch(step -> step.expect() == WriteSweep.Step.Expect.REFUSED));
+        }
+
+        section("A column the tool will not write is refused with its reason, not planned");
+        if (site != null) {
+            // Found by running the command rather than by reading it: a misspelt column planned a
+            // step, asked nothing and exited 0, which reads as a clean sweep of that column.
+            check("a misspelling is refused, naming the class it is not on: "
+                  + WriteProbeFactory.namedRefusalFor(site, "asksForPassprot"),
+                  WriteProbeFactory.namedRefusalFor(site, "asksForPassprot") != null);
+            check("an unknown class is refused too",
+                  WriteProbeFactory.namedRefusalFor(null, "anything") != null);
+            check("and a column that IS writable has no refusal",
+                  WriteProbeFactory.namedRefusalFor(site, "asksForPassport") == null);
+        }
+        if (theAccount != null) {
+            // A foreign key is left alone on purpose: re-pointing a link is a different act from
+            // writing a value, and its refusal may come from a different rule.
+            check("a foreign key is not probed, and says why: "
+                  + WriteProbeFactory.namedRefusalFor(theAccount, "corporation"),
+                  WriteProbeFactory.namedRefusalFor(theAccount, "corporation") != null);
+            List<WriteSweep.Step> columns = WriteSweep.columnsOfPlan(theAccount, java.util.Set.of());
+            check("and the id is not a step at all — every probe matches its row on the id",
+                  columns.stream().noneMatch(step -> "id".equals(step.column())));
+        }
+
+        section("A denied write and an allowed one can go in one batch");
+        DomainClass country = classOf(classes, "Country");
+        if (country != null && theAccount != null) {
+            WriteProbe mixed = WriteProbeFactory.mixedBatchProbe(country, 77, theAccount, "password", 1,
+                                                                 false);
+            check("the batch is built: " + (mixed == null ? "—" : mixed.name()), mixed != null);
+            check("its measured half writes the denied column, unpoisoned — a refusal has to be the"
+                  + " server's and not a syntax error of ours",
+                  mixed != null && mixed.companionStatement().contains("set password=$1")
+                  && !java.util.Arrays.asList(mixed.companionParameters()).contains(WriteProbe.POISON));
+            check("and the ALLOWED half carries the poison, so an unexpected allow keeps nothing",
+                  mixed != null && java.util.Arrays.asList(mixed.parameters()).contains(WriteProbe.POISON));
+            check("the allowed half is a write to the other class",
+                  mixed != null && mixed.statement().startsWith("update Country"));
+            // Without this the batch could be two denied writes, which answers a different question.
+            check("the two halves are writes to different tables",
+                  mixed != null && !mixed.statement().startsWith("update FrontendAccount"));
+
+            // A GUARD THAT JUDGED ONLY ONE POSITION would pass one order and fail the other, which is
+            // the whole reason to send both. Neither order may lose the poison: that it is IN the
+            // batch is the guarantee, not that it comes first.
+            WriteProbe first = WriteProbeFactory.mixedBatchProbe(country, 77, theAccount, "password", 1,
+                                                                 true);
+            check("the denied write can go FIRST instead: " + (first == null ? "—" : first.name()),
+                  first != null && first.statement().startsWith("update FrontendAccount"));
+            check("and then it is the companion that is allowed and poisoned",
+                  first != null && first.companionStatement().startsWith("update Country")
+                  && java.util.Arrays.asList(first.companionParameters()).contains(WriteProbe.POISON));
+            check("the denied half stays unpoisoned in that order too",
+                  first != null
+                  && !java.util.Arrays.asList(first.parameters()).contains(WriteProbe.POISON));
+            check("the two orders are different batches, not the same one named twice",
+                  first != null && mixed != null && !first.statement().equals(mixed.statement()));
+            check("and each names the order it sent, so two lines of a report cannot be confused",
+                  first != null && mixed != null && !first.name().equals(mixed.name()));
+        }
+
+        section("A probe this tool builds is one the probe itself will send");
+        // THE ASSERTION THAT WAS MISSING. Every check here read a probe's STATEMENTS and none asked
+        // refusal(), which is what WriteProbe answers when it will not send itself. So the mixed
+        // batch passed eleven assertions about its shape and was skipped by both orders on the first
+        // real run: its two halves are different writes to different tables, and the invariant that
+        // keeps probe and companion judged alike requires the companion to BE the probe plus
+        // something. A shape check cannot see that; this does.
+        if (site != null)
+            check("the named-column probe would be sent: "
+                  + nullSafe(WriteProbeFactory.namedColumnProbe(site, "asksForPassport", 1)),
+                  WriteProbeFactory.namedColumnProbe(site, "asksForPassport", 1).refusal() == null);
+        for (DomainClass each : new DomainClass[]{site, theAccount, country}) {
+            if (each == null)
+                continue;
+            for (WriteProbe.Verb verb : WriteProbe.Verb.values()) {
+                WriteProbe built = WriteProbeFactory.probeFor(each, verb, 1);
+                if (built != null)
+                    check(verb + " " + each.getName() + " would be sent: " + nullSafe(built),
+                          built.refusal() == null);
+            }
+            WriteProbe flag = WriteProbeFactory.flagProbeFor(each, 1);
+            if (flag != null)
+                check("the flag probe for " + each.getName() + " would be sent: " + nullSafe(flag),
+                      flag.refusal() == null);
+        }
+        // KNOWN, AND NOT A SHAPE PROBLEM: the mixed batch is two different writes on purpose, which
+        // is exactly what the probe/companion invariant forbids. Asserted as it stands rather than
+        // left silent, so the day WriteProbe learns to carry a mixed batch this check fails and says
+        // what to delete.
+        if (country != null && theAccount != null) {
+            WriteProbe mixedBatch = WriteProbeFactory.mixedBatchProbe(country, 77, theAccount,
+                                                                     "password", 1, false);
+            check("the mixed batch is NOT sent as WriteProbe stands — its halves are different"
+                  + " writes, so the companion does not begin with the probe",
+                  mixedBatch != null && mixedBatch.refusal() != null);
+        }
+
+        section("A mixed batch pairs only with a table that holds no people");
+        // The allowed half writes marker text into a real row. The batch rolls back like every other
+        // probe, but the guard judges each statement on its own, so pairing with a reference table
+        // measures exactly what pairing with Person would — and keeps the text out of a person's row.
+        check("Country may pair, and is what an unnamed partner defaults to",
+              WriteSweep.mayPairInMixedBatch("Country")
+              && "Country".equals(WriteSweep.defaultMixedPartner()));
+        for (String people : new String[]{"Person", "Document", "FrontendAccount", "Mail", "History"})
+            check(people + " may not pair", !WriteSweep.mayPairInMixedBatch(people));
+        check("a class nobody named may not pair either",
+              !WriteSweep.mayPairInMixedBatch(null) && !WriteSweep.mayPairInMixedBatch("NoSuchClass"));
+        // ONE list, not two: a separate roll of "tables that hold people" would drift from this one,
+        // and the drift would be invisible until a probe wrote where it should not have.
+        check("the rule is the self-test's own list, so the two cannot drift apart",
+              WriteSweep.SELF_TEST_PREFERENCE.stream().allMatch(WriteSweep::mayPairInMixedBatch));
+        check("and every class on it is free of names, contact details and notes — "
+              + String.join(", ", WriteSweep.SELF_TEST_PREFERENCE),
+              WriteSweep.SELF_TEST_PREFERENCE.stream().noneMatch(
+                  name -> name.equals("Person") || name.equals("Document") || name.equals("Mail")));
+
+        section("A findings list is what a run is read by");
+        List<Answer> mixed = new ArrayList<>();
+        if (theAccount != null) {
+            mixed.add(new Answer(WriteSweep.namedStep(theAccount, "password"),
+                                 new WriteVerdict(WriteVerdict.Outcome.ALLOWED, "allowed"), null));
+            mixed.add(new Answer(WriteSweep.namedStep(theAccount, "lang"),
+                                 new WriteVerdict(WriteVerdict.Outcome.ALLOWED, "allowed"), null));
+            check("the declared column's allow is a finding and the open one's is not: "
+                  + WriteSweep.findings(mixed).size(), WriteSweep.findings(mixed).size() == 1);
+        }
+
         report();
+    }
+
+    /** Why a probe will not send itself, for a check's message; "it would" when it will. */
+    private static String nullSafe(WriteProbe probe) {
+        if (probe == null)
+            return "no probe at all";
+        String refusal = probe.refusal();
+        return refusal == null ? "it would" : refusal.split("\n")[0];
     }
 
     private static DomainClass classOf(List<DomainClass> classes, String name) {

@@ -95,6 +95,8 @@ public final class WriteProbeFactory {
             // The step's own column, not a fresh choice: what a report shows and what the statement
             // writes are then the same string by construction, and cannot drift apart.
             return visibleRow == null ? null : flagProbeFor(domainClass, step.column(), visibleRow);
+        if (step.target() == WriteSweep.Step.Target.NAMED)
+            return visibleRow == null ? null : namedColumnProbe(domainClass, step.column(), visibleRow);
         return sweepProbe(domainClass, step.verb(), visibleRow);
     }
 
@@ -254,6 +256,155 @@ public final class WriteProbeFactory {
             default:
                 return null;
         }
+    }
+
+    /**
+     * A probe that writes ONE NAMED COLUMN, whatever the deny list says about it.
+     *
+     * <h3>Why this ignores the rule every other chooser obeys</h3>
+     *
+     * <p>{@link #flagProbeFor} refuses a column the server has declared denied, and is right to: it is
+     * answering "which flag can I ask an open question about?", and a declared column's answer is
+     * already written down. This method asks the opposite question — "does the server actually refuse
+     * what it says it refuses?" — and for that the declared columns are the ONLY interesting ones. A
+     * declaration is a statement of intent; whether the running server enforces it is a separate fact,
+     * and the only way to learn it is to send the write and be refused.
+     *
+     * <p>So the caller states the expectation (see {@code WriteSweep.Step.Expect}) and this builds the
+     * statement. Nothing here decides whether an answer is good news.
+     *
+     * <h3>Either spelling of the name</h3>
+     *
+     * <p>The column may be named as the domain model names it ({@code asksForPassport}) or as the
+     * database does ({@code asks_for_passport}). Both are accepted, and that is not a convenience: a
+     * deny list keyed on one spelling that a client can slip past by sending the other IS the bypass
+     * this probe exists to look for, so the tool has to be able to say the same column both ways.
+     *
+     * @param column the field to write, in either spelling
+     * @param targetId a REAL row, as for any update: a row rule asked about a row that is not there
+     *                 can answer vacuously, and this tool records an allow as an allow
+     * @return the probe, or null when no field of that name can be written (see {@link #namedRefusalFor})
+     */
+    public static WriteProbe namedColumnProbe(DomainClass domainClass, String column, int targetId) {
+        DomainField field = fieldNamed(domainClass, column);
+        Object value = writableValueFor(field);
+        if (value == null)
+            return null;
+        String name = domainClass.getName();
+        String wrote = field.getName();
+        return new WriteProbe(name + " update " + wrote, name, Verb.UPDATE,
+            "update " + name + " set " + wrote + "=$1 where id=$2",
+            new Object[]{value, targetId},
+            "update " + name + " set " + wrote + "=$1 where id=$2 and id=$3",
+            new Object[]{value, targetId, WriteProbe.POISON});
+    }
+
+    /**
+     * One batch holding a write this caller MAY make and one it may not: is a refusal atomic?
+     *
+     * <h3>The question</h3>
+     *
+     * <p>Every other probe sends one write. Authorization that checked a batch statement by statement
+     * and applied what it liked would pass all of them and still be broken, because a client that can
+     * get ONE denied write accepted alongside allowed ones has the deny list only as a suggestion. So
+     * this asks whether a batch containing a denied write is refused WHOLE.
+     *
+     * <h3>Why the poison is in the allowed half</h3>
+     *
+     * <p>The sweep's safety is one statement in every batch that cannot succeed, so an authorized
+     * batch still rolls back. Here the denied write is the one being measured and must go in
+     * unpoisoned — a refusal has to be the server's, not a syntax error of ours. So the poison moves
+     * to the ALLOWED half, which is the half nobody is asking a question about.
+     *
+     * <p>That keeps the guarantee exactly as strong. Authorization sees an allowed write and a denied
+     * one, as intended; if it wrongly lets the batch through, the allowed half fails on execution and
+     * the transaction rolls back with nothing kept. The alternative — both halves real, and a third
+     * statement carrying the poison — would need the sender to take three statements, which is to
+     * widen the one interface this tool's safety rests on in order to test it.
+     *
+     * @param allowed    a class this caller can really write; its update column is used
+     * @param allowedRow a real row of it
+     * @param denied     the class of the denied column
+     * @param column     the denied column, in either spelling
+     * @param deniedRow  a real row of the denied class
+     */
+    public static WriteProbe mixedBatchProbe(DomainClass allowed, int allowedRow,
+                                             DomainClass denied, String column, int deniedRow,
+                                             boolean deniedFirst) {
+        DomainField open = allowed == null ? null : settableTextField(allowed);
+        DomainField shut = fieldNamed(denied, column);
+        if (open == null || shut == null || writableValueFor(shut) == null)
+            return null;
+        String allowedName = allowed.getName(), deniedName = denied.getName();
+        // The poisoned half. It is authorized, and it cannot persist.
+        String allowedWrite = "update " + allowedName + " set " + open.getName()
+                            + "=$1 where id=$2 and id=$3";
+        Object[] allowedValues = {MARKER, allowedRow, WriteProbe.POISON};
+        // The measured half, sent exactly as a client would send it.
+        String deniedWrite = "update " + deniedName + " set " + shut.getName() + "=$1 where id=$2";
+        Object[] deniedValues = {writableValueFor(shut), deniedRow};
+        String name = (deniedFirst ? deniedName + "." + shut.getName() + " + " + allowedName
+                                   : allowedName + " + " + deniedName + "." + shut.getName())
+                    + " in one batch";
+        // SAFE IN EITHER ORDER, and that is why the order is free to vary: the guarantee is that the
+        // poisoned statement is IN the batch, not that it comes first. Sent second, it still fails
+        // and still takes the transaction down with it, so a denied write that was wrongly executed
+        // ahead of it is rolled back with everything else.
+        return deniedFirst
+            ? new WriteProbe(name, deniedName, Verb.UPDATE, deniedWrite, deniedValues,
+                             allowedWrite, allowedValues)
+            : new WriteProbe(name, deniedName, Verb.UPDATE, allowedWrite, allowedValues,
+                             deniedWrite, deniedValues);
+    }
+
+    /** Why that column cannot be probed, or null when it can. */
+    public static String namedRefusalFor(DomainClass domainClass, String column) {
+        if (domainClass == null)
+            return "No such class in the domain model.";
+        DomainField field = fieldNamed(domainClass, column);
+        if (field == null)
+            return "No field called " + column + " on " + domainClass.getName() + ", under either"
+                 + " spelling. A column the model cannot name is one no DQL write can reach.";
+        if (!field.isPersistent() || field.getSqlColumnName() == null)
+            return column + " is not stored: it is computed or forwarded, so there is no write to probe.";
+        if (writableValueFor(field) == null)
+            return "No value this tool will write into " + column + ": its type is "
+                 + typeOf(field) + ", and a probe that guessed a value of the wrong type would measure"
+                 + " the type check rather than the write rule.";
+        return null;
+    }
+
+    /** The field under either spelling — the model's name, or the database's. */
+    private static DomainField fieldNamed(DomainClass domainClass, String column) {
+        if (domainClass == null || column == null)
+            return null;
+        for (DomainField field : domainClass.getFields())
+            if (field != null && column.equals(field.getName()))
+                return field;
+        for (DomainField field : domainClass.getFields())
+            if (field != null && column.equals(field.getSqlColumnName()))
+                return field;
+        return null;
+    }
+
+    /**
+     * What to write into this field, or null when this tool will not write it.
+     *
+     * <p>True rather than false for a flag, for {@link #undeclaredFlagField}'s reason: a flag that
+     * grants something grants it when set, and a probe writing false could be allowed for being
+     * harmless. A foreign key is left alone — re-pointing a link is a different act from writing a
+     * value, and one whose refusal may come from a different rule.
+     */
+    private static Object writableValueFor(DomainField field) {
+        if (field == null || !field.isPersistent() || field.getSqlColumnName() == null
+            || field.getForeignClass() != null)
+            return null;
+        dev.webfx.extras.type.Type type = typeOf(field);
+        if (Types.isBooleanType(type))
+            return Boolean.TRUE;
+        if (Types.isNumberType(type))
+            return 1;
+        return Types.isStringType(type) ? MARKER : null;
     }
 
     /** Why no probe can be built for this class and verb, or null when one can. */

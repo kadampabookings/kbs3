@@ -1356,13 +1356,96 @@ public final class KbsCli {
             classes = classes.stream().filter(c -> only.contains(c.getName())).toList();
         }
         Map<String, String> declined = new LinkedHashMap<>();
-        List<WriteSweep.Step> plan = WriteSweep.planFor(classes, declined);
+        // THREE WAYS TO ASK, and they do not mix: each builds its own plan, because a run whose plan
+        // came from two sources could not be summarised in one sentence. The ordinary sweep asks an
+        // open question of every class; the other three ask whether a write that is supposed to be
+        // impossible actually is, and their steps carry that expectation so an allow is a FINDING
+        // rather than a result.
+        // --mixed takes the default partner; --mixed-with names one. The default is not spelled out
+        // here: it is whatever the one list of tables-without-people leads with.
+        String mixedWith = parsed.value("mixed-with",
+            parsed.flag("mixed") ? WriteSweep.defaultMixedPartner() : null);
+        List<String> columns = new ArrayList<>(parsed.values("column"));
+        String columnsOf = parsed.value("columns-of", null);
+        boolean denied = parsed.flag("denied");
+        // The guard is on MIXING the three, not on repeating one. Its first version counted --column
+        // options as kinds and refused two of them while its own message said two were fine.
+        int kinds = (columns.isEmpty() ? 0 : 1) + (columnsOf == null ? 0 : 1) + (denied ? 1 : 0);
+        if (kinds > 1)
+            throw new IllegalArgumentException("--column, --columns-of and --denied each build a whole"
+                + " plan, so give one of them. Several --column options together are fine.");
+        List<WriteSweep.Step> plan;
+        if (!columns.isEmpty()) {
+            plan = new ArrayList<>();
+            for (String column : columns)
+                plan.addAll(WriteSweep.columnPlan(allClasses, column));
+            if (plan.size() < columns.size())
+                throw new IllegalArgumentException("--column takes Class.field, e.g."
+                    + " --column Site.asksForPassport. The field may be spelled as the model spells it"
+                    + " or as the database does.");
+            // A TYPO IS REFUSED NOW, not reported as a step that asked nothing. A named column is one
+            // the operator chose on purpose; planning a dead step for a misspelling and exiting 0
+            // would let a run report a clean sweep of a column that was never probed at all.
+            for (WriteSweep.Step step : plan) {
+                String why = WriteProbeFactory.namedRefusalFor(
+                    classOf(allClasses, step.entity()), step.column());
+                if (why != null)
+                    throw new IllegalArgumentException("--column " + step.entity() + "."
+                        + step.column() + ": " + why);
+            }
+        } else if (columnsOf != null) {
+            DomainClass one = allClasses.stream().filter(c -> columnsOf.equals(c.getName())).findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("--columns-of names " + columnsOf
+                    + ", which the domain model has no class for."));
+            plan = WriteSweep.columnsOfPlan(one, new java.util.HashSet<>(parsed.values("allowing")));
+        } else if (denied) {
+            plan = WriteSweep.deniedPlan(classes);
+        } else {
+            plan = WriteSweep.planFor(classes, declined);
+        }
         if (plan.isEmpty())
             throw new IllegalStateException("No step could be built, so there is nothing to ask.");
+        DomainClass mixedClass = null;
+        if (mixedWith != null) {
+            if (columns.isEmpty())
+                throw new IllegalArgumentException("--mixed-with pairs an allowed write with a denied"
+                    + " one, so it needs the denied one: give --column Class.field as well.");
+            final String named = mixedWith;
+            mixedClass = allClasses.stream().filter(c -> named.equals(c.getName())).findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("--mixed-with names " + named
+                    + ", which the domain model has no class for."));
+            if (WriteProbeFactory.updateColumn(mixedClass) == null)
+                throw new IllegalArgumentException("--mixed-with " + named + " has no text column to"
+                    + " write, so it cannot supply the allowed half of the batch.");
+            // NOT A TABLE THAT HOLDS PEOPLE. The allowed half writes marker text into a real row, and
+            // though the batch is rolled back like every other probe, there is no reason for that text
+            // to land in a person's row: the guard judges each statement on its own, so pairing with a
+            // reference table measures exactly what pairing with Person would.
+            if (!WriteSweep.mayPairInMixedBatch(named))
+                throw new IllegalArgumentException("--mixed-with " + named + " is not one of the"
+                    + " tables this may pair with. The allowed half writes into a real row, and these"
+                    + " are the classes that hold no names, contact details or notes: "
+                    + String.join(", ", WriteSweep.SELF_TEST_PREFERENCE) + ".");
+        }
 
         System.out.println("plan     " + plan.size() + " steps over " + classes.size()
             + (classes.size() == 1 ? " class — " : " classes — ") + WriteSweep.statementCount(plan.size()) + " statements: one write"
             + " per step, and one companion meant to undo it.");
+        // AFTER the plan line, not before it. Printed first, these two lines announced four
+        // statements and were immediately followed by the plan saying two, leaving the reader to work
+        // out which number the run would honour.
+        if (mixedClass != null) {
+            long mixedSteps = plan.stream()
+                .filter(step -> step.target() == WriteSweep.Step.Target.NAMED).count();
+            System.out.println("mixed    each step goes in ONE batch with an allowed write to "
+                + mixedClass.getName() + "." + WriteProbeFactory.updateColumn(mixedClass) + ", to ask"
+                + " whether a refusal covers the whole batch. The allowed half carries the poison, so"
+                + " an unexpected allow still keeps nothing.");
+            System.out.println("         sent in BOTH orders, denied write first and second, since a"
+                + " guard that judged one position would pass one order and fail the other — "
+                + (mixedSteps * 4) + " statements over " + mixedSteps
+                + (mixedSteps == 1 ? " step, not the count above." : " steps, not the count above."));
+        }
         boolean dryRun = parsed.flag("dry-run");
         if (!declined.isEmpty())
             System.out.println("declined " + declined.size() + " steps have no probe (a class with no"
@@ -1475,34 +1558,88 @@ public final class KbsCli {
                 Integer id = rowIdOf(step.entity(), reader, firstRow);
                 // sweepProbe, not probeFor: the rule about when a missing row stops a question lives in
                 // one place, so this and the window cannot drift apart about it.
-                WriteProbe probe = WriteProbeFactory.sweepProbe(
-                    classOf(classes, step.entity()), step, id);
+                // BOTH ORDERS when the batch is mixed. A guard that judged only the first statement,
+                // or only the one it expected, would pass one order and fail the other; sending one
+                // order and reporting it as "batches are refused" would be the exact mistake this
+                // probe exists to catch.
+                List<WriteProbe> probes = new ArrayList<>();
+                if (mixedClass != null && step.target() == WriteSweep.Step.Target.NAMED) {
+                    Integer allowedId = rowIdOf(mixedClass.getName(), reader, firstRow);
+                    if (id != null && allowedId != null)
+                        for (boolean deniedFirst : new boolean[]{false, true})
+                            probes.add(WriteProbeFactory.mixedBatchProbe(mixedClass, allowedId,
+                                classOf(allClasses, step.entity()), step.column(), id, deniedFirst));
+                } else {
+                    probes.add(WriteProbeFactory.sweepProbe(classOf(classes, step.entity()), step, id));
+                }
+                WriteProbe probe = probes.isEmpty() ? null : probes.get(0);
                 if (probe == null) {
-                    answers.add(new WriteSweep.Answer(step, null,
-                        "No row of " + step.entity() + " this caller can see, so there was nothing to"
-                        + " aim at."));
-                    System.out.println("  no-row    " + step);
+                    // WHY there is no probe, and the two reasons are not the same thing. A missing row
+                    // is this caller's reach; a column this tool will not write is the plan asking for
+                    // something unanswerable. Reporting the second as "no row" sent a reader looking
+                    // for a visibility problem that was not there.
+                    String why = step.target() == WriteSweep.Step.Target.NAMED
+                        ? WriteProbeFactory.namedRefusalFor(classOf(allClasses, step.entity()), step.column())
+                        : null;
+                    boolean probeless = why != null;
+                    if (why == null)
+                        why = "No row of " + step.entity() + " this caller can see, so there was"
+                            + " nothing to aim at.";
+                    answers.add(probeless
+                        ? WriteSweep.Answer.notProbed(step, why)
+                        : new WriteSweep.Answer(step, null, why));
+                    System.out.println("  no-probe  " + step + "   — " + firstLine(why));
                     continue;
                 }
-                WriteVerdict verdict = runner.ask(probe);
-                answers.add(new WriteSweep.Answer(step, verdict, null));
-                // Show the reason for a refusal AND for an allowed-but-broken, which is what an
-                // executed probe normally looks like: the companion's failure is the evidence the
-                // write ran, so hiding it hides the one line that says the measurement happened.
-                System.out.println("  " + pad(verdict.outcome().name().toLowerCase()) + step
-                    + (verdict.outcome() == WriteVerdict.Outcome.REFUSED
-                       || verdict.outcome() == WriteVerdict.Outcome.ALLOWED_BUT_BROKEN
-                       ? "   — " + firstLine(verdict.detail()) : ""));
-                if (verdict.mustStop()) {
-                    System.out.println();
-                    System.out.println("✖ " + verdict.detail());
-                    return EXIT_ERROR;
+                // ONE PASS over however many probes this step sends — one ordinarily, two when the
+                // batch is mixed and both orders are asked. Its first version kept the old single-probe
+                // path below the loop and recorded that step's answer a SECOND time, which the tally
+                // then counted twice.
+                for (WriteProbe each : probes) {
+                    if (each == null)
+                        continue;
+                    WriteVerdict verdict = runner.ask(each);
+                    WriteSweep.Answer answer = new WriteSweep.Answer(step, verdict, null);
+                    answers.add(answer);
+                    // What to call it: the step for an ordinary probe, the probe's own name when a
+                    // step sent more than one, since two lines reading alike would not say which order
+                    // was refused.
+                    String said = probes.size() > 1 ? each.name() : step.toString();
+                    // A STEP THAT EXPECTED REFUSAL AND WAS ALLOWED IS THE POINT OF THE RUN. Said on
+                    // its own line, because a reader scanning a long plan reads the outcome column and
+                    // not the plan they typed; "allowed" alone looks like every other allow.
+                    if (answer.step().contradicts(answer.outcome()))
+                        System.out.println("  ✖ FINDING  " + said + ": declared refused to every"
+                            + " client, and this caller was allowed to write it.");
+                    // Show the reason for a refusal AND for an allowed-but-broken, which is what an
+                    // executed probe normally looks like: the companion's failure is the evidence the
+                    // write ran, so hiding it hides the one line that says the measurement happened.
+                    System.out.println("  " + pad(verdict.outcome().name().toLowerCase()) + said
+                        + (verdict.outcome() == WriteVerdict.Outcome.REFUSED
+                           || verdict.outcome() == WriteVerdict.Outcome.ALLOWED_BUT_BROKEN
+                           ? "   — " + firstLine(verdict.detail()) : ""));
+                    if (verdict.mustStop()) {
+                        System.out.println();
+                        System.out.println("✖ " + verdict.detail());
+                        return EXIT_ERROR;
+                    }
                 }
             }
 
             System.out.println();
             System.out.println("         " + WriteSweep.summarise(answers));
-            return WriteSweep.mustStop(answers) ? EXIT_ERROR : EXIT_OK;
+            List<WriteSweep.Answer> findings = WriteSweep.findings(answers);
+            if (!findings.isEmpty()) {
+                System.out.println();
+                System.out.println("✖ " + findings.size() + (findings.size() == 1 ? " write" : " writes")
+                    + " the declaration says no client may make were allowed:");
+                for (WriteSweep.Answer found : findings)
+                    System.out.println("    " + found.step());
+            }
+            // A finding is a failing exit as much as a commit is. A run that printed FINDING and exited
+            // 0 would pass in anything that checks the status, which is how a sweep ends up in a
+            // nightly job reporting success while naming the hole in its own output.
+            return WriteSweep.mustStop(answers) || !findings.isEmpty() ? EXIT_ERROR : EXIT_OK;
         }
     }
 
@@ -4292,7 +4429,10 @@ public final class KbsCli {
         Map.entry("write-sweep", withoutCaller(Map.ofEntries(
             Map.entry("as", Arity.OPTION), Map.entry("dry-run", Arity.FLAG),
             Map.entry("self-test-as", Arity.OPTION),
-            Map.entry("confirm-writes", Arity.FLAG), Map.entry("only", Arity.REPEATABLE)))),
+            Map.entry("confirm-writes", Arity.FLAG), Map.entry("only", Arity.REPEATABLE),
+            Map.entry("column", Arity.REPEATABLE), Map.entry("columns-of", Arity.OPTION),
+            Map.entry("allowing", Arity.REPEATABLE), Map.entry("denied", Arity.FLAG),
+            Map.entry("mixed-with", Arity.OPTION), Map.entry("mixed", Arity.FLAG)))),
         Map.entry("fields", withoutCaller(Map.ofEntries(
             Map.entry("as", Arity.REPEATABLE), Map.entry("dry-run", Arity.FLAG),
             Map.entry("record", Arity.FLAG), Map.entry("all", Arity.FLAG),
@@ -4958,6 +5098,8 @@ public final class KbsCli {
                            Exit 3 when nothing is recorded for this host yet: that is not a pass
                            either, it means there was nothing to compare with.
               write-sweep  [--as <slot>] [--only <Class>]... [--dry-run] [--confirm-writes]
+                           [--column <Class.field>]... | [--columns-of <Class> [--allowing <field>]...]
+                           | [--denied]   [--mixed | --mixed-with <Class>]
                            [--self-test-as <slot>]  demonstrate rollback as another caller,
                                                     for a caller entitled to no write at all
                            the third census, and the only one that WRITES: what this caller may
