@@ -1,0 +1,591 @@
+package org.kadampabookings.kbs.cli.ui;
+
+import dev.webfx.stack.db.query.QueryResultBuilder;
+import dev.webfx.stack.db.query.cli.DqlEntityTable;
+import dev.webfx.stack.db.query.cli.DqlEntityTree;
+import dev.webfx.stack.db.query.cli.DqlResult;
+import javafx.scene.control.Label;
+import javafx.scene.control.TableCell;
+import javafx.scene.control.TableView;
+import javafx.scene.control.TextField;
+import javafx.scene.control.TreeItem;
+import javafx.scene.control.TreeTableCell;
+import javafx.scene.control.TreeTableView;
+import javafx.scene.layout.BorderPane;
+import javafx.stage.Stage;
+
+import java.lang.reflect.Method;
+
+import static org.kadampabookings.kbs.cli.ui.WindowCheckSupport.call;
+import static org.kadampabookings.kbs.cli.ui.WindowCheckSupport.check;
+import static org.kadampabookings.kbs.cli.ui.WindowCheckSupport.field;
+import static org.kadampabookings.kbs.cli.ui.WindowCheckSupport.section;
+
+/**
+ * Typing into a result, and what the window does about it.
+ *
+ * <p>Three properties, and the last is the one worth having a suite for.
+ *
+ * <p><b>A column that writes nowhere does not open.</b> {@code Expression.setValue} has an empty
+ * default body, so a computed column takes a write and drops it; a cell that opened for typing over
+ * one would be an invitation to make a change nobody would ever receive.
+ *
+ * <p><b>Nothing is sent until somebody says so</b>, and while anything is waiting the window says
+ * that it is — in a strip that appears, and a wash behind the cell.
+ *
+ * <p><b>The grid and the graph are two views of ONE object.</b> A name typed into the tree is the
+ * name the grid shows, with neither rebuilt, because both ask the session what the cell reads now.
+ * That is asserted by editing in one and reading in the other, which is the only way it can fail.
+ *
+ * @author Claude Code
+ */
+public final class CellEditingCheck {
+
+    private static final String STATEMENT = "select id,name,latitude from Organization";
+
+    public static void main(String[] args) {
+        WindowCheckSupport.run("CellEditingCheck", CellEditingCheck::checks);
+    }
+
+    private static void checks() throws Exception {
+        KbsCliUiApplication app = new KbsCliUiApplication();
+        Stage stage = new Stage();
+        app.start(stage);
+        stage.show();
+
+        Class<?> resultType = Class.forName("org.kadampabookings.kbs.cli.ui.KbsCliUiApplication$Result");
+        Class<?> viewType = Class.forName("org.kadampabookings.kbs.cli.ui.KbsCliUiApplication$ResultView");
+        Method both = KbsCliUiApplication.class.getDeclaredMethod("bothReadings", DqlResult.class,
+            String.class, DqlEntityTable.Table.class, boolean.class, String.class);
+        Method show = KbsCliUiApplication.class.getDeclaredMethod("show", viewType, resultType);
+        Method explore = KbsCliUiApplication.class.getDeclaredMethod("showExplorer", viewType);
+        for (Method m : new Method[]{both, show, explore}) m.setAccessible(true);
+
+        // TWO ROWS, so "the row that was edited" is a claim that can fail. id, name and latitude each
+        // map 1:1 from the server here — measured, not assumed.
+        QueryResultBuilder sent = QueryResultBuilder.create(2, 3);
+        sent.setValue(0, 0, 242); sent.setValue(0, 1, "A Centre"); sent.setValue(0, 2, 1.7689121);
+        sent.setValue(1, 0, 156); sent.setValue(1, 1, "B Centre"); sent.setValue(1, 2, 51.5);
+        var rows = sent.build();
+        DqlEntityTable.Table entities = DqlEntityTable.of(
+            org.kadampabookings.kbs.cli.config.KbsDataSource.ID, STATEMENT, rows, false);
+        check("the fixture read as entities, or nothing below means anything", entities != null);
+        Object view = call(app, "targetView", false);
+        Object drawn = both.invoke(app, new DqlResult(rows), STATEMENT, entities, false, "");
+        show.invoke(app, view, drawn);
+        settle(stage);
+        TableView<?> grid = (TableView<?>) field(view, "table");
+        BorderPane holder = (BorderPane) field(view, "holder");
+        Label note = (Label) field(view, "editNote");
+
+        section("Only what the database stores opens for typing");
+        check("the grid takes edits at all", grid.isEditable());
+        check("a stored field does: name", grid.getColumns().get(1).isEditable());
+        check("a stored number does: latitude", grid.getColumns().get(2).isEditable());
+        check("the key does not — it is what the update finds the row BY",
+              !grid.getColumns().get(0).isEditable());
+        TableCell<?, ?> key = onScreen(grid, 0, 0);
+        key.startEdit();
+        check("and pressing it open does nothing at all", !key.isEditing() && key.getGraphic() == null);
+
+        section("Typing into a cell changes what it reads, and nothing else");
+        TableCell<?, ?> name = onScreen(grid, 1, 0);
+        check("it starts as the answer had it: " + name.getText(), "A Centre".equals(name.getText()));
+        check("and nothing is waiting yet", holder.getBottom() == null);
+        name.startEdit();
+        check("it opens with a box to type in", name.getGraphic() instanceof TextField);
+        check("holding what was there, so a correction starts from the value",
+              "A Centre".equals(((TextField) name.getGraphic()).getText()));
+        ((TableCell<Object, String>) name).commitEdit("The Centre");
+        check("the cell now reads what was typed: " + name.getText(),
+              "The Centre".equals(name.getText()));
+        check("and is washed, so it is visibly not what the server holds",
+              name.getStyle().contains(Theme.pendingCell()));
+        check("the row below it is untouched: " + onScreen(grid, 1, 1).getText(),
+              "B Centre".equals(onScreen(grid, 1, 1).getText()));
+        check("and is not washed", !onScreen(grid, 1, 1).getStyle().contains(Theme.pendingCell()));
+
+        section("While something waits, the window says so");
+        check("the strip is up", holder.getBottom() != null);
+        check("saying how many: " + note.getText(), note.getText().startsWith("1 change waiting"));
+        TableCell<?, ?> latitude = onScreen(grid, 2, 0);
+        latitude.startEdit();
+        ((TableCell<Object, String>) latitude).commitEdit("2.5");
+        check("a second change is counted, not replaced: " + note.getText(),
+              note.getText().startsWith("2 changes waiting"));
+
+        section("A value the field cannot hold is refused, and the cell keeps what it had");
+        TableCell<?, ?> otherLatitude = onScreen(grid, 2, 1);
+        otherLatitude.startEdit();
+        ((TableCell<Object, String>) otherLatitude).commitEdit("northish");
+        check("the cell still reads what it read: " + otherLatitude.getText(),
+              "51.5".equals(otherLatitude.getText()));
+        check("nothing was added to what is waiting: " + note.getText(),
+              note.getText().startsWith("2 changes waiting"));
+        // WHITE ON RED, not a note. The cell has snapped back to the value it held, so this sentence
+        // is the only thing on screen saying why nothing happened — and the status line paints a
+        // message that way only when it is MARKED as a refusal, which is the part that can be
+        // forgotten when a message is added later.
+        javafx.scene.control.Label statusLine = (javafx.scene.control.Label) field(app, "status");
+        check("the reason is on the status line: " + statusLine.getText(),
+              statusLine.getText().contains("not a number"));
+        check("painted as a refusal, not as ordinary text",
+              statusLine.getStyle().contains(Theme.problemBackground())
+              && statusLine.getStyle().contains(Theme.problemInk()));
+
+        section("Opening a cell and pressing Enter changes nothing");
+        // Reported from the real window: the cell went amber as though it had been edited, and the
+        // strip counted a change that would have sent a statement setting a column to what it held.
+        String waitingWas = note.getText();
+        TableCell<?, ?> untouched = onScreen(grid, 1, 1);
+        String held = untouched.getText();
+        untouched.startEdit();
+        ((TableCell<Object, String>) untouched).commitEdit(held);
+        check("the cell reads exactly what it did: " + untouched.getText(),
+              held.equals(untouched.getText()));
+        check("it is not washed, because nothing is waiting on it",
+              !untouched.getStyle().contains(Theme.pendingCell()));
+        check("and the count did not move: " + note.getText(), waitingWas.equals(note.getText()));
+
+        section("What would be sent is generated from the changes, not described");
+        java.util.List<String> preview = session(drawn).preview();
+        check("one statement per row touched, and both changes to one row are one update: "
+              + preview.size(), preview.size() == 1);
+        String only = preview.isEmpty() ? "" : preview.get(0);
+        check("it names both fields: " + only.split("\n")[0],
+              only.contains("name") && only.contains("latitude"));
+        check("and carries the typed values as parameters",
+              only.contains("The Centre") && only.contains("2.5"));
+
+        section("The confirmation holds the statements, not a description of them");
+        Method dialog = KbsCliUiApplication.class.getDeclaredMethod("editDialog", viewType,
+            java.util.List.class);
+        dialog.setAccessible(true);
+        javafx.scene.control.Alert asking =
+            (javafx.scene.control.Alert) dialog.invoke(app, view, preview);
+        check("it says how many are going: " + asking.getHeaderText(),
+              asking.getHeaderText().startsWith("Send 1 statement"));
+        javafx.scene.layout.VBox framed = (javafx.scene.layout.VBox) asking.getDialogPane().getContent();
+        javafx.scene.control.ScrollPane box =
+            (javafx.scene.control.ScrollPane) framed.getChildren().get(0);
+        javafx.scene.text.TextFlow flow = (javafx.scene.text.TextFlow) box.getContent();
+        StringBuilder reading = new StringBuilder();
+        for (javafx.scene.Node piece : flow.getChildren())
+            if (piece instanceof javafx.scene.text.Text run)
+                reading.append(run.getText());
+        String inFront = reading.toString();
+        check("and holds exactly what the session generated, character for character",
+              inFront.equals(String.join("\n", preview)));
+        check("which includes the table and the key the update finds the row by",
+              inFront.contains("update Organization") && inFront.contains("where id="));
+
+        // COLOURED BY THE EDITOR'S OWN RULES. The point is not that it is pretty: a reader approving
+        // a write has spent the session learning that teal is a class and orange is a field, and a
+        // preview in flat black asks them to read the most consequential text in the window with none
+        // of that. Asserted as "these roles wear different inks", not as literal hex, so the palette
+        // can be re-measured without breaking this.
+        java.util.Map<String, javafx.scene.paint.Color> ink = new java.util.HashMap<>();
+        for (javafx.scene.Node piece : flow.getChildren())
+            if (piece instanceof javafx.scene.text.Text run
+                && run.getFill() instanceof javafx.scene.paint.Color colour)
+                ink.putIfAbsent(run.getText(), colour);
+        check("the keyword is coloured as a keyword",
+              ink.containsKey("update") && ink.get("update").equals(Theme.syntax().keyword()));
+        check("the class is coloured as a class",
+              ink.containsKey("Organization") && ink.get("Organization").equals(Theme.syntax().entity()));
+        check("the field is coloured as a field",
+              ink.containsKey("name") && ink.get("name").equals(Theme.syntax().field()));
+        check("and the three do not share one ink",
+              java.util.Set.of(ink.get("update"), ink.get("Organization"), ink.get("name")).size() == 3);
+        // THE VALUES ARE DATA, NOT DQL. Lexing them would paint a member's name in a column's colour
+        // the moment it matched a field name, on the screen where that would mislead most. So no run
+        // carrying a value may wear a syntax ink.
+        //
+        // The previous version of this looked for a run whose text began "    $" and found none —
+        // the line is laid out in pieces, so that run never existed and the check passed by never
+        // running. It asks about the pieces now.
+        javafx.scene.text.Text typed = null, placeholder = null;
+        for (javafx.scene.Node piece : flow.getChildren())
+            if (piece instanceof javafx.scene.text.Text run) {
+                if (run.getText().contains("The Centre"))
+                    typed = run;
+                if ("$1".equals(run.getText()) && placeholder == null)
+                    placeholder = run;
+            }
+        check("the value that was typed is in the preview as its own piece",
+              typed != null && placeholder != null);
+        if (typed != null && placeholder != null) {
+            java.util.Set<javafx.scene.paint.Color> syntax = java.util.Set.of(
+                Theme.syntax().keyword(), Theme.syntax().entity(), Theme.syntax().field(),
+                Theme.syntax().comment());
+            check("it wears none of the syntax inks", !syntax.contains(typed.getFill()));
+            // AND IT IS WRITTEN THE WAY THE GRID WRITES A VALUE: same ink, same weight. It is the
+            // same value, moved out of the row and into the sentence about to change it, and the
+            // reader checks it here character by character before pressing OK.
+            check("it is written in the ink the window writes a value in",
+                  Theme.plain().equals(typed.getFill()));
+            check("and in the weight the grid gives a value, so it reads as the value it is",
+                  typed.getFont().getStyle().toLowerCase().contains("bold"));
+            check("while its placeholder keeps the parameter colour, to lead the eye to it",
+                  Theme.syntax().parameter().equals(placeholder.getFill())
+                  && !placeholder.getFill().equals(typed.getFill()));
+        }
+        // The rule confirmWrite states: on a dialog that changes a real database, Enter must not send.
+        javafx.scene.control.Button sends = (javafx.scene.control.Button)
+            asking.getDialogPane().lookupButton(javafx.scene.control.ButtonType.OK);
+        javafx.scene.control.Button drops = (javafx.scene.control.Button)
+            asking.getDialogPane().lookupButton(javafx.scene.control.ButtonType.CANCEL);
+        check("Enter does not send it — Cancel is what the keyboard reaches",
+              drops != null && drops.isDefaultButton());
+        check("and the button that sends is not the default one",
+              sends != null && !sends.isDefaultButton());
+        // A BUTTON SAYS WHAT IT DOES. "OK" answers no question; the header asks one, and this is
+        // the word that answers it.
+        check("it says what pressing it does, not OK: " + (sends == null ? "" : sends.getText()),
+              sends != null && "Send".equals(sends.getText()));
+        check("and the header asks for that same word, so the two read as question and answer",
+              asking.getHeaderText().startsWith("Send "));
+
+        section("The graph is the same object, so a change made there shows here");
+        explore.invoke(app, view);
+        TreeTableView<DqlEntityTree.Node> tree =
+            (TreeTableView<DqlEntityTree.Node>) field(view, "explorer");
+        check("the graph takes edits", tree.isEditable());
+        TreeItem<DqlEntityTree.Node> first = tree.getRoot().getChildren().get(0);
+        first.setExpanded(true);
+        settle(stage);
+        TreeTableCell<?, ?> onName = treeCell(tree, "name");
+        check("the graph's line for name was found", onName != null);
+        if (onName != null) {
+            check("and it already carries the grid's change: " + onName.getText(),
+                  "The Centre".equals(onName.getText()));
+            onName.startEdit();
+            check("it opens for typing", onName.getGraphic() instanceof TextField);
+            ((TextField) onName.getGraphic()).setText("A Third Name");
+            ((TreeTableCell<Object, Object>) onName).commitEdit(onName.getItem());
+            check("the graph now reads it: " + onName.getText(),
+                  "A Third Name".equals(onName.getText()));
+        }
+        TreeTableCell<?, ?> onKey = treeCell(tree, "id");
+        check("the key is no more writable here than it was there",
+              onKey == null || !editable(onKey));
+
+        call(view, "showRows");   // the graph is in front; the grid has to come back
+        settle(stage);
+        check("and back in the grid the cell carries what the graph was told: "
+              + onScreen(grid, 1, 0).getText(),
+              "A Third Name".equals(onScreen(grid, 1, 0).getText()));
+        check("still counted once, because it is the same field written twice: " + note.getText(),
+              note.getText().startsWith("2 changes waiting"));
+
+        section("Saving goes out through the write door, as the caller the rows were read as");
+        // THE ONE UNFORGIVABLE BUG this window is arranged to prevent is a write that goes as somebody
+        // other than the caller on screen. Pointed at no server at all, asCaller refuses before it runs
+        // anything — and the WRITE refusal is worded differently from the read one, so the words say
+        // which door this went through. Submitting outside that call would reach the submit service
+        // with no connection and no session restored, and would not produce this sentence.
+        Method send = KbsCliUiApplication.class.getDeclaredMethod("sendEdits", viewType,
+            dev.webfx.stack.db.query.cli.DqlEntityEdit.class, java.util.List.class, int.class);
+        send.setAccessible(true);
+        boolean anonymousWas = Boolean.TRUE.equals(field(app, "anonymousCaller"));
+        WindowCheckSupport.set(app, "anonymousCaller", true);
+        // ON A WORKER, AS THE WINDOW RUNS IT, and joined with a deadline. Called on this thread it
+        // would be the FX thread asking itself a question through askOnFxThread if the connection
+        // were ever dropped from this path -- a deadlock, which the runner reports as a two-minute
+        // hang rather than as the answer to anything. A worker makes that same mistake come back as
+        // a plain empty refusal, which is a check failing and saying why.
+        String[] said = {""};
+        Thread sending = new Thread(() -> {
+            try {
+                send.invoke(app, view, session(drawn), preview, preview.size());
+            } catch (java.lang.reflect.InvocationTargetException wrapped) {
+                said[0] = String.valueOf(wrapped.getCause().getMessage());
+            } catch (Exception other) {
+                said[0] = String.valueOf(other);
+            }
+        }, "check-send");
+        sending.setDaemon(true);
+        sending.start();
+        sending.join(5000);
+        WindowCheckSupport.set(app, "anonymousCaller", anonymousWas);
+        String refusal = said[0];
+        check("it refused rather than sending: " + refusal, !refusal.isEmpty());
+        check("in the words of the WRITE path, not the read one",
+              refusal.startsWith("A write with NO session"));
+        check("and nothing was sent, so the changes are still waiting",
+              session(drawn).hasChanges());
+
+        section("A transaction is open, so these are refused rather than overtaking it");
+        dev.webfx.stack.db.query.cli.WriteBatch batch =
+            (dev.webfx.stack.db.query.cli.WriteBatch) field(app, "writeBatch");
+        batch.begin("alice · no server named");
+        call(app, "saveEdits", view);
+        javafx.scene.control.Label bar = (javafx.scene.control.Label) field(app, "status");
+        check("it says a transaction is in the way: " + bar.getText(),
+              bar.getText().contains("transaction is open"));
+        check("and says what to do about it rather than only that it will not",
+              bar.getText().contains("Commit") && bar.getText().contains("roll it back"));
+        check("painted as a refusal", isRefusalStyle(bar));
+        check("the changes are untouched", session(drawn).hasChanges());
+        batch.rollback();
+
+        section("The two buttons carry pictures, not just words");
+        javafx.scene.control.Button saveButton =
+            (javafx.scene.control.Button) field(view, "saveEdits");
+        javafx.scene.control.Button cancelButton =
+            (javafx.scene.control.Button) field(view, "cancelEdits");
+        check("Save has one", saveButton.getGraphic() != null);
+        check("Cancel has one", cancelButton.getGraphic() != null);
+        // AND THEY SAY THEIR OWN NAMES. The strip's note grows with the server's name, an HBox takes
+        // the space it needs off whatever will give it, and a Button gives: on production the pair
+        // came out as "Can..." and "Sav...", which is the one place in this window where a half-read
+        // label decides whether a write happens.
+        settle(stage);
+        check("Save is wide enough to say Save: " + saveButton.getWidth(),
+              saveButton.getWidth() + 0.5 >= saveButton.prefWidth(-1));
+        check("and Cancel to say Cancel: " + cancelButton.getWidth(),
+              cancelButton.getWidth() + 0.5 >= cancelButton.prefWidth(-1));
+        check("and they are not the same picture",
+              !WindowCheckSupport.svgOf(saveButton.getGraphic())
+                  .equals(WindowCheckSupport.svgOf(cancelButton.getGraphic())));
+
+        section("The strip says which server these changes would land in — in three ways");
+        javafx.scene.layout.HBox strip = (javafx.scene.layout.HBox) field(view, "editStrip");
+        javafx.scene.control.Label stripNote = (javafx.scene.control.Label) field(view, "editNote");
+        Object originWas = field(view, "origin");
+
+        WindowCheckSupport.set(view, "origin",
+            dev.webfx.stack.db.query.cli.ResultOrigin.visitor("wss://staging.kadampabookings.org:443/bus"));
+        call(app, "syncEditStrip", view);
+        String onStaging = strip.getStyle();
+        String saidStaging = stripNote.getText();
+
+        WindowCheckSupport.set(view, "origin",
+            dev.webfx.stack.db.query.cli.ResultOrigin.visitor("wss://kbs3.kadampabookings.org/bus"));
+        call(app, "syncEditStrip", view);
+        String onProduction = strip.getStyle();
+        String saidProduction = stripNote.getText();
+
+        check("staging and production do not paint the strip the same: "
+              + firstColour(onStaging) + " vs " + firstColour(onProduction),
+              !onStaging.equals(onProduction));
+        // COLOUR IS NOT ENOUGH ON ITS OWN. Red against green is the worst available axis for a safety
+        // distinction, so the border is thicker for production and the note says the word — one
+        // channel for a reader with a red-green deficiency, one for a monochrome screen.
+        check("production draws a thicker border than staging: "
+              + width(onProduction) + " vs " + width(onStaging),
+              width(onProduction) > width(onStaging));
+        check("and the note says staging in words: " + saidStaging,
+              saidStaging.endsWith("· staging"));
+        check("and says PRODUCTION in words: " + saidProduction,
+              saidProduction.contains("PRODUCTION"));
+        check("the word is the server the ROWS came from, not wherever the picker points",
+              saidProduction.endsWith("· PRODUCTION"));
+
+        // AND THE DIALOG CARRIES IT TOO. The confirmation is a separate window that covers the strip
+        // up, and it is where the write is actually agreed to: if the colour stopped at the strip,
+        // the last surface a reader looks at before pressing OK would be the one that no longer said
+        // which database this lands in. Same three channels, checked the same way.
+        javafx.scene.control.Alert onProd = (javafx.scene.control.Alert) dialog.invoke(app, view, preview);
+        String dialogProduction = ((javafx.scene.layout.VBox) onProd.getDialogPane().getContent()).getStyle();
+        String headerProduction = onProd.getHeaderText();
+        WindowCheckSupport.set(view, "origin",
+            dev.webfx.stack.db.query.cli.ResultOrigin.visitor("wss://staging.kadampabookings.org:443/bus"));
+        javafx.scene.control.Alert onStag = (javafx.scene.control.Alert) dialog.invoke(app, view, preview);
+        String dialogStaging = ((javafx.scene.layout.VBox) onStag.getDialogPane().getContent()).getStyle();
+        check("the dialog is painted by the server too: "
+              + firstColour(dialogStaging) + " vs " + firstColour(dialogProduction),
+              !dialogStaging.isBlank() && !dialogStaging.equals(dialogProduction));
+        check("and takes the same colour the strip behind it took, not a second opinion",
+              firstColour(dialogStaging).equals(firstColour(onStaging))
+              && firstColour(dialogProduction).equals(firstColour(onProduction)));
+        check("production frames the dialog more thickly than staging: "
+              + width(dialogProduction) + " vs " + width(dialogStaging),
+              width(dialogProduction) > width(dialogStaging));
+        check("and the header names the server in words, for a reader who sees neither: "
+              + headerProduction, headerProduction.contains("kadampabookings.org"));
+
+        // THE BUTTON THAT COMMITS WEARS THE SERVER TOO — red because it is production, not red
+        // always. An always-red confirm inside a green staging frame would spend the one colour
+        // that says "live database" on the saves where it does not apply.
+        javafx.scene.control.Button sendsProd = (javafx.scene.control.Button)
+            onProd.getDialogPane().lookupButton(javafx.scene.control.ButtonType.OK);
+        javafx.scene.control.Button sendsStag = (javafx.scene.control.Button)
+            onStag.getDialogPane().lookupButton(javafx.scene.control.ButtonType.OK);
+        check("the send button is filled on production: " + firstColour(sendsProd.getStyle()),
+              sendsProd.getStyle().contains(Theme.serverFill(org.kadampabookings.kbs.cli.config.ServerEnvironment.PRODUCTION)));
+        check("and filled differently on staging: " + firstColour(sendsStag.getStyle()),
+              sendsStag.getStyle().contains(Theme.serverFill(org.kadampabookings.kbs.cli.config.ServerEnvironment.STAGING))
+              && !sendsStag.getStyle().equals(sendsProd.getStyle()));
+        // MEASURED, NOT EYEBALLED. A fill is not a frame: this one has a word printed on it. The
+        // staging green the FRAME uses is 3.3:1 against white and would have failed here, which is
+        // why serverFill is a scale of its own — and why this check computes the ratio rather than
+        // trusting that somebody checked once.
+        for (org.kadampabookings.kbs.cli.config.ServerEnvironment each : new org.kadampabookings.kbs.cli.config.ServerEnvironment[]{org.kadampabookings.kbs.cli.config.ServerEnvironment.PRODUCTION,
+                org.kadampabookings.kbs.cli.config.ServerEnvironment.STAGING, org.kadampabookings.kbs.cli.config.ServerEnvironment.LOCAL}) {
+            double ratio = contrast(Theme.serverFill(each), Theme.serverFillInk());
+            check("the word on a " + each.label() + " button is readable on it: "
+                  + String.format("%.2f", ratio) + ":1", ratio >= 4.5);
+        }
+        check("and the ink is stated on the button, never left to the theme",
+              sendsProd.getStyle().contains("-fx-text-fill"));
+        WindowCheckSupport.set(view, "origin",
+            dev.webfx.stack.db.query.cli.ResultOrigin.visitor("wss://kbs3.kadampabookings.org/bus"));
+
+        section("A save refuses once the window is no longer the caller that read the rows");
+        // asCaller runs as whoever the PICKER names now. Reading as one caller, switching, and saving
+        // would send the changes as somebody else — the substitution this window exists to prevent.
+        boolean anonWas = Boolean.TRUE.equals(field(app, "anonymousCaller"));
+        WindowCheckSupport.set(app, "anonymousCaller", false);
+        call(app, "saveEdits", view);
+        javafx.scene.control.Label line = (javafx.scene.control.Label) field(app, "status");
+        check("it refuses in words: " + line.getText(),
+              line.getText().contains("read as") && line.getText().contains("window is now"));
+        check("and says how to put it right", line.getText().contains("Caller"));
+        check("painted as a refusal", isRefusalStyle(line));
+        check("the changes are still waiting", session(drawn).hasChanges());
+        WindowCheckSupport.set(app, "anonymousCaller", anonWas);
+        WindowCheckSupport.set(view, "origin", originWas);
+        call(app, "syncEditStrip", view);
+
+        section("A write the server would not take says so in red");
+        // THE ONE REPORTED FROM THE REAL WINDOW. Every other message on this path was marked as a
+        // refusal and this one was not, so it arrived as ordinary grey text — while the rows on
+        // screen still showed the typed values, which is the state in which a quiet message is worst.
+        Method refuse = KbsCliUiApplication.class.getDeclaredMethod("notSent", viewType,
+            Throwable.class);
+        refuse.setAccessible(true);
+        refuse.invoke(app, view, new IllegalStateException(
+            "This write was refused: Server error: [NotAuthorized]"));
+        javafx.scene.control.Label refusalLine = (javafx.scene.control.Label) field(app, "status");
+        check("it says what the server said: " + refusalLine.getText(),
+              refusalLine.getText().contains("Not sent")
+              && refusalLine.getText().contains("NotAuthorized"));
+        check("painted as a refusal, not as a note", isRefusalStyle(refusalLine));
+        check("and says the changes are still waiting, because they are",
+              refusalLine.getText().contains("still waiting") && session(drawn).hasChanges());
+
+        section("Cancel leaves the answer as it was read");
+        call(app, "cancelEdits", view);
+        settle(stage);
+        check("the strip is gone", holder.getBottom() == null);
+        check("the cell reads what the server sent: " + onScreen(grid, 1, 0).getText(),
+              "A Centre".equals(onScreen(grid, 1, 0).getText()));
+        check("the number too: " + onScreen(grid, 2, 0).getText(),
+              "1.7689121".equals(onScreen(grid, 2, 0).getText()));
+        check("and no cell is washed",
+              !onScreen(grid, 1, 0).getStyle().contains(Theme.pendingCell()));
+        check("nothing is waiting", !session(drawn).hasChanges());
+
+        section("A sorted grid still edits the row it is showing");
+        // A TableView SORTS ITS ITEMS LIST IN PLACE, so after a header click a cell's index is its
+        // position in the order somebody clicked, and the answer's rows are still in the order they
+        // arrived. iconCell is keyed on the row array by identity for exactly this reason; a cell that
+        // wrote by index would write to whichever entity happens to sit at that position — the right
+        // value, in the right-looking cell, on the wrong row of the database.
+        show.invoke(app, view, drawn);          // sorting is destructive; start from the answer's order
+        settle(stage);
+        javafx.scene.control.TableColumn<?, ?> byName = grid.getColumns().get(1);
+        ((javafx.scene.control.TableColumn<Object, Object>) byName)
+            .setSortType(javafx.scene.control.TableColumn.SortType.DESCENDING);
+        grid.getSortOrder().setAll((javafx.scene.control.TableColumn) byName);
+        grid.sort();
+        settle(stage);
+        TableCell<?, ?> top = onScreen(grid, 1, 0);
+        check("the grid is showing the LAST row first: " + top.getText(),
+              "B Centre".equals(top.getText()));
+        top.startEdit();
+        ((TableCell<Object, String>) top).commitEdit("Sorted Centre");
+        check("the cell it was typed into shows it: " + top.getText(),
+              "Sorted Centre".equals(top.getText()));
+        java.util.List<String> sortedPreview = session(drawn).preview();
+        check("one statement", sortedPreview.size() == 1);
+        String sorted = sortedPreview.isEmpty() ? "" : sortedPreview.get(0);
+        check("and it updates the row that was ON SCREEN (156), not the one at that index (242): "
+              + sorted.replace("\n", " "), sorted.contains("156") && !sorted.contains("242"));
+        check("the other row is untouched: " + onScreen(grid, 1, 1).getText(),
+              "A Centre".equals(onScreen(grid, 1, 1).getText()));
+        session(drawn).cancel();
+
+        section("The raw reading is read-only, because its columns are not the statement's fields");
+        Object raw = call(drawn, "alternate");
+        show.invoke(app, view, raw);
+        settle(stage);
+        check("the grid refuses edits there", !grid.isEditable());
+        for (int c = 0; c < grid.getColumns().size(); c++)
+            check("column " + c + " of the raw reading is not editable",
+                  !grid.getColumns().get(c).isEditable());
+    }
+
+    /** The session behind a drawn reading. */
+    private static dev.webfx.stack.db.query.cli.DqlEntityEdit session(Object result) throws Exception {
+        return (dev.webfx.stack.db.query.cli.DqlEntityEdit) call(result, "edit");
+    }
+
+    private static boolean editable(TreeTableCell<?, ?> cell) throws Exception {
+        Method writable = cell.getClass().getDeclaredMethod("writable");
+        writable.setAccessible(true);
+        return (Boolean) writable.invoke(cell);
+    }
+
+    private static void settle(Stage stage) {
+        stage.getScene().getRoot().applyCss();
+        stage.getScene().getRoot().layout();
+    }
+
+    private static TableCell<?, ?> onScreen(TableView<?> grid, int column, int row) {
+        javafx.scene.control.TableColumn<?, ?> wanted = grid.getColumns().get(column);
+        for (javafx.scene.Node node : grid.lookupAll(".table-cell"))
+            if (node instanceof TableCell<?, ?> cell && cell.getTableColumn() == wanted
+                && cell.getIndex() == row)
+                return cell;
+        return null;
+    }
+
+    /** The value cell of the graph's line for that field, as it is rendered. */
+    private static TreeTableCell<?, ?> treeCell(TreeTableView<DqlEntityTree.Node> tree, String label) {
+        var valueColumn = tree.getColumns().get(1);
+        for (javafx.scene.Node node : tree.lookupAll(".tree-table-cell"))
+            if (node instanceof TreeTableCell<?, ?> cell && cell.getTableColumn() == valueColumn
+                && cell.getItem() instanceof DqlEntityTree.Node twig && label.equals(twig.label()))
+                return cell;
+        return null;
+    }
+
+    /** Whether the status line is wearing the window's refusal colours rather than plain text. */
+    private static boolean isRefusalStyle(javafx.scene.control.Label bar) {
+        return bar.getStyle().contains(Theme.problemBackground())
+            && bar.getStyle().contains(Theme.problemInk());
+    }
+
+    /** The first colour in a style string, for saying what a check compared. */
+    private static String firstColour(String style) {
+        java.util.regex.Matcher found =
+            java.util.regex.Pattern.compile("(#[0-9A-Fa-f]{6}|rgba?\\([^)]*\\))").matcher(style);
+        return found.find() ? found.group(1) : "none";
+    }
+
+    /** The top border width a style string sets, or 0. */
+    /** WCAG relative-luminance contrast between two hex colours, the ratio the guideline states. */
+    private static double contrast(String one, String other) {
+        double a = luminance(javafx.scene.paint.Color.web(one));
+        double b = luminance(javafx.scene.paint.Color.web(other));
+        return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+    }
+
+    private static double luminance(javafx.scene.paint.Color colour) {
+        return 0.2126 * channel(colour.getRed())
+             + 0.7152 * channel(colour.getGreen())
+             + 0.0722 * channel(colour.getBlue());
+    }
+
+    private static double channel(double value) {
+        return value <= 0.03928 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4);
+    }
+
+    private static double width(String style) {
+        java.util.regex.Matcher found =
+            java.util.regex.Pattern.compile("-fx-border-width: *([0-9.]+)").matcher(style);
+        return found.find() ? Double.parseDouble(found.group(1)) : 0;
+    }
+}

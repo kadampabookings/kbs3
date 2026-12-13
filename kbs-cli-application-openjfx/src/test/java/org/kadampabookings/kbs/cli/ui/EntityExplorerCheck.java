@@ -40,7 +40,7 @@ public class EntityExplorerCheck {
 
         Class<?> resultType = Class.forName("org.kadampabookings.kbs.cli.ui.KbsCliUiApplication$Result");
         Class<?> viewType = Class.forName("org.kadampabookings.kbs.cli.ui.KbsCliUiApplication$ResultView");
-        Method both = KbsCliUiApplication.class.getDeclaredMethod("bothReadings", DqlResult.class,
+        Method both = KbsCliUiApplication.class.getDeclaredMethod("bothReadings", DqlResult.class, String.class,
             DqlEntityTable.Table.class, boolean.class, String.class);
         Method show = KbsCliUiApplication.class.getDeclaredMethod("show", viewType, resultType);
         Method showExplorer = KbsCliUiApplication.class.getDeclaredMethod("showExplorer", viewType);
@@ -59,8 +59,8 @@ public class EntityExplorerCheck {
             org.kadampabookings.kbs.cli.config.KbsDataSource.ID, statement, rows, false);
         // IF THIS IS NULL THE WHOLE CHECK PROVES NOTHING, so it is asserted rather than branched on.
         check("the fixture maps to entities", entities != null && entities.entities() != null);
-        Object answer = both.invoke(app, new DqlResult(rows), entities, false, "");
-        Object nothing = both.invoke(app, new DqlResult(rows), null, false, "");
+        Object answer = both.invoke(app, new DqlResult(rows), statement, entities, false, "");
+        Object nothing = both.invoke(app, new DqlResult(rows), statement, null, false, "");
 
         section("One control naming all three shapes, in the order they step away from the rows");
         ToggleButton tree = (ToggleButton) WindowCheckSupport.field(app, "treeShape");

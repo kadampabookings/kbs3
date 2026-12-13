@@ -41,7 +41,7 @@ public final class EntityNavigationCheck {
 
         Class<?> resultType = Class.forName("org.kadampabookings.kbs.cli.ui.KbsCliUiApplication$Result");
         Class<?> viewType = Class.forName("org.kadampabookings.kbs.cli.ui.KbsCliUiApplication$ResultView");
-        Method both = KbsCliUiApplication.class.getDeclaredMethod("bothReadings", DqlResult.class,
+        Method both = KbsCliUiApplication.class.getDeclaredMethod("bothReadings", DqlResult.class, String.class,
             DqlEntityTable.Table.class, boolean.class, String.class);
         Method show = KbsCliUiApplication.class.getDeclaredMethod("show", viewType, resultType);
         for (Method m : new Method[]{both, show}) m.setAccessible(true);
@@ -59,7 +59,7 @@ public final class EntityNavigationCheck {
             "select name,country.(id, name) from Organization", rows, false);
         check("the fixture read as entities, or nothing below means anything", entities != null);
         Object view = call(app, "targetView", false);
-        show.invoke(app, view, both.invoke(app, new DqlResult(rows), entities, false, ""));
+        show.invoke(app, view, both.invoke(app, new DqlResult(rows), "select name,country.(id, name) from Organization", entities, false, ""));
         stage.getScene().getRoot().applyCss();
         stage.getScene().getRoot().layout();
         TableView<?> grid = (TableView<?>) field(view, "table");
@@ -99,7 +99,7 @@ public final class EntityNavigationCheck {
               chosen != null && chosen.getParent() == second);
 
         section("The id column names the row's own object");
-        show.invoke(app, view, both.invoke(app, new DqlResult(rows), entities, false, ""));
+        show.invoke(app, view, both.invoke(app, new DqlResult(rows), "select name,country.(id, name) from Organization", entities, false, ""));
         stage.getScene().getRoot().applyCss();
         stage.getScene().getRoot().layout();
         // `name` heads column 0 here; the row's own identity is what the explorer calls the row.
@@ -141,7 +141,7 @@ public final class EntityNavigationCheck {
             org.kadampabookings.kbs.cli.config.KbsDataSource.ID,
             "select id,name from Organization", idRows, false);
         call(view, "showRows");                      // the graph is in front; the grid has to come back
-        show.invoke(app, view, both.invoke(app, new DqlResult(idRows), idEntities, false, ""));
+        show.invoke(app, view, both.invoke(app, new DqlResult(idRows), "select id,name from Organization", idEntities, false, ""));
         call(view, "showRows");
         stage.getScene().getRoot().applyCss();
         stage.getScene().getRoot().layout();

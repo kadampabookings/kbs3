@@ -293,6 +293,22 @@ final class Theme {
         return Color.web(muted());
     }
 
+    /**
+     * The fill behind a cell holding a change nobody has sent yet.
+     *
+     * <p>A WASH for {@link #problemRow}'s reason — it sits under ink the cell already has, which here
+     * carries its own meaning (teal for an identity, plain for a value), so the colour of a changed
+     * cell must not be the colour of what is in it.
+     *
+     * <p>AMBER rather than red or green, because waiting is neither. Red would say the edit is wrong
+     * and green would say it is done, and the one thing this state means is that the server has not
+     * been told. It is the same hue the field headers take, which is the window's colour for "this is
+     * a field", and a pending cell is a field about to be written.
+     */
+    static String pendingCell() {
+        return DARK.get() ? "#453613" : "#FBEFCB";
+    }
+
     /** The hairline above the result bar and down the side of the tool bar. */
     static String hairline() {
         return DARK.get() ? "#282828" : "#d0d0d0";
@@ -433,6 +449,38 @@ final class Theme {
     }
 
     /** Production draws thicker, so the difference survives a reader who cannot see the colour. */
+    /**
+     * The FILL of a button that commits to this server, as opposed to the hairline that frames it.
+     *
+     * <p>A frame colour and a fill colour cannot be the same value. A frame is seen against the
+     * window's own background and is tuned for that; a fill has white text on it and must carry that
+     * text. {@link #serverFrame}'s staging green is {@code #81C784} in the dark theme and
+     * {@code #43A047} in the light one — measured against a panel, where they are right, and 2.1:1
+     * and 3.3:1 against white, where they are not. So this is a separate scale, measured for the job
+     * it does: every value here carries {@link #serverFillInk} at 4.5:1 or better.
+     *
+     * <p>It does not change with the theme, and that is deliberate rather than an omission. The
+     * contrast that matters is between the fill and the word printed on it, and both travel together;
+     * swinging the fill lighter in dark mode, as the frame does, would only put the pair back under
+     * the ratio this exists to hold.
+     *
+     * <p>Null for a server nobody has named — an unstyled button, since there is nothing to say.
+     */
+    static String serverFill(ServerEnvironment environment) {
+        return switch (environment) {
+            // The ratios are the ones CellEditingCheck measures, not ones estimated here.
+            case PRODUCTION -> "#B3261E"; // 6.54:1 on white
+            case STAGING -> "#2E7D32";    // 5.13:1 — NOT #43A047, which measures 3.30:1 and fails
+            case LOCAL -> "#1D4ED8";      // 6.70:1
+            case UNKNOWN -> null;
+        };
+    }
+
+    /** What is written ON that fill. Stated, never inherited: see {@link #serverFill}. */
+    static String serverFillInk() {
+        return "#FFFFFF";
+    }
+
     static double serverFrameWidth(ServerEnvironment environment) {
         return environment.dangerous() ? 3 : environment == ServerEnvironment.UNKNOWN ? 1 : 1.5;
     }

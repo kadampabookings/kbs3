@@ -51,7 +51,7 @@ public class HeaderColoursCheck {
 
         Class<?> resultType = Class.forName("org.kadampabookings.kbs.cli.ui.KbsCliUiApplication$Result");
         Class<?> viewType = Class.forName("org.kadampabookings.kbs.cli.ui.KbsCliUiApplication$ResultView");
-        Method both = KbsCliUiApplication.class.getDeclaredMethod("bothReadings", DqlResult.class,
+        Method both = KbsCliUiApplication.class.getDeclaredMethod("bothReadings", DqlResult.class, String.class,
             DqlEntityTable.Table.class, boolean.class, String.class);
         Method show = KbsCliUiApplication.class.getDeclaredMethod("show", viewType, resultType);
         Method headerText = KbsCliUiApplication.class.getDeclaredMethod("headerText", String.class,
@@ -67,7 +67,7 @@ public class HeaderColoursCheck {
         DqlEntityTable.Table entities = DqlEntityTable.of(
             org.kadampabookings.kbs.cli.config.KbsDataSource.ID, statement, rows, false);
         Object view = call(app, "targetView", false);
-        Object drawn = both.invoke(app, new DqlResult(rows), entities, false, "");
+        Object drawn = both.invoke(app, new DqlResult(rows), statement, entities, false, "");
 
         section("1. Only one reading has headers that are fields at all");
         check("the drawn one does", (boolean) call(drawn, "fieldHeaders"));
@@ -222,7 +222,7 @@ public class HeaderColoursCheck {
         String withNumber = "select id,name,latitude from Organization";
         DqlEntityTable.Table numericEntities = DqlEntityTable.of(
             org.kadampabookings.kbs.cli.config.KbsDataSource.ID, withNumber, numericRows, false);
-        Object drawnNumeric = both.invoke(app, new DqlResult(numericRows), numericEntities, false, "");
+        Object drawnNumeric = both.invoke(app, new DqlResult(numericRows), withNumber, numericEntities, false, "");
         show.invoke(app, view, drawnNumeric);
         stage.getScene().getRoot().applyCss();
         stage.getScene().getRoot().layout();
@@ -265,7 +265,7 @@ public class HeaderColoursCheck {
         DqlEntityTable.Table groupEntities = DqlEntityTable.of(
             org.kadampabookings.kbs.cli.config.KbsDataSource.ID,
             "select name,country.(id, name) from Organization", groupRows, false);
-        show.invoke(app, view, both.invoke(app, new DqlResult(groupRows), groupEntities, false, ""));
+        show.invoke(app, view, both.invoke(app, new DqlResult(groupRows), "select name,country.(id, name) from Organization", groupEntities, false, ""));
         stage.getScene().getRoot().applyCss();
         stage.getScene().getRoot().layout();
         javafx.scene.control.TableCell<?, ?> groupCell = onScreen(grid, 1, 0);

@@ -41,7 +41,7 @@ public class BothReadingsCheck {
 
         Class<?> resultType = Class.forName("org.kadampabookings.kbs.cli.ui.KbsCliUiApplication$Result");
         Class<?> viewType = Class.forName("org.kadampabookings.kbs.cli.ui.KbsCliUiApplication$ResultView");
-        Method both = KbsCliUiApplication.class.getDeclaredMethod("bothReadings", DqlResult.class,
+        Method both = KbsCliUiApplication.class.getDeclaredMethod("bothReadings", DqlResult.class, String.class,
             DqlEntityTable.Table.class, boolean.class, String.class);
         both.setAccessible(true);
         Method show = KbsCliUiApplication.class.getDeclaredMethod("show", viewType, resultType);
@@ -55,7 +55,7 @@ public class BothReadingsCheck {
         DqlResult answer = new DqlResult(rows.build());
 
         section("An answer nothing can map has ONE reading, and says it is the raw one");
-        Object alone = both.invoke(app, answer, null, false, ", read with NO session");
+        Object alone = both.invoke(app, answer, "select id,name from Organization", null, false, ", read with NO session");
         check("it is marked as the raw reading", (boolean) call(alone, "rawReading"));
         // An aggregate is not an entity. There is nothing to toggle to, and the toggle has to say so
         // rather than offer a swap that would redraw the same rows.
@@ -72,7 +72,7 @@ public class BothReadingsCheck {
         // IF THIS IS NULL THE SECTION PROVES NOTHING, so it is asserted rather than branched on: a
         // check that quietly takes the other path when its fixture fails is a check that passes.
         check("the model maps this statement, so there is a second reading to pair", entities != null);
-        Object paired = both.invoke(app, answer, entities, false, ", read with NO session");
+        Object paired = both.invoke(app, answer, "select id,name from Organization", entities, false, ", read with NO session");
         check("the one on top is NOT the raw reading", !(boolean) call(paired, "rawReading"));
         Object alternate = call(paired, "alternate");
         check("it carries the raw one as its alternate", alternate != null);
@@ -86,7 +86,7 @@ public class BothReadingsCheck {
               ((String) call(paired, "note")).contains("as a client draws them"));
 
         section("The DQL-runtime stamp reaches both, a mode that changes compilation not being invisible");
-        Object stamped = both.invoke(app, answer, entities, true, "");
+        Object stamped = both.invoke(app, answer, "select id,name from Organization", entities, true, "");
         check("the client reading is stamped",
               ((String) call(stamped, "note")).contains("DQL runtime"));
         check("and so is the raw one",

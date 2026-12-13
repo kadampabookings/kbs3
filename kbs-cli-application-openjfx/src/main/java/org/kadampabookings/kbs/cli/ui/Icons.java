@@ -399,6 +399,30 @@ final class Icons {
      */
     private static final String[] LOADER_CIRCLE = {"M21 12a9 9 0 1 1-6.219-8.56"};
 
+    /**
+     * lucide-react v0.474.0 "save" — sends the waiting changes to the database.
+     *
+     * <p>Path data in the original, so this diffs against lucide character for character. The floppy
+     * disk is an odd picture for a database write in 2026 and it is still the one every reader knows
+     * for "commit what I typed"; the alternatives say something else — a cloud is an upload, a check
+     * is "this is correct", and an arrow into a tray is an import.
+     */
+    private static final String[] SAVE = {
+        "M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z",
+        "M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7",
+        "M7 3v4a1 1 0 0 0 1 1h7"};
+
+    /**
+     * lucide-react v0.474.0 "undo-2" — puts the typed values back to what was read.
+     *
+     * <p><b>Not an X.</b> The button beside Save does not dismiss anything: it restores every cell to
+     * the value the answer arrived with, which is what an undo arrow says and what a close cross does
+     * not. The pair then reads as "send it" against "put it back" rather than "yes" against "no".
+     */
+    private static final String[] UNDO_2 = {
+        "M9 14 4 9l5-5",
+        "M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"};
+
     private Icons() {
     }
 
@@ -440,6 +464,16 @@ final class Icons {
     /** The visitor with no session at all. */
     static Node anonymous(double size) {
         return icon(size, false, VENETIAN_MASK);
+    }
+
+    /** Save: send the changes waiting in a grid to the database. */
+    static Node save(double size) {
+        return icon(size, false, SAVE);
+    }
+
+    /** Cancel: put every edited cell back to what the answer held. */
+    static Node undo(double size) {
+        return icon(size, false, UNDO_2);
     }
 
     /** The picker row that opens the sign-in dialog. */
