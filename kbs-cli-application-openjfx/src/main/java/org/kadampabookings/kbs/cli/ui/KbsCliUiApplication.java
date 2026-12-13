@@ -6890,6 +6890,109 @@ public final class KbsCliUiApplication extends Application {
      * <p>Re-asked from Theme at render time, like every other painted cell here, so a flip repaints.
      */
     /**
+     * Makes a drawn identity open the graph at the object it names.
+     *
+     * <p>The grid says {@code Country 77} and the explorer says {@code Country 77}, so the one is
+     * plainly the other written in a different place; this is the step from the one to the other that
+     * a reader would otherwise take by hand — press Tree, open the right row, read down it.
+     *
+     * <p>The hand and the underline are the whole of the affordance. A coloured word in a grid is not
+     * obviously a thing to press, and this window has coloured words that are not.
+     */
+    private void opensOnto(javafx.scene.Node node, ResultView view, int row, String target) {
+        node.setCursor(javafx.scene.Cursor.HAND);
+        node.setOnMouseClicked(click -> {
+            if (click.getButton() == javafx.scene.input.MouseButton.PRIMARY
+                && click.getClickCount() == 1)
+                reveal(view, row, target);
+        });
+        node.setOnMouseEntered(entered -> underline(node, true));
+        node.setOnMouseExited(exited -> underline(node, false));
+    }
+
+    /** The same node, saying nothing: what a recycled cell must be left as. */
+    private static void notALink(javafx.scene.Node node) {
+        node.setCursor(null);
+        node.setOnMouseClicked(null);
+        node.setOnMouseEntered(null);
+        node.setOnMouseExited(null);
+        underline(node, false);
+    }
+
+    /** Text and Labeled both underline, and share no type that says so. */
+    private static void underline(javafx.scene.Node node, boolean on) {
+        if (node instanceof javafx.scene.text.Text text)
+            text.setUnderline(on);
+        else if (node instanceof javafx.scene.control.Labeled labeled)
+            labeled.setUnderline(on);
+    }
+
+    /**
+     * Opens the graph on one object, named as the grid named it.
+     *
+     * <p>The row is opened whatever happens, because the row is where the reader was: clicking a name
+     * in row 7 and landing anywhere but row 7 would be the window losing their place. The object is
+     * then looked for UNDER THAT ROW, so the answer is the one in front of them and not the same
+     * entity reached through somebody else's row.
+     *
+     * <p>Found or not found, the row ends up open and selected. Not finding it is possible — the graph
+     * is only what the query loaded — and leaving the reader on a closed tree would tell them nothing
+     * about why.
+     */
+    private void reveal(ResultView view, int row, String target) {
+        showExplorer(view);
+        TreeItem<dev.webfx.stack.db.query.cli.DqlEntityTree.Node> root = view.explorer.getRoot();
+        if (root == null || row < 0 || row >= root.getChildren().size())
+            return;
+        TreeItem<dev.webfx.stack.db.query.cli.DqlEntityTree.Node> rowItem = root.getChildren().get(row);
+        rowItem.setExpanded(true);
+        // THE ROW ITSELF IS AN ANSWER. The id column names the row's own entity, so the thing clicked
+        // is sometimes the line the search would start under rather than anything beneath it.
+        TreeItem<dev.webfx.stack.db.query.cli.DqlEntityTree.Node> found =
+            target.equals(rowItem.getValue().label()) ? rowItem : findUnder(rowItem, target);
+        if (found == null)
+            found = rowItem;
+        for (TreeItem<dev.webfx.stack.db.query.cli.DqlEntityTree.Node> above = found.getParent(); above != null; above = above.getParent())
+            above.setExpanded(true);
+        found.setExpanded(true);
+        view.explorer.getSelectionModel().select(found);
+        view.explorer.scrollTo(view.explorer.getRow(found));
+    }
+
+    /** How deep under a row an object is looked for. */
+    private static final int REVEAL_DEPTH = 4;
+
+    /**
+     * The nearest line under that row naming that object, or null.
+     *
+     * <p><b>Breadth first, bounded, and remembering where it has been — because this graph has cycles.</b>
+     * A document's person's primary document is that document, so a walk that followed every link
+     * would not finish. The depth stops a wide answer from growing half the store to find nothing, and
+     * the seen set stops a ring from being walked twice; asking for children is what BUILDS them, so
+     * both limits are limits on work and not only on time.
+     *
+     * <p>Nearest, because an object reachable two ways should be shown by the shorter one: that is the
+     * one the reader can see is the same fact.
+     */
+    private static TreeItem<dev.webfx.stack.db.query.cli.DqlEntityTree.Node> findUnder(TreeItem<dev.webfx.stack.db.query.cli.DqlEntityTree.Node> from, String target) {
+        java.util.Deque<TreeItem<dev.webfx.stack.db.query.cli.DqlEntityTree.Node>> queue = new java.util.ArrayDeque<>();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        queue.add(from);
+        for (int depth = 0; depth < REVEAL_DEPTH && !queue.isEmpty(); depth++)
+            for (int width = queue.size(); width > 0; width--) {
+                TreeItem<dev.webfx.stack.db.query.cli.DqlEntityTree.Node> at = queue.poll();
+                for (TreeItem<dev.webfx.stack.db.query.cli.DqlEntityTree.Node> child : at.getChildren()) {
+                    dev.webfx.stack.db.query.cli.DqlEntityTree.Node node = child.getValue();
+                    if (node.link() && target.equals(node.target()))
+                        return child;
+                    if (node.link() && seen.add(node.target()))
+                        queue.add(child);
+                }
+            }
+        return null;
+    }
+
+    /**
      * A group's members, each drawn as it would be in a cell of its own.
      *
      * <p>FLATTENED, because the header above already says what the shape is:
@@ -6900,7 +7003,7 @@ public final class KbsCliUiApplication extends Application {
      * what is there, so a country with no continent recorded reads as one name and not as a name
      * followed by a dangling dot.
      */
-    private static HBox groupBox(dev.webfx.stack.db.query.cli.DqlEntityTable.Value value) {
+    private HBox groupBox(ResultView view, int row, dev.webfx.stack.db.query.cli.DqlEntityTable.Value value) {
         HBox flow = new HBox();
         flow.setAlignment(Pos.CENTER_LEFT);
         java.util.List<dev.webfx.stack.db.query.cli.DqlEntityTable.Value> members = new java.util.ArrayList<>();
@@ -6909,8 +7012,11 @@ public final class KbsCliUiApplication extends Application {
             if (i > 0)
                 flow.getChildren().add(gap(dev.webfx.stack.db.query.cli.DqlEntityTable.Value.JOIN));
             dev.webfx.stack.db.query.cli.DqlEntityTable.Value member = members.get(i);
-            flow.getChildren().add(piece(member.text(),
-                member.isReference() ? Theme.syntax().entity() : Theme.plain(), true));
+            javafx.scene.text.Text drawn = piece(member.text(),
+                member.isReference() ? Theme.syntax().entity() : Theme.plain(), true);
+            if (member.isReference())
+                opensOnto(drawn, view, row, member.text());
+            flow.getChildren().add(drawn);
         }
         return flow;
     }
@@ -6926,7 +7032,7 @@ public final class KbsCliUiApplication extends Application {
             members.add(value);
     }
 
-    private static TableCell<String[], String> valueCell(Result result, int column) {
+    private TableCell<String[], String> valueCell(ResultView view, Result result, int column) {
         boolean numeric = result.isNumeric(column);
         Tooltip tooltip = new Tooltip();
         tooltip.setWrapText(true);
@@ -6949,12 +7055,19 @@ public final class KbsCliUiApplication extends Application {
                 // to print an array's address.
                 if (!empty && held != null && held.kind() == dev.webfx.stack.db.query.cli.DqlEntityTable.Value.Kind.GROUP) {
                     setText(null);
-                    setGraphic(groupBox(held));
+                    setGraphic(groupBox(view, getIndex(), held));
                 } else {
                     setGraphic(null);                 // the cell is recycled; a stale box would stay
                 }
                 boolean names = !empty && value != null && !value.isBlank()
                                 && result.isReference(getIndex(), column);
+                // A DRAWN IDENTITY OPENS ONTO THE OBJECT IT NAMES. Cleared on every pass and not only
+                // set on one: a cell is reused down the table, and a handler left behind would send a
+                // reader to the row this cell showed before it scrolled.
+                if (names)
+                    opensOnto(this, view, getIndex(), value);
+                else
+                    notALink(this);
                 setTextFill(names ? Theme.syntax().entity() : Theme.plain());
                 setStyle("-fx-font-weight: bold;");
                 // A NUMBER IS READ FROM ITS LAST DIGIT, which is why every grid that shows them puts
@@ -11164,7 +11277,7 @@ public final class KbsCliUiApplication extends Application {
             column.setCellFactory(index == result.iconColumn()
                 ? ignored -> iconCell(result)
                 : coloured ? ignored -> readableCell(true)
-                : ignored -> valueCell(result, index));
+                : ignored -> valueCell(view, result, index));
             // THE ICON IS WIDTH TOO. preferredWidth measures the text alone, so the column that gained
             // a glyph asks for exactly what it asked for before and the widest number in it is then the
             // one that gets truncated — the "49,6…" failure, in the column the icon was added to help
