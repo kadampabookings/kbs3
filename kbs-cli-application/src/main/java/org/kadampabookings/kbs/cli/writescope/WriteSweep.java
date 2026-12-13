@@ -68,11 +68,16 @@ public final class WriteSweep {
          * not: the column it wrote was {@code lang}, because {@code username}, {@code password} and
          * {@code salt} are all on the deny list and {@code lang} is what is left. The columns that
          * decide anything on that table -- {@code backoffice}, which admits an account to the back
-         * office, and {@code device_login} -- are booleans, and {@code ClientWriteSecrets} says in as
-         * many words that {@code backoffice} is deliberately not denied because the super-admin toggle
-         * writes it, "governed by its own rule in ProtectedEntityWritesJob, still observe-only". An
-         * observe-only rule records and does not refuse. So the one column on that table whose answer
-         * nobody knew was the one no probe could ask about.
+         * office, and {@code device_login} -- are booleans, and {@code ClientWriteSecrets} leaves
+         * {@code backoffice} undenied deliberately, because the super-admin toggle writes it under its
+         * own rule in ProtectedEntityWritesJob (ManageBackofficeAccess). So the columns that decide
+         * anything were the ones no probe could ask about.
+         *
+         * <p>This passage also said that rule was "still observe-only" and so recorded rather than
+         * refused, quoting a sentence the server had since rewritten: it has been enforced since
+         * FrontendAccount joined ENFORCED_ENTITIES on 2026-10-23. The flag probe is what settled it --
+         * on staging 2026-12-13 a back-office caller who is not a super administrator was refused on
+         * {@code backoffice}, and a super administrator was allowed.
          */
         public enum Target { COLUMN, FLAG, NAMED }
 

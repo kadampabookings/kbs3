@@ -108,10 +108,17 @@ public final class WriteProbeFactory {
      * <p>An update probe writes {@link #settableTextField}, an insert probe prefers a whole number. A
      * boolean is neither, so no plan had ever contained a statement that set one -- and the flags are
      * where the privileges are. {@code frontend_account.backoffice} admits an account to the back
-     * office; {@code frontend_account.device_login} opens the CLI's device sign-in. Both are booleans,
-     * neither is on the deny list, and {@code ClientWriteSecrets} explains that the first is left off
-     * deliberately because the super-admin toggle writes it, "governed by its own rule in
-     * ProtectedEntityWritesJob, still observe-only" -- a rule that records rather than refuses.
+     * office; {@code frontend_account.device_login} opens the CLI's device sign-in. Both are booleans
+     * and neither is on the deny list: {@code ClientWriteSecrets} leaves {@code backoffice} off
+     * deliberately, because the super-admin toggle writes it under its own rule in
+     * {@code ProtectedEntityWritesJob} (ManageBackofficeAccess).
+     *
+     * <p>That rule REFUSES, and this file used to say otherwise. It quoted an older sentence calling
+     * the rule "still observe-only" -- one that records rather than refuses -- which would have made
+     * the flag the one column on the table whose answer nobody knew. Measured on staging 2026-12-13:
+     * a back-office caller who is not a super administrator is refused on {@code backoffice} with
+     * "Not authorized to UPDATE FrontendAccount", while a super administrator is allowed. The probe
+     * is still worth building -- that is how the refusal was measured -- but not for that reason.
      *
      * <h3>Which flag, and why not simply the first</h3>
      *
