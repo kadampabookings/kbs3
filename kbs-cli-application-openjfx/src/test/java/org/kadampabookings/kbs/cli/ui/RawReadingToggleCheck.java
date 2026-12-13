@@ -46,16 +46,23 @@ public final class RawReadingToggleCheck {
         app.start(stage);
         stage.show();
 
-        ToggleButton raw = (ToggleButton) field(app, "rawShape");
+        javafx.scene.control.CheckMenuItem raw =
+            (javafx.scene.control.CheckMenuItem) field(app, "rawReadingItem");
         ToggleButton drawnShape = (ToggleButton) field(app, "tableShape");
         ToggleButton treeShape = (ToggleButton) field(app, "treeShape");
         Object view = call(app, "currentView");
 
         section("1. Before anything has been read");
-        check("the control is there, and says the word the operator is looking for",
-            raw != null && "Raw".equals(raw.getText()));
-        check("it has a tooltip, because 'Raw' alone does not say no second query is made",
-            raw.getTooltip() != null && raw.getTooltip().getText().contains("no second query"));
+        check("the control is there, and says what it offers",
+            raw != null && "Raw reading".equals(raw.getText()));
+        // IT IS A STATE, NOT A COMMAND, so the tick carries which reading is on screen -- the job the
+        // pressed segment does for shape. A plain MenuItem would make it a verb with no answer.
+        check("and it is a tick rather than a verb", raw instanceof javafx.scene.control.CheckMenuItem);
+        // A CONTROL NOBODY CAN FIND IS NOT A CONTROL. The bar lost Raw's tooltip when Raw left the
+        // bar, so the segment that leads to it carries the direction now.
+        check("the table segment says where the raw reading went",
+            drawnShape.getTooltip() != null
+            && drawnShape.getTooltip().getText().contains("Right-click"));
         // THE BUG THIS REPLACED, reported from a real window: with nothing run yet the control fell
         // through to the branch that describes an ANSWER, found no raw reading and no alternate, and
         // lit Table. So a window left in Tree came back saying Table, and then jumped to Tree the
@@ -74,14 +81,20 @@ public final class RawReadingToggleCheck {
         call(app, "syncShapes", view);
         check("and the ordinary one says Table", drawnShape.isSelected());
         // Live, not dead: with no answer to re-read, a press is about where the NEXT one opens.
-        check("all three are live", !raw.isDisabled() && !drawnShape.isDisabled()
+        check("all of them are live", !raw.isDisable() && !drawnShape.isDisabled()
             && !treeShape.isDisabled());
         treeShape.fire();
         check("pressing one before any run records it", (boolean) field(app, "preferExplorer"));
         raw.fire();
-        check("and Raw records the reading too, with nothing on screen to swap",
-            (boolean) field(app, "preferRawReading") && !(boolean) field(app, "preferExplorer"));
+        // INDEPENDENT, which is the whole reason Raw left the bar: as a third segment, choosing it
+        // necessarily unchose the shape, because segments are one-of-three. A tick on the table is
+        // about WHICH GRID and leaves graph-or-grid exactly where the operator put it.
+        check("and the tick records the reading without touching the shape: reading="
+            + field(app, "preferRawReading") + " shape=" + field(app, "preferExplorer")
+            + " ticked=" + raw.isSelected(),
+            (boolean) field(app, "preferRawReading") && (boolean) field(app, "preferExplorer"));
         set(app, "preferRawReading", false);
+        set(app, "preferExplorer", false);
         call(app, "syncShapes", view);
 
         section("2. An answer with two readings");
@@ -93,7 +106,7 @@ public final class RawReadingToggleCheck {
         // As the query path does: show() draws the rows, describe() says what they are. Done here so
         // that section 3 is asserting a REWRITE rather than a bar that was empty to begin with.
         call(app, "describe", view, "2 rows, as a client draws them · statement 3 of 4");
-        check("the toggle is now offered", !raw.isDisabled());
+        check("the raw reading is now offered", !raw.isDisable());
         check("and shows the DRAWN reading as the one on screen, not pressed", !raw.isSelected());
         check("the bar names that reading", message(view).contains("as a client draws them"));
 
@@ -109,12 +122,12 @@ public final class RawReadingToggleCheck {
             message(view).endsWith(" · statement 3 of 4"));
 
         section("4. Swapping back, as many times as asked");
-        drawnShape.fire();
+        raw.fire();
         check("the drawn reading is back", note(view).contains("as a client draws them"));
         check("under the field's own name", "siteOrd".equals(headers(view)[0]));
-        check("the button is released again", !raw.isSelected());
+        check("the tick is clear again", !raw.isSelected());
         raw.fire();
-        drawnShape.fire();
+        raw.fire();
         check("a third round trip lands where the first did — the pair is swapped, never rebuilt",
             note(view).contains("as a client draws them") && !raw.isSelected());
 
@@ -122,17 +135,12 @@ public final class RawReadingToggleCheck {
         // An aggregate is not an entity: there is no client table to draw, so there is nothing to
         // offer. The button must say so rather than offer a swap that would do nothing.
         call(app, "show", view, result("count", "17", "1 rows, raw result set", null, true));
-        check("Raw is lit, because that is what is on screen", raw.isSelected());
-        check("and the other two are dead — nothing to walk, and no client table to draw",
-            drawnShape.isDisabled() && treeShape.isDisabled());
-        // LIT AND LIVE, not lit and barred: you are standing in Raw, which is a different thing from
-        // being refused it. What is unavailable here is everywhere ELSE to go.
-        check("Raw itself stays live", !raw.isDisabled());
+        check("the tick is on, because that is the reading on screen", raw.isSelected());
+        check("and dead, because there is no other reading to go to", raw.isDisable());
+        check("the grid itself is still a grid, so Table stays live", !drawnShape.isDisabled());
+        check("while Tree is dead — an aggregate is not an entity", treeShape.isDisabled());
         raw.fire();
-        check("pressing it anyway changes nothing", note(view).contains("raw result set"));
-        drawnShape.fire();
-        check("and a dead segment cannot be pressed into drawing a table that does not exist",
-            note(view).contains("raw result set"));
+        check("ticking it anyway changes nothing", note(view).contains("raw result set"));
 
         section("6. Pressed and unpressed do not look alike");
         // The screenshot failure: three toggles side by side, all identical in dark mode, saying
@@ -201,9 +209,9 @@ public final class RawReadingToggleCheck {
         set(app, "preferRawReading", false);
         call(app, "show", view, pair);
         raw.fire();
-        check("pressing Raw writes the choice", (boolean) field(app, "preferRawReading"));
-        drawnShape.fire();
-        check("and pressing Table writes that too", !(boolean) field(app, "preferRawReading"));
+        check("ticking Raw writes the choice", (boolean) field(app, "preferRawReading"));
+        raw.fire();
+        check("and unticking it writes that too", !(boolean) field(app, "preferRawReading"));
 
         section("9. The other switch, which changes the question rather than the answer");
         ToggleButton runtime = (ToggleButton) field(app, "dqlRuntime");

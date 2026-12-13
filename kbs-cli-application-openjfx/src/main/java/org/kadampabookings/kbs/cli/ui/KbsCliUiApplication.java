@@ -624,8 +624,8 @@ public final class KbsCliUiApplication extends Application {
      */
     private final ToggleButton showStatement = new ToggleButton("Statement");
 
-    /** Which of the three shapes an answer is being read in. */
-    private enum ResultShape { TREE, TABLE, RAW }
+    /** Which shape an answer is being drawn in. */
+    private enum ResultShape { TREE, TABLE }
 
     /**
      * One answer, three shapes: the graph, the table a client draws from the rows, and the columns the
@@ -645,16 +645,50 @@ public final class KbsCliUiApplication extends Application {
      * to map against drew blanks for every expression field reaching through a foreign key. Comparing
      * the two is how that was found; this is that comparison, on demand, from rows already in hand.
      *
-     * <p>Which segments are offered is per tab, because it describes the answer and not the operator:
-     * an aggregate has no entities to walk and no second reading, and says so by lighting Raw with the
-     * other two dead. Why both tables wear the same glyph is in {@link Icons#table}; why the two
-     * remembered preferences behind three segments are still two is in {@link #chooseShape}.
+     * <p>RAW IS NOT A SEGMENT, which is the second thing this control learnt. It went in as a third
+     * one, and that made it look like a third shape. It is not. Shape — graph or grid — always
+     * applies; "which grid" can only be asked OF a grid, and the entities are identical on both
+     * readings, so under the tree the question has no meaning at all. It is also the rarest control
+     * in this bar by some distance. It now lives on the table it re-reads: see {@link
+     * #rawReadingItem}, which also says what that costs.
+     *
+     * <p>Which segment is offered is per tab, because it describes the answer and not the operator:
+     * an answer with no entities behind it cannot be walked, and Tree says so by going dead. The glyph
+     * is in {@link Icons#table}.
      */
     private final ToggleButton treeShape = new ToggleButton("Tree");
 
     private final ToggleButton tableShape = new ToggleButton("Table");
 
-    private final ToggleButton rawShape = new ToggleButton("Raw");
+    /**
+     * Raw reading, on the table it re-reads rather than on the bar.
+     *
+     * <p>IT ASKS A DIFFERENT QUESTION FROM THE SEGMENTS. They choose a shape — graph or grid — and that
+     * choice always applies. This chooses WHICH GRID, which is a question only a grid can be asked: the
+     * entities are identical on both readings, so under the tree it means nothing at all. As a third
+     * segment it had to sit there looking available while being about something else, and it is the
+     * rarest thing in the bar by some distance.
+     *
+     * <p>A CheckMenuItem rather than a plain one, because this is a state and not a command: the tick
+     * says which reading is on screen, the same job the pressed segment does for shape.
+     *
+     * <p>The cost is discoverability, and it is a real cost: a right-click menu is invisible until you
+     * try it. Two things carry it. The bar's note already names the reading on screen in words ("as a
+     * client draws them" / "raw result set"), so the state is never hidden even when its control is;
+     * and the Table segment's tooltip says where to find it.
+     */
+    private final javafx.scene.control.CheckMenuItem rawReadingItem =
+        new javafx.scene.control.CheckMenuItem("Raw reading");
+
+    /**
+     * The menu every result table carries. ONE instance, shared by every tab.
+     *
+     * <p>Shared because only one tab is on screen at a time and the tick describes whatever is in
+     * front: a menu per tab would be N copies of one piece of state, and syncShapes would have to find
+     * the right copy instead of setting the only one.
+     */
+    private final javafx.scene.control.ContextMenu tableMenu =
+        new javafx.scene.control.ContextMenu(rawReadingItem);
 
     /**
      * The ink each segment's glyph is drawn in — one property per segment, because they differ.
@@ -668,9 +702,6 @@ public final class KbsCliUiApplication extends Application {
         new javafx.beans.property.SimpleObjectProperty<>(javafx.scene.paint.Color.BLACK);
 
     private final javafx.beans.property.ObjectProperty<javafx.scene.paint.Color> tableInk =
-        new javafx.beans.property.SimpleObjectProperty<>(javafx.scene.paint.Color.BLACK);
-
-    private final javafx.beans.property.ObjectProperty<javafx.scene.paint.Color> rawInk =
         new javafx.beans.property.SimpleObjectProperty<>(javafx.scene.paint.Color.BLACK);
 
     /** The three segments joined into one control, built by {@link #buildShapeChoice}. */
@@ -1381,8 +1412,7 @@ public final class KbsCliUiApplication extends Application {
         // which is long, and is exactly when you want to press one of them -- squeezed the three of them
         // to "...", "<> ..." and a pin with no word. A new control in these rows belongs here too.
         for (javafx.scene.control.Labeled fixed : new javafx.scene.control.Labeled[]{
-                run, analyze, copy, rerun, treeShape, tableShape, rawShape, showStatement, pin,
-                dqlRuntime})
+                run, analyze, copy, rerun, treeShape, tableShape, showStatement, pin, dqlRuntime})
             fixed.setMinWidth(javafx.scene.layout.Region.USE_PREF_SIZE);
         status.setMinWidth(0);
         // The same shapes the React back office uses, so the two tools read as one: /monitor's Analyze
@@ -1466,15 +1496,13 @@ public final class KbsCliUiApplication extends Application {
                                          + " Shows only what the query loaded — a field it never fetched"
                                          + " is absent, not blank. Nothing is read from the server."));
         tableShape.setTooltip(new Tooltip("Table: the answer as a client draws it — the columns a"
-                                          + " client asked for, in the order it asked for them."));
-        rawShape.setTooltip(new Tooltip("Raw: the columns the server actually sent, in the"
-                                        + " order it sent them, instead of the table a client draws"
-                                        + " from them. The same rows either way — no second query."));
+                                          + " client asked for, in the order it asked for them."
+                                          + " Right-click the table for the raw reading."));
+        rawReadingItem.setOnAction(e -> toggleRawReading());
         preferRawReading = layout.rawReading();
         preferExplorer = layout.explorerTree();
         treeShape.setOnAction(e -> chooseShape(ResultShape.TREE));
         tableShape.setOnAction(e -> chooseShape(ResultShape.TABLE));
-        rawShape.setOnAction(e -> chooseShape(ResultShape.RAW));
         shapeChoice = buildShapeChoice();
         resultBar = new HBox(8, copy, rerun, status, resultSlack, shapeChoice, showStatement,
                              pin);
@@ -1482,7 +1510,7 @@ public final class KbsCliUiApplication extends Application {
         // syncPin, syncRawReading, applyShowStatement and the buttons themselves, and a repaint threaded
         // through all of them is one someone adds a fifth path and forgets. Focus is here for the reason
         // styleResultToggles gives — a stated background takes Modena's ring away.
-        for (ToggleButton toggle : new ToggleButton[]{treeShape, tableShape, rawShape, showStatement,
+        for (ToggleButton toggle : new ToggleButton[]{treeShape, tableShape, showStatement,
                                                       pin, dqlRuntime}) {
             toggle.selectedProperty().addListener((o, was, is) -> styleResultToggles());
             toggle.focusedProperty().addListener((o, was, is) -> styleResultToggles());
@@ -7160,8 +7188,7 @@ public final class KbsCliUiApplication extends Application {
         joined.setPadding(new Insets(1));
         treeShape.setGraphic(Icons.listTree(14, treeInk));
         tableShape.setGraphic(Icons.table(14, tableInk));
-        rawShape.setGraphic(Icons.table(14, rawInk));
-        for (ToggleButton segment : new ToggleButton[]{treeShape, tableShape, rawShape}) {
+        for (ToggleButton segment : new ToggleButton[]{treeShape, tableShape}) {
             segment.setGraphicTextGap(5);
             if (!joined.getChildren().isEmpty())
                 joined.getChildren().add(segmentDivider());
@@ -7200,8 +7227,7 @@ public final class KbsCliUiApplication extends Application {
                              + Theme.toolBarBackground()
                              + "; -fx-background-insets: 0, 1; -fx-background-radius: 5, 4;");
         styleSegment(treeShape, treeInk, "3 0 0 3");
-        styleSegment(tableShape, tableInk, "0");
-        styleSegment(rawShape, rawInk, "0 3 3 0");
+        styleSegment(tableShape, tableInk, "0 3 3 0");
         for (javafx.scene.Node child : shapeChoice.getChildren())
             if (!(child instanceof ToggleButton))
                 child.setStyle("-fx-background-color: " + Theme.hairline() + ";");
@@ -9416,6 +9442,10 @@ public final class KbsCliUiApplication extends Application {
         // would otherwise show its statement at the default while the pad above it is at 17 -- and
         // the setting is remembered, so it would be wrong from the first tab of every session.
         view.setStatementFontSize(layout.editorFontSize());
+        // AT BIRTH, like the font size above and for the same reason: a tab built later would
+        // otherwise have no way to reach the raw reading at all, and the lack would be invisible
+        // until somebody right-clicked and nothing happened.
+        view.table.setContextMenu(tableMenu);
         view.showStatement(showStatement.isSelected());
         retitle(view);
         // Dark until something lands, as Copy is. Set here as well as in showCurrentView, because the
@@ -11048,6 +11078,40 @@ public final class KbsCliUiApplication extends Application {
     }
 
     /**
+     * Ticks or unticks the raw reading, from the menu on the table.
+     *
+     * <p>On a tab with nothing in it the swap has nothing to swap, so the tick is recorded as the
+     * preference for the next answer instead — the same thing a segment does on an empty tab, for the
+     * same reason: a click there is about what comes next.
+     */
+    private void toggleRawReading() {
+        ResultView view = currentView();
+        if (view == null || view.planShown) {
+            syncShapes(view);
+            return;
+        }
+        if (view.shown == null) {
+            // THE PREFERENCE FLIPS, rather than being read back off the tick. Selection is not the
+            // operator's to set here -- it follows state, as buildShapeChoice says of the segments --
+            // and a handler that asks the widget what it now holds is reading its own echo. It also
+            // does not work: syncShapes rewrites the tick from this field on the way out, so reading
+            // the tick to decide the field left both at false and the click did nothing.
+            preferRawReading = !preferRawReading;
+            layout.saveRawReading(preferRawReading);
+            syncShapes(view);
+            return;
+        }
+        if (view.alternate == null) {   // an aggregate has one reading and no other to offer
+            syncShapes(view);
+            return;
+        }
+        swapReading(view);
+        // LEAVING THE GRAPH IS NOT THIS BUTTON'S JOB, and it has none to leave: this menu lives on the
+        // table, so it cannot be opened while the tree is in front.
+        syncShapes(view);
+    }
+
+    /**
      * Swaps the reading on screen for the other one, from rows already in hand.
      *
      * <p>The pair is swapped rather than rebuilt: what is shown becomes the alternate and the alternate
@@ -11297,21 +11361,8 @@ public final class KbsCliUiApplication extends Application {
             syncShapes(view);
             return;
         }
-        boolean wantRaw = wanted == ResultShape.RAW;
-        if (view.shown == null) {
-            // NOTHING RUN YET, so the click is not about this answer -- it is about where the next one
-            // will open. Recorded rather than acted on, which is the whole of what it can mean here.
-            preferRawReading = wantRaw;
-            layout.saveRawReading(wantRaw);
-        } else if (view.shown.rawReading() != wantRaw) {
-            if (view.alternate == null) {   // an aggregate has one reading and no other to offer
-                syncShapes(view);
-                return;
-            }
-            swapReading(view);
-        }
-        // AFTER the swap, not before: show() redraws the grid behind the tree without disturbing which
-        // of the two is in front, so leaving the graph is this line and this line only.
+        // TABLE SAYS "the grid", not "which grid". Whichever reading this tab holds is the one drawn,
+        // and the menu on the table is where that second question is asked -- see rawReadingItem.
         if (view.treeShown)
             view.showRows();
         syncShapes(view);
@@ -11342,22 +11393,27 @@ public final class KbsCliUiApplication extends Application {
         if (!plan && view.shown == null) {
             treeShape.setDisable(false);
             tableShape.setDisable(false);
-            rawShape.setDisable(false);
             treeShape.setSelected(preferExplorer);
-            tableShape.setSelected(!preferExplorer && !preferRawReading);
-            rawShape.setSelected(!preferExplorer && preferRawReading);
+            tableShape.setSelected(!preferExplorer);
+            rawReadingItem.setDisable(false);
+            rawReadingItem.setSelected(preferRawReading);
             return;
         }
         boolean walkable = !plan && view.entities != null && !view.entities.isEmpty();
         boolean raw = !plan && view.shown != null && view.shown.rawReading();
         boolean hasOther = !plan && view.alternate != null;
         treeShape.setDisable(!walkable);
-        tableShape.setDisable(plan || (raw && !hasOther));
-        rawShape.setDisable(plan || (!raw && !hasOther));
+        // A GRID IS ALWAYS AVAILABLE where there is an answer at all, whichever reading it is in --
+        // that is the point of asking shape and reading separately. Only a plan takes the grid away.
+        tableShape.setDisable(plan);
         boolean tree = !plan && view.treeShown;
         treeShape.setSelected(tree);
-        tableShape.setSelected(!plan && !tree && !raw);
-        rawShape.setSelected(!plan && !tree && raw);
+        tableShape.setSelected(!plan && !tree);
+        // The tick describes the answer; dead where there is no other reading to go to. An aggregate
+        // is the lit-and-barred case: ticked, because that IS what is on screen, and unavailable,
+        // because there is nothing else to show.
+        rawReadingItem.setDisable(plan || !hasOther);
+        rawReadingItem.setSelected(raw);
     }
 
     /**

@@ -95,19 +95,21 @@ public class BothReadingsCheck {
               !((String) call(paired, "note")).contains("DQL runtime"));
 
         section("The toggle is live when there is something to swap to, and dead when there is not");
-        ToggleButton raw = (ToggleButton) WindowCheckSupport.field(app, "rawShape");
+        javafx.scene.control.CheckMenuItem raw =
+            (javafx.scene.control.CheckMenuItem) WindowCheckSupport.field(app, "rawReadingItem");
         ToggleButton drawn = (ToggleButton) WindowCheckSupport.field(app, "tableShape");
         Object view = WindowCheckSupport.call(app, "targetView", false);
         show.invoke(app, view, paired);
-        check("a paired answer offers both tables", !raw.isDisabled() && !drawn.isDisabled());
+        check("a paired answer offers the raw reading", !raw.isDisable() && !drawn.isDisabled());
         show.invoke(app, view, alone);
         // The same tab, now showing an answer with one reading: the pair travels with the result, so
         // a tab cannot inherit a second reading from whatever it held before.
-        // The segment that goes dead is the one with nowhere to go: Raw is what is on screen, so it
-        // stays lit and live, and Table -- which would need a reading this answer does not have --
-        // is the one that stands down.
-        check("an answer with one reading leaves only that one", drawn.isDisabled()
-              && !raw.isDisabled() && raw.isSelected());
+        // SHAPE AND READING ARE SEPARATE NOW. A grid is still a grid when it is the raw one, so the
+        // Table segment stays live; what goes dead is the tick, because there is no other reading to
+        // tick TO. Ticked and dead together is the honest pair: this is what you are looking at, and
+        // there is nothing else to look at.
+        check("an answer with one reading keeps its grid", !drawn.isDisabled());
+        check("and the tick says so while offering nothing", raw.isDisable() && raw.isSelected());
     }
 
     private static Object call(Object record, String component) throws Exception {

@@ -65,23 +65,26 @@ public class EntityExplorerCheck {
         section("One control naming all three shapes, in the order they step away from the rows");
         ToggleButton tree = (ToggleButton) WindowCheckSupport.field(app, "treeShape");
         ToggleButton grid = (ToggleButton) WindowCheckSupport.field(app, "tableShape");
-        ToggleButton raw = (ToggleButton) WindowCheckSupport.field(app, "rawShape");
+        javafx.scene.control.CheckMenuItem rawItem =
+            (javafx.scene.control.CheckMenuItem) WindowCheckSupport.field(app, "rawReadingItem");
         HBox bar = (HBox) WindowCheckSupport.field(app, "resultBar");
         HBox choice = (HBox) WindowCheckSupport.field(app, "shapeChoice");
         check("the bar holds the control", bar.getChildren().contains(choice));
-        check("which holds all three shapes", choice.getChildren().containsAll(
-              java.util.List.of(tree, grid, raw)));
-        check("Tree, then Table, then Raw",
-              choice.getChildren().indexOf(tree) < choice.getChildren().indexOf(grid)
-              && choice.getChildren().indexOf(grid) < choice.getChildren().indexOf(raw));
+        check("which holds both shapes", choice.getChildren().containsAll(
+              java.util.List.of(tree, grid)));
+        check("Tree, then Table",
+              choice.getChildren().indexOf(tree) < choice.getChildren().indexOf(grid));
+        // RAW IS NOT A SHAPE, so it is not here. It asks which GRID, which only a grid can be asked,
+        // and it lives on the table it re-reads.
+        check("and Raw is not among them", !choice.getChildren().contains(rawItem));
         // THE MIDDLE STATE HAS A NAME NOW. With two toggles, "the table a client draws" was whatever
         // you got by switching Tree off -- the only one of the three you could not point at.
         check("and the ordinary one is a segment like the others, not an absence",
               "Table".equals(grid.getText()) && grid.getOnAction() != null);
         check("each of them does something when pressed", tree.getOnAction() != null
-              && grid.getOnAction() != null && raw.getOnAction() != null);
-        // Separated, or three touching buttons read as one wide button with a lit patch in it.
-        check("with hairlines between them", choice.getChildren().size() == 5);
+              && grid.getOnAction() != null);
+        // Separated, or two touching buttons read as one wide button with a lit patch in it.
+        check("with a hairline between them", choice.getChildren().size() == 3);
         // EVERY CONTROL IN THE BAR, not just this one. The bar squeezes its buttons to "…" when the
         // status label is long -- which is exactly when a refusal is on screen and you want to press
         // one. Rerun, Statement and Pin were each added without joining the list that prevents it, and
@@ -190,18 +193,16 @@ public class EntityExplorerCheck {
         check("a row with a preview in it is one line tall: " + Math.round(tallest) + "px, where a"
               + " line is " + Math.round(oneLine) + "px", tallest > 0 && tallest < oneLine * 3);
 
-        section("From the graph, either table is one press away");
-        // THIS IS WHAT THE SEGMENTS BOUGHT. Raw used to go dead here: it offered a second reading OF
-        // THE GRID, and with the tree in front there was no grid to re-read, so leaving the graph for
-        // the server's columns took two clicks through a state nobody wanted to be in. A segment is
-        // not an offer to swap what is underneath -- it is a place to go.
-        check("Raw stays live while the graph is up", !raw.isDisabled());
-        check("and so does Table", !grid.isDisabled());
-        check("but the graph is what is lit", tree.isSelected()
-              && !grid.isSelected() && !raw.isSelected());
-        raw.fire();
-        check("pressing Raw leaves the graph and lands on the server's columns",
-              !treeShown(view) && raw.isSelected() && rawShown(view));
+        section("The grid is one press away, and the reading waits on the grid");
+        check("Table stays live while the graph is up", !grid.isDisabled());
+        check("and the graph is what is lit", tree.isSelected() && !grid.isSelected());
+        // THE MENU CANNOT BE OPENED FROM HERE, and does not need to be: the entities are the same
+        // objects on both readings, so under the tree "which reading" changes nothing you can see.
+        check("the raw reading rides on the table, which is not on screen",
+              WindowCheckSupport.field(view, "table") instanceof javafx.scene.control.TableView<?> t
+              && t.getContextMenu() != null && t.getContextMenu().getItems().contains(rawItem));
+        grid.fire();
+        check("pressing Table leaves the graph", !treeShown(view) && grid.isSelected());
         tree.fire();
         check("and the graph is still there to go back to", treeShown(view) && tree.isSelected());
 
