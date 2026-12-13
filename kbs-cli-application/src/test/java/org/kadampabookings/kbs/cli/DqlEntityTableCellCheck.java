@@ -83,6 +83,30 @@ public final class DqlEntityTableCellCheck {
               + worked + " (" + (worked == null ? "null" : worked.getClass().getSimpleName()) + ")",
             "75".equals(String.valueOf(worked)));
 
+        section("An identity is named, not spelled out by a debugger");
+        // ID[Organization:242] is EntityId's own toString. It reached the grid, the CLI's printed
+        // table and the delimited export, while the explorer two inches away said `Organization 242`
+        // about the SAME object -- one window with two spellings for one thing.
+        String ids = "select id,name from Organization limit 1";
+        QueryResult organization = row(242, "A Centre");
+        DqlEntityTable.Table named = DqlEntityTable.of(KbsDataSource.ID, ids, organization, false);
+        check("the identity reads as a person reads it: " + quoted(named.cells()[0][0]),
+            "Organization 242".equals(named.cells()[0][0]));
+        check("and nothing of EntityId's own spelling survives",
+            !named.cells()[0][0].contains("ID[") && !named.cells()[0][0].contains(":"));
+        check("a value beside it is untouched: " + quoted(named.cells()[0][1]),
+            "A Centre".equals(named.cells()[0][1]));
+
+        section("Which cells those are is recorded, not left to be guessed from the text");
+        // `Organization 242` is a perfectly ordinary thing for a text column to hold, so a reader that
+        // recognised identities by their shape would be identifying a thing by what it resembles.
+        check("the identity is marked as one", named.isReference(0, 0));
+        check("and the name beside it is not", !named.isReference(0, 1));
+        check("out of range answers false rather than throwing, as everything here does",
+            !named.isReference(9, 0) && !named.isReference(0, 9) && !named.isReference(-1, -1));
+        check("a table built without marks says no cell names anything",
+            !new DqlEntityTable.Table(named.headers(), named.cells()).isReference(0, 0));
+
         section("A table is still a table");
         DqlEntityTable.Table table = DqlEntityTable.of(KbsDataSource.ID, statement, sent, false);
         check("one column, headed by what was asked for",

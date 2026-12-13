@@ -174,7 +174,34 @@ public class HeaderColoursCheck {
         check("a path off a name the class has not got is plain at every hop", !anyField);
         WindowCheckSupport.set(view, "statement", "");
 
-        section("7. A theme flip repaints them");
+        section("7. An identity in a cell is named and coloured as the explorer names it");
+        show.invoke(app, view, drawn);
+        javafx.scene.control.TableView<?> grid = (javafx.scene.control.TableView<?>) field(view, "table");
+        check("the id column holds the name, not a debugger's spelling: " + cellOf(grid, 0, 0),
+              "Organization 242".equals(cellOf(grid, 0, 0)));
+        check("and a value column is untouched: " + cellOf(grid, 1, 0),
+              "A Centre".equals(cellOf(grid, 1, 0)));
+        // Only the column that HAS one gets the painting cell; everything else keeps the cell it had.
+        // ON SCREEN, not in a cell built to one side. A cell made from the factory and never added to
+        // the scene has had no stylesheet applied to it, so it answers for what the code sets rather
+        // than for what the window shows. Nothing is known to differ between the two here -- measured,
+        // both ways, after a flip and after a forced restyle -- but the rendered cell is the one the
+        // operator reads, so it is the one asserted about.
+        stage.getScene().getRoot().applyCss();
+        stage.getScene().getRoot().layout();
+        javafx.scene.control.TableCell<?, ?> idCell = onScreen(grid, 0, 0);
+        javafx.scene.control.TableCell<?, ?> nameCell = onScreen(grid, 1, 0);
+        check("the cell is really in the window, or nothing below means anything",
+              idCell != null && nameCell != null && idCell.getScene() != null);
+        check("the identity is in the entity colour, as `country · Country 77` is in the tree: "
+              + idCell.getTextFill(), Theme.syntax().entity().equals(idCell.getTextFill()));
+        check("and carries the weight that colour needs to reach itself",
+              javafx.scene.text.FontWeight.BOLD == javafx.scene.text.FontWeight.findByName(
+                  idCell.getFont().getStyle()) || idCell.getStyle().contains("bold"));
+        check("while the value beside it is not painted as an identity: " + nameCell.getTextFill(),
+              !Theme.syntax().entity().equals(nameCell.getTextFill()));
+
+        section("8. A theme flip repaints them");
         show.invoke(app, view, drawn);
         HBox before = (HBox) ((TableColumn<?, ?>) ((javafx.scene.control.TableView<?>) field(view, "table"))
             .getColumns().get(1)).getGraphic();
@@ -187,6 +214,40 @@ public class HeaderColoursCheck {
         check("the header follows the window into the other palette", !fill(after, 0).equals(was));
         check("and it is the new palette's field colour", fill(after, 0).equals(Theme.syntax().field()));
         Theme.DARK.set(!Theme.DARK.get());
+    }
+
+    /** The text of a built cell, which is what the operator actually reads. */
+    private static String cellOf(javafx.scene.control.TableView<?> grid, int column, int row) {
+        return drawn(grid, column, row).getText();
+    }
+
+    /**
+     * The cell the window is actually showing for that column and row, with its styles applied.
+     *
+     * <p>Found by walking what the table built rather than by building one: a cell outside the scene
+     * has had no stylesheet applied to it, so it answers for the code and not for the window.
+     */
+    private static javafx.scene.control.TableCell<?, ?> onScreen(
+            javafx.scene.control.TableView<?> grid, int column, int row) {
+        TableColumn<?, ?> wanted = grid.getColumns().get(column);
+        for (javafx.scene.Node node : grid.lookupAll(".table-cell"))
+            if (node instanceof javafx.scene.control.TableCell<?, ?> cell
+                && cell.getTableColumn() == wanted && cell.getIndex() == row)
+                return cell;
+        return null;
+    }
+
+    /** One cell of that column, run through the factory and filled with that row, as the table does. */
+    @SuppressWarnings("unchecked")
+    private static javafx.scene.control.TableCell<String[], String> drawn(
+            javafx.scene.control.TableView<?> grid, int column, int row) {
+        TableColumn<String[], String> at = (TableColumn<String[], String>) grid.getColumns().get(column);
+        javafx.scene.control.TableCell<String[], String> cell =
+            (javafx.scene.control.TableCell<String[], String>) at.getCellFactory().call(at);
+        cell.updateTableColumn(at);
+        cell.updateTableView((javafx.scene.control.TableView<String[]>) grid);
+        cell.updateIndex(row);
+        return cell;
     }
 
     private static String said(HBox flow, int at) {

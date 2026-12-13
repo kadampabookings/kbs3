@@ -6856,6 +6856,44 @@ public final class KbsCliUiApplication extends Application {
     }
 
     /**
+     * A cell that may be naming an object rather than describing one — {@code Organization 242}.
+     *
+     * <p>DRAWN AS THE EXPLORER DRAWS IT, in the entity colour and the same weight, because it is the
+     * same fact about the same object: the grid saying {@code ID[Organization:242]} while the graph
+     * beside it said {@code Organization 242} was one window with two spellings for one thing. The
+     * text now comes from {@link dev.webfx.stack.db.query.cli.DqlEntityTable#name} for both.
+     *
+     * <p>Per ROW and not per column, because that is how it is recorded: a column of identities with
+     * one null in it has a blank cell that names nothing, and a cell that names nothing is not
+     * painted as though it did. Cells are recycled, so the fill is set on every pass -- a recycled
+     * one that kept the last row's green would be the colour claiming an identity that is not there.
+     *
+     * <p>Re-asked from Theme at render time, like every other painted cell here, so a flip repaints.
+     */
+    private static TableCell<String[], String> namingCell(Result result, int column) {
+        Tooltip tooltip = new Tooltip();
+        tooltip.setWrapText(true);
+        tooltip.setMaxWidth(520);
+        return new TableCell<>() {
+            @Override
+            protected void updateItem(String value, boolean empty) {
+                super.updateItem(value, empty);
+                setText(empty ? null : value);
+                if (empty || value == null || value.isBlank()) {
+                    setTooltip(null);
+                } else {
+                    tooltip.setText(value);
+                    setTooltip(tooltip);
+                }
+                boolean names = !empty && value != null && !value.isBlank()
+                                && result.isReference(getIndex(), column);
+                setTextFill(names ? Theme.syntax().entity() : Theme.plain());
+                setStyle(names ? "-fx-font-weight: bold;" : "");
+            }
+        };
+    }
+
+    /**
      * A value with the declaration's mark beside it — {@link #readableCell}'s job plus the icon.
      *
      * <h3>The same picture as the class list, from the same function</h3>
@@ -10247,7 +10285,8 @@ public final class KbsCliUiApplication extends Application {
                           int verdictColumn, int iconColumn,
                           java.util.Map<String[], SweptMark> icons, String outcome,
                           Result alternate, boolean rawReading,
-                          java.util.List<dev.webfx.stack.db.query.cli.DqlEntityTree.Node> entities) {
+                          java.util.List<dev.webfx.stack.db.query.cli.DqlEntityTree.Node> entities,
+                          boolean[][] references) {
 
         /**
          * The same result with nothing to explore -- every reading that is not drawn from entities.
@@ -10260,7 +10299,7 @@ public final class KbsCliUiApplication extends Application {
                int iconColumn, java.util.Map<String[], SweptMark> icons, String outcome,
                Result alternate, boolean rawReading) {
             this(headers, rows, note, verdictColumn, iconColumn, icons, outcome, alternate, rawReading,
-                 null);
+                 null, null);
         }
 
         /**
@@ -10284,7 +10323,28 @@ public final class KbsCliUiApplication extends Application {
         /** The same result, knowing the entities its rows were drawn from. */
         Result withEntities(java.util.List<dev.webfx.stack.db.query.cli.DqlEntityTree.Node> list) {
             return new Result(headers, rows, note, verdictColumn, iconColumn, icons, outcome,
-                              alternate, rawReading, list);
+                              alternate, rawReading, list, references);
+        }
+
+        /** The same result, knowing which of its cells name an object rather than describe one. */
+        Result withReferences(boolean[][] marks) {
+            return new Result(headers, rows, note, verdictColumn, iconColumn, icons, outcome,
+                              alternate, rawReading, entities, marks);
+        }
+
+        /** Whether any cell of that column is an identity — see DqlEntityTable.Table#isReference. */
+        boolean hasReferences(int column) {
+            if (references == null)
+                return false;
+            for (boolean[] row : references)
+                if (column >= 0 && column < row.length && row[column])
+                    return true;
+            return false;
+        }
+
+        boolean isReference(int row, int column) {
+            return references != null && row >= 0 && row < references.length
+                   && column >= 0 && column < references[row].length && references[row][column];
         }
 
         Result(String[] headers, java.util.List<String[]> rows, String note) {
@@ -10310,13 +10370,13 @@ public final class KbsCliUiApplication extends Application {
          */
         Result withAlternate(Result other) {
             return new Result(headers, rows, note, verdictColumn, iconColumn, icons, outcome,
-                              other, rawReading, entities);
+                              other, rawReading, entities, references);
         }
 
         /** The same result, marked as the raw reading. */
         Result asRawReading() {
             return new Result(headers, rows, note, verdictColumn, iconColumn, icons, outcome,
-                              alternate, true, entities);
+                              alternate, true, entities, references);
         }
 
         /**
@@ -10999,9 +11059,14 @@ public final class KbsCliUiApplication extends Application {
             column.setCellValueFactory(features -> new SimpleStringProperty(
                 index < features.getValue().length ? features.getValue()[index] : ""));
             boolean coloured = index == result.verdictColumn();
+            // ONLY WHERE THERE IS ONE TO DRAW. A column with no identity in it keeps the cell it
+            // always had, untouched, rather than every cell in the window gaining an explicit text
+            // fill it did not need -- and the test is exact, not a guess at the column's type: these
+            // are the cells whose value WAS an EntityId when the row was built.
+            boolean names = result.hasReferences(index);
             column.setCellFactory(index == result.iconColumn()
                 ? ignored -> iconCell(result)
-                : ignored -> readableCell(coloured));
+                : names ? ignored -> namingCell(result, index) : ignored -> readableCell(coloured));
             // THE ICON IS WIDTH TOO. preferredWidth measures the text alone, so the column that gained
             // a glyph asks for exactly what it asked for before and the widest number in it is then the
             // one that gets truncated — the "49,6…" failure, in the column the icon was added to help
@@ -11082,6 +11147,7 @@ public final class KbsCliUiApplication extends Application {
         // saying the entities had gone somewhere.
         return new Result(entities.headers(), java.util.List.of(entities.cells()),
                           result.rowCount() + " rows, as a client draws them" + how + mode)
+            .withReferences(entities.references())
             .withAlternate(raw.withEntities(dev.webfx.stack.db.query.cli.DqlEntityTree.rootsOf(entities)))
             .withEntities(dev.webfx.stack.db.query.cli.DqlEntityTree.rootsOf(entities));
     }
