@@ -612,6 +612,185 @@ public final class CellEditingCheck {
             check("both rows' folded previews moved, since it is one country: " + moved, moved == 2);
         }
 
+        section("A yes or a no is drawn as a box, centred");
+        // A column of the words true and false is read word by word; a column of boxes is read at a
+        // glance, which is what a reader scanning a flag column is doing.
+        String flags = "select name,asksForPassport from Site";
+        QueryResultBuilder sites = QueryResultBuilder.create(4, 3);
+        sites.setValue(0, 0, 1671); sites.setValue(0, 1, "Le Mans");  sites.setValue(0, 2, false);
+        sites.setValue(1, 0, 1672); sites.setValue(1, 1, "Online");   sites.setValue(1, 2, true);
+        sites.setValue(2, 0, 1673); sites.setValue(2, 1, "Nowhere");  sites.setValue(2, 2, null);
+        // A row nothing below edits, so "Escape changed nothing" can be told from "Escape committed
+        // the value it already held" -- which look identical on screen and are not the same thing.
+        sites.setValue(3, 0, 1674); sites.setValue(3, 1, "Untouched"); sites.setValue(3, 2, true);
+        var siteRows = sites.build();
+        Object flagged = both.invoke(app, new DqlResult(siteRows), flags,
+            DqlEntityTable.of(org.kadampabookings.kbs.cli.config.KbsDataSource.ID, flags, siteRows,
+                              false), false, "");
+        show.invoke(app, view, flagged);
+        call(view, "showRows");
+        settle(stage);
+        check("a false draws a box rather than the word", boxIn(grid, 1, 0) != null);
+        check("and the box is not ticked", boxIn(grid, 1, 0) != null && !boxIn(grid, 1, 0).isSelected());
+        check("a true draws a ticked one", boxIn(grid, 1, 1) != null && boxIn(grid, 1, 1).isSelected());
+        check("the cell carries no text beside it, which would say the same thing twice",
+              onScreen(grid, 1, 0).getText() == null || onScreen(grid, 1, 0).getText().isEmpty());
+        // A MARK, NOT A READING: no first letter to start at, no last digit to end on.
+        check("the box is centred in its column: " + onScreen(grid, 1, 0).getAlignment(),
+              onScreen(grid, 1, 0).getAlignment() == javafx.geometry.Pos.CENTER);
+        check("the name beside it is still ranged left",
+              onScreen(grid, 0, 0).getAlignment() == javafx.geometry.Pos.CENTER_LEFT);
+        // A NULL IS NOT A FALSE. An unticked box would state something the row never said.
+        check("a null in a flag column draws NO box", boxIn(grid, 1, 2) == null);
+        check("and says nothing rather than 'false': " + onScreen(grid, 1, 2).getText(),
+              onScreen(grid, 1, 2).getText() == null || onScreen(grid, 1, 2).getText().isEmpty());
+        // The box is a rendering; everything that can only print still prints the word.
+        // The box is a rendering; everything that can only print still prints the word.
+        dev.webfx.stack.db.query.cli.DqlEntityTable.Value flag =
+            (dev.webfx.stack.db.query.cli.DqlEntityTable.Value) call(flagged, "valueAt", 1, 1);
+        check("the value still spells itself for a caller that can only print: " + flag.text(),
+              "true".equals(flag.text()));
+        check("and knows it was a yes or a no, which is how the cell knew to draw a box",
+              flag.isBoolean());
+        // A CHANGE WAITING ON A FLAG TICKS THE BOX, as it changes the word in any other column.
+        session(flagged).set(0, 1, "true");
+        session(flagged).set(1, 1, "false");
+        grid.refresh();
+        settle(stage);
+        check("a false that has been set now draws a ticked box",
+              boxIn(grid, 1, 0) != null && boxIn(grid, 1, 0).isSelected());
+        check("and a true that has been cleared draws an empty one",
+              boxIn(grid, 1, 1) != null && !boxIn(grid, 1, 1).isSelected());
+        check("with the amber of a waiting cell still behind it: "
+              + onScreen(grid, 1, 0).getStyle(),
+              onScreen(grid, 1, 0).getStyle().contains(Theme.pendingCell()));
+
+        // ONE CLICK IS THE WHOLE EDIT. Keeping the double-click every other cell uses cost three
+        // clicks to change a flag: two to open an editor, one to toggle the box it put there.
+        javafx.scene.control.CheckBox live = boxIn(grid, 1, 3);   // the untouched row, reading true
+        check("a flag on a writable column can be clicked", live != null && !live.isMouseTransparent());
+        check("and the click is wired to something", live != null && live.getOnAction() != null);
+        live.setSelected(false);
+        live.getOnAction().handle(new javafx.event.ActionEvent());
+        settle(stage);
+        check("one click changes it", boxIn(grid, 1, 3) != null && !boxIn(grid, 1, 3).isSelected());
+        check("and the change is WAITING, not sent", session(flagged).waiting(3, 1));
+        check("with the cell washed amber like any other waiting cell",
+              onScreen(grid, 1, 3).getStyle().contains(Theme.pendingCell()));
+        // CLICKING IT BACK REMOVES THE CHANGE rather than queueing a second one -- what makes a stray
+        // click cost nothing: DqlEntityEdit.write drops a value equal to the one the row holds.
+        javafx.scene.control.CheckBox back = boxIn(grid, 1, 3);
+        back.setSelected(true);
+        back.getOnAction().handle(new javafx.event.ActionEvent());
+        settle(stage);
+        check("clicking it back leaves nothing waiting at all", !session(flagged).waiting(3, 1));
+        check("and the cell is no longer washed",
+              !onScreen(grid, 1, 3).getStyle().contains(Theme.pendingCell()));
+
+        // THE RAW READING DRAWS WORDS, NOT BOXES. It is the answer as the server sent it, with no
+        // entity behind it to take a kind from -- so there is no flag there to draw, and nothing that
+        // could be clicked. Worth pinning: it is the one view where a yes still reads as "true".
+        Object readOnly = call(flagged, "alternate");
+        show.invoke(app, view, readOnly);
+        call(view, "showRows");
+        settle(stage);
+        boolean anyBox = false;
+        for (int c = 0; c < grid.getColumns().size(); c++)
+            anyBox |= boxIn(grid, c, 1) != null;
+        check("the raw reading draws no boxes at all", !anyBox);
+        show.invoke(app, view, flagged);
+        call(view, "showRows");
+        settle(stage);
+
+        // AND THE INERT ARM OF THE BOX ITSELF, which no answer this check can build will reach: a
+        // column that cannot be written gets a box that is a picture of one.
+        java.lang.reflect.Method ticked = KbsCliUiApplication.class
+            .getDeclaredMethod("tick", String.class, java.util.function.Consumer.class);
+        ticked.setAccessible(true);
+        javafx.scene.control.CheckBox picture =
+            (javafx.scene.control.CheckBox) ticked.invoke(null, "true", null);
+        check("given nothing to do, the box cannot be clicked", picture.isMouseTransparent());
+        check("and is wired to nothing", picture.getOnAction() == null);
+        check("while still reading what it was given", picture.isSelected());
+        javafx.scene.control.CheckBox working = (javafx.scene.control.CheckBox) ticked.invoke(
+            null, "false", (java.util.function.Consumer<Boolean>) set -> { });
+        check("given something to do, it can be", !working.isMouseTransparent());
+        // A GRID OF FLAGS MUST NOT PUT A TAB STOP BETWEEN EVERY CELL AND THE NEXT.
+        check("and neither box is a tab stop",
+              !picture.isFocusTraversable() && !working.isFocusTraversable());
+
+        // THE TICK KEEPS ITS COLOUR UNDER THE POINTER. Modena ladders the mark off the control's
+        // base colour and hovering swaps that base for a lighter one, so on the dark theme the tick
+        // turned black against a dark box exactly while somebody was pointing at it.
+        boolean wasDark = Theme.DARK.get();
+        Theme.DARK.set(true);
+        grid.refresh();
+        settle(stage);
+        javafx.scene.control.CheckBox hovered = boxIn(grid, 1, 3);
+        hovered.setSelected(true);
+        hovered.applyCss();
+        javafx.scene.paint.Paint resting = markFill(hovered);
+        check("the tick is painted at all when resting: " + resting, resting != null);
+        hovered.pseudoClassStateChanged(javafx.css.PseudoClass.getPseudoClass("hover"), true);
+        hovered.applyCss();
+        javafx.scene.paint.Paint under = markFill(hovered);
+        check("and is the same colour under the pointer: " + resting + " then " + under,
+              resting != null && resting.equals(under));
+        // THE POINT OF IT: on this theme that colour has to be the light one.
+        check("which on the dark theme is the light ink, not black: " + under,
+              javafx.scene.paint.Color.WHITE.equals(under));
+        hovered.pseudoClassStateChanged(javafx.css.PseudoClass.getPseudoClass("hover"), false);
+        Theme.DARK.set(wasDark);
+        grid.refresh();
+        settle(stage);
+
+        // THE SAME BOX IS THE EDITOR. Asking for a flag as text made the reader spell out what the
+        // cell was already drawing, and spell it the one way the parser accepts.
+        TableCell<?, ?> flagCell = onScreen(grid, 1, 0);
+        flagCell.startEdit();
+        check("a flag opens onto a box, not a line to type in",
+              flagCell.getGraphic() instanceof javafx.scene.control.CheckBox);
+        check("and that box is the control itself, not a drawing of one",
+              flagCell.getGraphic() instanceof javafx.scene.control.CheckBox open
+              && !open.isMouseTransparent());
+        check("which opens reading what the cell reads, change and all",
+              ((javafx.scene.control.CheckBox) flagCell.getGraphic()).isSelected());
+        check("the cell shows no text beside the editor",
+              flagCell.getText() == null || flagCell.getText().isEmpty());
+        ((javafx.scene.control.CheckBox) flagCell.getGraphic()).fire();
+        settle(stage);
+        // The toggle IS the decision: there is nothing further to confirm, as there is when a word
+        // is half typed.
+        check("toggling it is the whole edit, so the cell closes", !flagCell.isEditing());
+        check("and the cell now reads the other way",
+              boxIn(grid, 1, 0) != null && !boxIn(grid, 1, 0).isSelected());
+
+        // ON THE UNTOUCHED ROW, so what Escape leaves behind can be measured and not just looked at.
+        TableCell<?, ?> again = onScreen(grid, 1, 3);
+        again.startEdit();
+        javafx.scene.control.CheckBox opened = (javafx.scene.control.CheckBox) again.getGraphic();
+        opened.getOnKeyPressed().handle(new javafx.scene.input.KeyEvent(
+            javafx.scene.input.KeyEvent.KEY_PRESSED, "", "",
+            javafx.scene.input.KeyCode.ESCAPE, false, false, false, false));
+        settle(stage);
+        // A FLAG NOBODY TOGGLED HAS NOT BEEN EDITED. Committing the value it already held would
+        // leave the cell waiting to send a write that changes nothing.
+        check("Escape closes it", !again.isEditing());
+        check("and leaves the value exactly as it was",
+              boxIn(grid, 1, 3) != null && boxIn(grid, 1, 3).isSelected());
+        // NOTHING IS WAITING AFTERWARDS. This does not prove Escape cancelled rather than committed
+        // the value the row already held: DqlEntityEdit.write drops such a value, so both paths leave
+        // the row exactly here. It does hold the whole path to that -- a cell that opened, closed and
+        // queued nothing -- which is the property worth keeping either way.
+        check("and the row is NOT left waiting to send anything",
+              !session(flagged).waiting(3, 1));
+
+        TableCell<?, ?> wordCell = onScreen(grid, 0, 0);
+        wordCell.startEdit();
+        check("a word is still edited as a word",
+              wordCell.getGraphic() instanceof javafx.scene.control.TextField);
+        wordCell.cancelEdit();
+
         section("A group cell in the grid reads what its own columns read");
         // The same fault on the other side of the window. A group cell is several fields drawn in
         // one place, so a change to one of them has to show here as it shows in the column of its
@@ -654,6 +833,23 @@ public final class CellEditingCheck {
               groupCell(grid, 1).contains("United Kingdom2"));
         check("the member beside it is untouched: " + groupCell(grid, 0),
               groupCell(grid, 0).contains("1.76"));
+    }
+
+    /** What colour the tick inside a box is actually painted, or null if it is not painted. */
+    private static javafx.scene.paint.Paint markFill(javafx.scene.control.CheckBox box) {
+        javafx.scene.Node mark = box.lookup(".mark");
+        if (!(mark instanceof javafx.scene.layout.Region drawn) || drawn.getBackground() == null)
+            return null;
+        java.util.List<javafx.scene.layout.BackgroundFill> fills = drawn.getBackground().getFills();
+        // The LAST fill is the mark itself; modena paints a highlight under it.
+        return fills.isEmpty() ? null : fills.get(fills.size() - 1).getFill();
+    }
+
+    /** The checkbox in a grid cell, or null when the cell draws no box. */
+    private static javafx.scene.control.CheckBox boxIn(TableView<?> grid, int column, int row) {
+        TableCell<?, ?> cell = onScreen(grid, column, row);
+        return cell != null && cell.getGraphic() instanceof javafx.scene.control.CheckBox box
+             ? box : null;
     }
 
     /** A grid group cell, read as the text its pieces spell. */

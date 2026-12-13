@@ -7069,6 +7069,48 @@ public final class KbsCliUiApplication extends Application {
      * what is there, so a country with no continent recorded reads as one name and not as a name
      * followed by a dangling dot.
      */
+    /**
+     * The box a yes or a no is drawn as.
+     *
+     * <p>ON A COLUMN THAT CAN BE WRITTEN, ONE CLICK IS THE WHOLE EDIT. Everywhere else a cell is
+     * opened by double-clicking it, and a flag that kept that gesture cost three clicks to change:
+     * two to open the editor, one to toggle the box it put there. A box nobody can click is not a
+     * checkbox, it is a picture of one.
+     *
+     * <p>The stray click that this invites costs nothing it cannot take back. A toggle is a change
+     * WAITING, washed amber and sent only when the writes are sent; and clicking it back removes it
+     * outright rather than queueing a second change, because {@code DqlEntityEdit.write} drops a
+     * value equal to the one the row already holds.
+     *
+     * <p>Where the column cannot be written the box stays a picture: mouse-transparent rather than
+     * disabled, since a disabled box is greyed, which reads as "this one cannot be set" when what is
+     * true is "this one is not set from here".
+     *
+     * @param reads   what the cell now says, pending change included, or null when it says nothing
+     * @param toggled what to do with the new value, or null where the column cannot be written
+     */
+    private static javafx.scene.Node tick(String reads, java.util.function.Consumer<Boolean> toggled) {
+        javafx.scene.control.CheckBox box = new javafx.scene.control.CheckBox();
+        box.setSelected(Boolean.parseBoolean(reads));
+        // THE TICK'S OWN COLOUR, PINNED. Modena ladders -fx-mark-color off the control's base --
+        // white where the base is dark, dark where it is light -- and hovering swaps that base for a
+        // lighter one. On the dark theme the ladder crossed its threshold under the pointer and the
+        // tick turned black against a dark box: the one moment a reader is looking hardest at a cell
+        // is the moment it went invisible. A fixed colour has no threshold to cross.
+        //
+        // The highlight goes with it: it is the pale shadow modena lays under the mark to lift it off
+        // a light box, and under a white tick on a dark one it only furs the edges.
+        box.setStyle("-fx-mark-color: " + Theme.css(Theme.plain()) + ";"
+                     + "-fx-mark-highlight-color: transparent;");
+        box.setMouseTransparent(toggled == null);
+        // NEVER A TAB STOP. A grid of flags would otherwise put one between every cell and the next,
+        // and the key that moves across a table is the arrow key.
+        box.setFocusTraversable(false);
+        if (toggled != null)
+            box.setOnAction(fired -> toggled.accept(box.isSelected()));
+        return box;
+    }
+
     private HBox groupBox(ResultView view, int row, dev.webfx.stack.db.query.cli.DqlEntityTable.Value value) {
         HBox flow = new HBox();
         flow.setAlignment(Pos.CENTER_LEFT);
@@ -7649,6 +7691,12 @@ public final class KbsCliUiApplication extends Application {
             @Override
             protected void updateItem(String value, boolean empty) {
                 super.updateItem(value, empty);
+                // LEAVE AN OPEN EDITOR ALONE. A redraw while somebody is editing must not take the
+                // control out from under the hand using it, nor write the old reading back over it:
+                // for a flag the control IS the graphic, and the cell would end up saying in text
+                // what the box beside it is already saying.
+                if (isEditing())
+                    return;
                 int row = answerRow();
                 // WHAT THE CELL NOW READS, which is not always what the answer held. A change is kept
                 // by the session rather than written back into the rows, so the answer as it was read
@@ -7669,6 +7717,23 @@ public final class KbsCliUiApplication extends Application {
                 if (!empty && held != null && held.kind() == dev.webfx.stack.db.query.cli.DqlEntityTable.Value.Kind.GROUP) {
                     setText(null);
                     setGraphic(groupBox(view, row, held));
+                } else if (!empty && held != null && held.isBoolean()) {
+                    // A YES OR NO IS A BOX, NOT A WORD. A column of "true" and "false" is read word
+                    // by word; a column of boxes is read at a glance, which is what a reader scanning
+                    // a flag column is actually doing. The text stays on the tooltip, and the printed
+                    // grid and the delimited export are untouched -- they can only print.
+                    //
+                    // Drawn from `shown`, not from what the answer held, so a change waiting on this
+                    // cell ticks the box here exactly as it changes the word elsewhere.
+                    setText(null);
+                    setGraphic(tick(shown, !writable ? null : set -> {
+                        // The row is read again here, not captured above: a cell is recycled down the
+                        // table, and the hand that clicks may be over a row the draw never saw.
+                        int at = answerRow();
+                        if (at >= 0)
+                            applyEdit(view, result, at, column, String.valueOf(set));
+                        updateItem(getItem(), isEmpty());
+                    }));
                 } else {
                     setGraphic(null);                 // the cell is recycled; a stale box would stay
                 }
@@ -7687,7 +7752,11 @@ public final class KbsCliUiApplication extends Application {
                 // them against the right edge: ranged that way the units line up under the units and
                 // the eye can compare two rows without reading either. Text is read from its first
                 // letter and stays where it starts.
-                setAlignment(numeric ? Pos.CENTER_RIGHT : Pos.CENTER_LEFT);
+                // A BOX IS CENTRED: it is a mark rather than a reading, so it has no first letter
+                // to start at and no last digit to end on, and a column of them reads as a column
+                // only when they sit under one another.
+                setAlignment(!empty && held != null && held.isBoolean() ? Pos.CENTER
+                             : numeric ? Pos.CENTER_RIGHT : Pos.CENTER_LEFT);
                 // AMBER UNDER A CELL THAT IS WAITING. Appended to the weight rather than put in place
                 // of the ink, because the ink here already carries a meaning — teal names an object —
                 // and a pending change must not be said by taking that away.
@@ -7708,6 +7777,35 @@ public final class KbsCliUiApplication extends Application {
                 super.startEdit();
                 if (!isEditing())
                     return;
+                int row = answerRow();
+                dev.webfx.stack.db.query.cli.DqlEntityTable.Value held = result.valueAt(row, column);
+                if (held != null && held.isBoolean()) {
+                    // THE SAME BOX, NOW UNDER THE HAND. A flag has two values and the editor that
+                    // asked for them as text was asking the reader to spell out what the cell was
+                    // already drawing -- and to spell it the one way the parser accepts.
+                    //
+                    // The toggle IS the decision, so it commits: there is nothing further to
+                    // confirm, the way there is when a word is half typed. Escape and Enter close
+                    // without committing, because a flag nobody toggled has not been edited.
+                    //
+                    // Committing it instead would in fact be harmless -- DqlEntityEdit.write drops a
+                    // value equal to the one the row already holds, naming "a cell opened and shut
+                    // with Enter" as the case it is there for. Cancelling does not lean on that: a
+                    // guard in another module is a good safety net and a poor reason for this cell to
+                    // send something it has no reason to send.
+                    javafx.scene.control.CheckBox box = new javafx.scene.control.CheckBox();
+                    box.setSelected(Boolean.parseBoolean(nowReads(result, row, column, getItem())));
+                    box.setOnAction(fired -> commitEdit(String.valueOf(box.isSelected())));
+                    box.setOnKeyPressed(key -> {
+                        if (key.getCode() == javafx.scene.input.KeyCode.ESCAPE
+                            || key.getCode() == javafx.scene.input.KeyCode.ENTER)
+                            cancelEdit();
+                    });
+                    setText(null);
+                    setGraphic(box);
+                    box.requestFocus();
+                    return;
+                }
                 javafx.scene.control.TextField box = new javafx.scene.control.TextField(
                     getText() == null ? "" : getText());
                 box.setOnAction(fired -> commitEdit(box.getText()));

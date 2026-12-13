@@ -309,6 +309,20 @@ final class Theme {
         return DARK.get() ? "#453613" : "#FBEFCB";
     }
 
+    /**
+     * A colour as CSS writes it, for the inline styles this window is built from.
+     *
+     * <p>Every style here is a string assembled at paint time, and the colours are {@link Color}
+     * objects; without this each caller writes the hex twice, once as a Color and once as a literal,
+     * and the two drift.
+     */
+    static String css(Color colour) {
+        return String.format("#%02X%02X%02X",
+            Math.round(colour.getRed() * 255),
+            Math.round(colour.getGreen() * 255),
+            Math.round(colour.getBlue() * 255));
+    }
+
     /** The hairline above the result bar and down the side of the tool bar. */
     static String hairline() {
         return DARK.get() ? "#282828" : "#d0d0d0";
