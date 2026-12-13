@@ -66,19 +66,81 @@ public class EndpointPanelCheck {
         check("and lights the tool", tool.isSelected());
 
         section("The panel draws the allow-list, and only it");
-        ListView<Endpoints.Endpoint> list = (ListView<Endpoints.Endpoint>) field(app, "endpointList");
+        ListView<Endpoints.Declared> list = (ListView<Endpoints.Declared>) field(app, "endpointList");
         check("it lists every endpoint the tool may call: " + list.getItems().size(),
               list.getItems().size() == Endpoints.ENDPOINTS.size());
-        check("the same ones, in the same order", list.getItems().equals(Endpoints.ENDPOINTS));
+        check("every row in it is one this tool may send",
+              list.getItems().stream().allMatch(Endpoints.Declared::callable));
+        check("and between them they are the allow-list",
+              list.getItems().stream().map(Endpoints.Declared::address).sorted().toList()
+                  .equals(Endpoints.ENDPOINTS.stream().map(Endpoints.Endpoint::address).sorted().toList()));
         // THE ADDRESS IS ON SCREEN, not only the short name. The name is ours; the address is the
         // operation, and a reader checking that this tool calls what they think it calls reads that.
         List<String> drawn = textOf(list);
         boolean everyAddress = true;
         for (Endpoints.Endpoint endpoint : Endpoints.ENDPOINTS)
-            everyAddress &= drawn.contains(endpoint.address()) && drawn.contains(endpoint.name());
+            // The address label carries the declared audience beside it, so this is containment
+            // rather than equality -- what matters is that the address itself is on screen.
+            everyAddress &= drawn.stream().anyMatch(t -> t.startsWith(endpoint.address()))
+                            && drawn.contains(endpoint.name());
         check("each row shows its name AND the bus address it stands for", everyAddress);
         check("and what the endpoint answers",
               drawn.stream().anyMatch(t -> t.contains("Argument: video | audio")));
+
+        section("The catalogue can be shown whole, and Call stays fenced to the four");
+        javafx.scene.control.CheckBox all = (javafx.scene.control.CheckBox) field(app, "endpointsAll");
+        all.setSelected(true);
+        call(app, "showEndpointList");
+        settle(stage);
+        check("ticking it shows every declared operation: " + list.getItems().size(),
+              list.getItems().size() == Endpoints.catalogue().size());
+        check("which is more than the four", list.getItems().size() > Endpoints.ENDPOINTS.size());
+        long callable = list.getItems().stream().filter(Endpoints.Declared::callable).count();
+        check("and only " + callable + " of them are callable from here",
+              callable == Endpoints.ENDPOINTS.size());
+        // THE FENCE. A catalogue row is an operation this tool does not send -- most of them write --
+        // and the whole point of an allow-list is that drawing one does not make it reachable.
+        Endpoints.Declared other = list.getItems().stream()
+            .filter(row -> !row.callable()).findFirst().orElseThrow();
+        list.getSelectionModel().select(other);
+        settle(stage);
+        javafx.scene.control.Button callButton = (javafx.scene.control.Button) field(app, "endpointsCall");
+        check("selecting one this tool may not send leaves Call disabled: " + other.address(),
+              callButton.isDisabled());
+        // AND THE SECOND HALF OF IT: a double-click reaches callEndpoint whatever is under it, so the
+        // question is asked again there. Asserted through `sendable` rather than by invoking the whole
+        // of callEndpoint: a broken fence would open a modal dialog, and showAndWait on this thread
+        // enters a nested event loop -- the check would hang instead of failing, which is what the
+        // first version of it did under mutation.
+        Object may = call(app, "sendable", other);
+        check("the window will not send a row outside the allow-list: " + other.address(), may == null);
+        check("and will send one inside it",
+              call(app, "sendable", list.getItems().stream()
+                  .filter(Endpoints.Declared::callable).findFirst().orElseThrow()) != null);
+        // Safe to invoke now: the fence above is what makes this return at once rather than open.
+        int windowsBefore = javafx.stage.Window.getWindows().size();
+        if (may == null) {
+            call(app, "callEndpoint", other);
+            settle(stage);
+            check("so asking it to call one opens nothing",
+                  javafx.stage.Window.getWindows().size() == windowsBefore);
+        } else {
+            check("so asking it to call one opens nothing — NOT ASKED, the fence above is open", false);
+        }
+        list.getSelectionModel().select(list.getItems().stream()
+            .filter(Endpoints.Declared::callable).findFirst().orElseThrow());
+        settle(stage);
+        check("while one of the four leaves Call live", !callButton.isDisabled());
+        Label count = (Label) field(app, "endpointsCount");
+        check("the count line says how many are declared: " + count.getText(),
+              count.getText().contains(String.valueOf(Endpoints.catalogue().size())));
+        // DECLARED, NOT ASKED. Nothing in this panel has spoken to a server about what it runs.
+        check("and that it is the declaration, not a server's answer",
+              count.getText().contains("not from a server"));
+        all.setSelected(false);
+        call(app, "showEndpointList");
+        settle(stage);
+        check("unticking it goes back to the four", list.getItems().size() == Endpoints.ENDPOINTS.size());
 
         section("A caller kind reads as a phrase, and says how much of the run applies");
         for (Endpoints.CallerKind kind : Endpoints.CallerKind.values()) {

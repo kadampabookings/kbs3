@@ -1,6 +1,7 @@
 package org.kadampabookings.kbs.cli.readscope;
 
 import dev.webfx.stack.db.query.cli.BusCallRunner;
+import one.modality.base.shared.services.domainmodel.BusEndpointCatalogue;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -91,6 +92,58 @@ public final class Endpoints {
 
     public static final List<Endpoint> ENDPOINTS =
         List.of(CLAIMABLE_BOOKINGS, PUSH_SUBSCRIPTION_ID, LIVESTREAM_COUNTS, CART_PENDING_BOOKINGS);
+
+    // ---------------------------------------------------------------------------------------------------
+    // The declared catalogue: every operation the server has, not only the four this tool calls
+
+    /**
+     * One operation as the catalogue declares it, and whether this tool may call it.
+     *
+     * <p>{@code callable} is the distinction that must not blur. The catalogue is what the SERVER has --
+     * 97 operations, most of which write -- and {@link #ENDPOINTS} is the four this tool may send. Showing
+     * the first is how an operator sees the surface; being able to press Call on it would be the thing the
+     * allow-list exists to prevent. They are one list on screen and two different facts, so the fact
+     * travels with the row rather than being worked out again wherever the row is drawn.
+     */
+    public record Declared(String address, String audience, String kind, String summary, boolean callable) {
+        public boolean classified() {
+            return !BusEndpointCatalogue.UNCLASSIFIED.equals(audience);
+        }
+
+        /** The endpoint this tool would send, or null when it may not send this one. */
+        public Endpoint endpoint() {
+            for (Endpoint endpoint : ENDPOINTS)
+                if (endpoint.address().equals(address))
+                    return endpoint;
+            return null;
+        }
+    }
+
+    /**
+     * Every operation the declaration names, in its order, each marked callable or not.
+     *
+     * <p>Read from {@code bus-endpoint-catalogue.tsv} in modality-fork, which is where the server reads it
+     * too. <b>It is the declaration, not a measurement</b>: it says what the server is supposed to have, and
+     * a running server's own registry ({@code BusCallModuleBooter.getRegisteredEndpoints()}) is what it
+     * actually registered. Until a catalogue endpoint serves that registry, anything drawn from this says
+     * "declared", and a reader is owed that word rather than being left to assume it was asked.
+     */
+    public static List<Declared> catalogue() {
+        List<Declared> declared = new ArrayList<>();
+        for (BusEndpointCatalogue.Entry entry : BusEndpointCatalogue.entries().values()) {
+            boolean callable = false;
+            for (Endpoint endpoint : ENDPOINTS)
+                callable |= endpoint.address().equals(entry.address());
+            declared.add(new Declared(entry.address(), entry.audience(), entry.kind(),
+                                      entry.summary(), callable));
+        }
+        return declared;
+    }
+
+    /** How many of the catalogue's rows nobody has classified yet. */
+    public static long unclassifiedCount() {
+        return catalogue().stream().filter(row -> !row.classified()).count();
+    }
 
     // ---------------------------------------------------------------------------------------------------
     // What each endpoint has to be given

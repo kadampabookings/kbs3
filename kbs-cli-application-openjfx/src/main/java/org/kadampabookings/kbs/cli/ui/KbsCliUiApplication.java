@@ -422,7 +422,9 @@ public final class KbsCliUiApplication extends Application {
                               writeSweepPanel, endpointsPanel;
 
     /** The Endpoints panel's parts: the allow-list, who a run would go out as, and what it found. */
-    private ListView<Endpoints.Endpoint> endpointList;
+    private ListView<Endpoints.Declared> endpointList;
+    private final javafx.scene.control.CheckBox endpointsAll = new javafx.scene.control.CheckBox();
+    private Label endpointsCount;
     private ListView<String[]> endpointChecks;
     private Label endpointsCaller, endpointsProgress, endpointsNote;
     private final Button endpointsRun = new Button("Run checks");
@@ -5134,7 +5136,7 @@ public final class KbsCliUiApplication extends Application {
      * tell which six, or why.
      */
     private javafx.scene.Node buildEndpointsPanel() {
-        Label title = new Label("The calls this tool may make to the server, and what each must answer");
+        Label title = new Label("The server's operations: which this tool may call, and what each must answer");
         title.setWrapText(true);
         // AND ITS OWN HEIGHT. A wrapped Label in a VBox short of room shrinks towards its minimum,
         // which is one ellipsised line -- the trap the sweep panel's progress bar documents, in its
@@ -5142,32 +5144,45 @@ public final class KbsCliUiApplication extends Application {
         title.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
         title.setStyle("-fx-font-weight: bold;");
 
-        endpointsNote = new Label("These four run AS THE SERVER behind their own guards, which is why no"
+        endpointsNote = new Label("Endpoints run AS THE SERVER behind their own guards, which is why no"
             + " probe sees them: the probes ask what a client statement may read, and an endpoint is not"
-            + " a statement. The list is an allow-list on purpose — a bus address is an operation, and"
-            + " the next one along may write.\n\nA check asserts either the server's exact refusal"
-            + " sentence or a reply of the declared SHAPE: the keys it may carry and nothing else, which"
-            + " is how \"no amounts\", \"no persons\" and \"no e-mail\" are held.");
+            + " a statement.\n\nFour of them are an allow-list this tool may send — on purpose, because a"
+            + " bus address is an operation and the next one along may write. The rest are shown so the"
+            + " surface can be seen, and Call does not reach them.\n\nA check asserts either the server's"
+            + " exact refusal sentence or a reply of the declared SHAPE: the keys it may carry and nothing"
+            + " else, which is how \"no amounts\", \"no persons\" and \"no e-mail\" are held.");
         endpointsNote.setWrapText(true);
         endpointsNote.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
 
         endpointList = new ListView<>();
-        endpointList.getItems().setAll(Endpoints.ENDPOINTS);
+        showEndpointList();
         endpointList.setCellFactory(list -> new ListCell<>() {
             @Override
-            protected void updateItem(Endpoints.Endpoint endpoint, boolean empty) {
-                super.updateItem(endpoint, empty);
-                if (empty || endpoint == null) {
+            protected void updateItem(Endpoints.Declared row, boolean empty) {
+                super.updateItem(row, empty);
+                if (empty || row == null) {
                     setText(null);
                     setGraphic(null);
                     return;
                 }
-                Label name = new Label(endpoint.name());
+                Endpoints.Endpoint endpoint = row.endpoint();
+                // THE NAME IS OURS, AND ONLY THE FOUR HAVE ONE. A catalogue row is an operation this
+                // tool does not send, so it is drawn by its address and in the quiet ink: the reader
+                // should be able to see at a glance which of these the Call button could ever reach.
+                Label name = new Label(endpoint != null ? endpoint.name()
+                                       : row.address().substring(row.address().lastIndexOf('/') + 1));
                 name.setStyle("-fx-font-weight: bold; -fx-text-fill: "
-                              + Theme.css(Theme.syntax().entity()) + ";");
-                Label address = new Label(endpoint.address());
+                              + (endpoint != null ? Theme.css(Theme.syntax().entity()) : Theme.muted())
+                              + ";");
+                Label address = new Label(row.address()
+                                          + (row.classified() ? "   " + row.audience() + " / " + row.kind()
+                                                              : "   not yet classified"));
                 address.setStyle("-fx-text-fill: " + Theme.muted() + ";");
-                Label says = new Label(endpoint.summary());
+                // WRAPPED, because the part that matters is at the END. An address plus its declared
+                // audience is longer than the panel, and a Label that ellipsises drops the audience --
+                // leaving the reader the one thing they could have worked out from the row's own name.
+                address.setWrapText(true);
+                Label says = new Label(endpoint != null ? endpoint.summary() : row.summary());
                 says.setWrapText(true);
                 says.setStyle("-fx-text-fill: " + Theme.muted() + ";");
                 // WRAPPED TO THE LIST, not to a number. A fixed width is wrong the moment the panel is
@@ -5191,14 +5206,32 @@ public final class KbsCliUiApplication extends Application {
         endpointsCaller.setWrapText(true);
         endpointsCaller.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
 
+        endpointsAll.setText("Show every operation the server declares");
+        endpointsAll.setStyle("-fx-mark-color: " + Theme.css(Theme.plain()) + ";"
+                              + "-fx-mark-highlight-color: transparent;");
+        endpointsAll.setOnAction(event -> showEndpointList());
+        endpointsAll.setTooltip(new Tooltip("The declared catalogue — every bus operation, not only the"
+            + " four this tool may send. Call stays fenced to those four."));
+        endpointsCount = new Label();
+        endpointsCount.setWrapText(true);
+        endpointsCount.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
+
         endpointsRun.setOnAction(event -> runEndpointChecks());
         endpointsCall.setOnAction(event -> callEndpoint(endpointList.getSelectionModel().getSelectedItem()));
         endpointsCall.setTooltip(new Tooltip("Call the selected endpoint with values you give, as the"
             + " caller in the header, and show what comes back."));
         // NOTHING SELECTED, NOTHING TO CALL. The button says which endpoint it would call by being
         // reachable only from a chosen row: there is no name box, because the list IS the allow-list.
-        endpointsCall.disableProperty().bind(
-            endpointList.getSelectionModel().selectedItemProperty().isNull());
+        // AND NOTHING OUTSIDE THE FOUR, whatever the list is showing. The catalogue names 97
+        // operations, most of which write; drawing them is how an operator sees the surface, and being
+        // able to press Call on one would be precisely what the allow-list exists to prevent. The fence
+        // is this binding and the null check in callEndpoint, not the contents of the list.
+        endpointsCall.disableProperty().bind(javafx.beans.binding.Bindings.createBooleanBinding(
+            () -> {
+                Endpoints.Declared chosen = endpointList.getSelectionModel().getSelectedItem();
+                return chosen == null || !chosen.callable();
+            },
+            endpointList.getSelectionModel().selectedItemProperty()));
         endpointList.setOnMouseClicked(clicked -> {
             if (clicked.getClickCount() == 2)
                 callEndpoint(endpointList.getSelectionModel().getSelectedItem());
@@ -5240,7 +5273,8 @@ public final class KbsCliUiApplication extends Application {
         endpointChecks.setPlaceholder(new Label("Nothing run yet."));
         VBox.setVgrow(endpointChecks, javafx.scene.layout.Priority.ALWAYS);
 
-        VBox body = new VBox(8, title, endpointsNote, endpointList, endpointsCaller,
+        VBox body = new VBox(8, title, endpointsNote, endpointList, endpointsAll, endpointsCount,
+                             endpointsCaller,
                              new HBox(6, endpointsRun, endpointsCall), endpointsProgress, endpointChecks);
         body.setPadding(new Insets(10));
         showEndpointCaller();
@@ -5282,7 +5316,8 @@ public final class KbsCliUiApplication extends Application {
      * person's documents: real answers about real people, which is the point of asking. They stay on
      * screen for as long as the dialog is open and go no further.
      */
-    private void callEndpoint(Endpoints.Endpoint endpoint) {
+    private void callEndpoint(Endpoints.Declared chosen) {
+        Endpoints.Endpoint endpoint = sendable(chosen);
         if (endpoint == null)
             return;
         Endpoints.CallerKind kind;
@@ -5420,6 +5455,57 @@ public final class KbsCliUiApplication extends Application {
             answered.clear();
         });
         return ask;
+    }
+
+    /**
+     * The endpoint a chosen row would send, or null when this tool may not send it.
+     *
+     * <p>THE SECOND HALF OF THE FENCE, and a method of its own so it can be asserted without opening
+     * anything. The button is disabled for a row outside the allow-list, but a double-click arrives at
+     * {@link #callEndpoint} whatever is under it, so the question is asked again here -- where it cannot
+     * be got round by a gesture nobody thought about. A check that had to invoke the whole of
+     * callEndpoint to test this would enter the dialog's nested event loop and hang rather than fail,
+     * which is how the first version of it behaved under mutation.
+     *
+     * <p><b>The two conditions are not two fences.</b> {@code callable()} is set from
+     * {@code Endpoints.ENDPOINTS} when the row is built and {@code endpoint()} searches that same list,
+     * so they cannot disagree, and dropping either leaves the behaviour unchanged -- a mutation proved
+     * exactly that. What protects this is that ENDPOINTS is a literal list of four, not that it is
+     * consulted twice. The second condition is here to say so at the point of use, not to catch a case
+     * the first would miss.
+     */
+    private static Endpoints.Endpoint sendable(Endpoints.Declared chosen) {
+        return chosen == null || !chosen.callable() ? null : chosen.endpoint();
+    }
+
+    /**
+     * Fills the list with the four this tool may call, or with everything the catalogue declares.
+     *
+     * <p>Both are {@code Declared} rows, so the cell and the Call fence do not change with the toggle --
+     * what changes is how many rows there are. The count line beneath says which of the two is on screen
+     * and how much of the catalogue nobody has classified, because a reader looking at 97 rows of
+     * addresses is owed the fact that 93 of them carry no judgement yet.
+     */
+    private void showEndpointList() {
+        java.util.List<Endpoints.Declared> rows = Endpoints.catalogue();
+        boolean all = endpointsAll.isSelected();
+        java.util.List<Endpoints.Declared> shown = new ArrayList<>();
+        for (Endpoints.Declared row : rows)
+            if (all || row.callable())
+                shown.add(row);
+        endpointList.getItems().setAll(shown);
+        if (endpointsCount != null) {
+            long unclassified = rows.stream().filter(row -> !row.classified()).count();
+            // DECLARED, not registered. Nothing here asked a server what it runs: the catalogue is a
+            // file, and the word is the difference between "the server has these" and "these are
+            // written down". A running server's own list is BusCallModuleBooter's, and no endpoint
+            // serves it yet.
+            endpointsCount.setText(rows.size() + " operations declared, " + Endpoints.ENDPOINTS.size()
+                + " of them callable from here" + (unclassified == 0 ? "."
+                : "; " + unclassified + " carry no audience yet.")
+                + " From the declaration, not from a server.");
+            endpointsCount.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+        }
     }
 
     /**
@@ -8511,7 +8597,7 @@ public final class KbsCliUiApplication extends Application {
                                        // the panel's explanation and its caller line kept #555555 on
                                        // #3c3f41 -- 1.42:1, measured off a screenshot, the same number
                                        // this comment was written for the first time.
-                                       endpointsNote, endpointsCaller})
+                                       endpointsNote, endpointsCaller, endpointsCount})
             if (quiet != null)
                 quiet.setStyle("-fx-text-fill: " + Theme.muted() + ";");
     }
