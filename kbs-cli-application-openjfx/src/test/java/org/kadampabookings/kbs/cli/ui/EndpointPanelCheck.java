@@ -66,8 +66,8 @@ public class EndpointPanelCheck {
         section("The rail carries the tool, and it opens a panel of its own");
         ToggleButton tool = (ToggleButton) field(app, "endpointsTool");
         check("the tool is on the rail", tool != null);
-        check("the panel is named Endpoints: " + call(app, "titleOfPanel", "endpoints"),
-              "Endpoints".equals(call(app, "titleOfPanel", "endpoints")));
+        check("the panel is named Bus endpoints: " + call(app, "titleOfPanel", "endpoints"),
+              "Bus endpoints".equals(call(app, "titleOfPanel", "endpoints")));
         check("and the name it remembers is its own",
               "endpoints".equals(WindowCheckSupport.staticField(
                   KbsCliUiApplication.class, "PANEL_ENDPOINTS")));

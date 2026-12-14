@@ -339,6 +339,23 @@ final class Theme {
         return DARK.get() ? "#282828" : "#d0d0d0";
     }
 
+    /**
+     * The rule between two groups of tools on the rail -- a hairline everywhere except in the dark.
+     *
+     * <p>Every other rule in this window has a DIFFERENT surface on each side of it: the tool bar's
+     * border divides the bar from the content, the result bar's divides it from the rows. This one has
+     * the tool bar on both sides, so {@link #hairline()}'s dark value -- #282828, a darker line on the
+     * #313335 bar -- was the first place that pair sat against itself, and it came out barely visible.
+     * A divider nobody can see is not a subtle grouping; it is three groups presented as one list.
+     *
+     * <p>So the dark value goes LIGHTER than the bar instead of darker, which is the way round that
+     * reads on a dark surface. Light is unchanged: #d0d0d0 on #ebebeb is already legible, and changing
+     * a value that works to match one that did not would be symmetry for its own sake.
+     */
+    static String railDivider() {
+        return DARK.get() ? "#4a4e52" : "#d0d0d0";
+    }
+
     /** The tool bar's own shade, a step away from the window behind it in either direction. */
     static String toolBarBackground() {
         return DARK.get() ? "#313335" : "#ebebeb";

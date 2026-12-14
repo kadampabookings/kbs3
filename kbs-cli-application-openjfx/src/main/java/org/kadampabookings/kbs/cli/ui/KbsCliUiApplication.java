@@ -355,6 +355,15 @@ public final class KbsCliUiApplication extends Application {
     private final ToggleButton historyTool = new ToggleButton();
     private final ToggleButton savedTool = new ToggleButton();
 
+    /**
+     * The hairlines that cut the rail into its three groups.
+     *
+     * <p>Held rather than made and forgotten, because they are painted in {@link Theme#hairline()} like
+     * every other rule in this window and have to be repainted when the theme flips -- a divider left at
+     * the light shade is invisible on the dark background, which looks like no grouping at all.
+     */
+    private final List<javafx.scene.layout.Region> railDividers = new ArrayList<>();
+
     /** The write panel's own controls. The census is not here yet; the shapes are. */
     /**
      * Read and write scope, in one view with a tab each.
@@ -5457,7 +5466,8 @@ public final class KbsCliUiApplication extends Application {
         // rows on screen, and a catalogue you can see four rows of is one nobody searches -- which is
         // what this panel is for. They are one click into the drill-down now, which is where something
         // you read once and then know belongs. Nothing in them was shortened to make them fit.
-        endpointsNote = new Label("Endpoints run AS THE SERVER behind their own guards, which is why no"
+        endpointsNote = new Label("Bus endpoints run AS THE SERVER behind their own guards, which is why"
+            + " no"
             + " probe sees them: the probes ask what a client statement may read, and an endpoint is not"
             + " a statement.\n\nFour of them are an allow-list this tool may send — on purpose, because a"
             + " bus address is an operation and the next one along may write. The rest are shown so the"
@@ -9464,6 +9474,11 @@ public final class KbsCliUiApplication extends Application {
         if (toolBar != null)
             toolBar.setStyle("-fx-background-color: " + Theme.toolBarBackground()
                              + "; -fx-border-color: " + Theme.hairline() + "; -fx-border-width: 0 1 0 0;");
+        // THE GROUPING IS DRAWN, SO IT HAS TO BE REDRAWN. A divider left at the other theme's shade is
+        // invisible against this one's background, and an invisible divider is not a subtle divider --
+        // it is three groups presented as one list.
+        for (javafx.scene.layout.Region line : railDividers)
+            line.setStyle("-fx-background-color: " + Theme.railDivider() + ";");
     }
 
     /**
@@ -9529,8 +9544,8 @@ public final class KbsCliUiApplication extends Application {
             ? "Hide the favourites"
             : "Show the statements you kept: the ones no cap and no Clear history will take"));
         endpointsTool.setTooltip(new Tooltip(endpointsTool.isSelected()
-            ? "Hide the endpoints"
-            : "Show the endpoints: the server calls this tool may make, which no statement can"));
+            ? "Hide the bus endpoints"
+            : "Show the bus endpoints: the server calls this tool may make, which no statement can"));
         routesTool.setTooltip(new Tooltip(routesTool.isSelected()
             ? "Hide the HTTP routes"
             : "Show the HTTP routes: the other door into this server, which this tool cannot knock on"));
@@ -11127,7 +11142,12 @@ public final class KbsCliUiApplication extends Application {
         if (PANEL_SAVED.equals(tool))
             return "Favourites";
         if (PANEL_ENDPOINTS.equals(tool))
-            return "Endpoints";
+            // BUS endpoints, since 2026-12-14. Plain "Endpoints" was unambiguous while there was one
+            // kind; the HTTP routes tool beside it made it a question, and the rail now groups the two
+            // together, which asks the question twice. The other one stays "HTTP routes": that is what
+            // the catalogue, the CI ratchet, the docs and Vert.x's own router all call them, and a name
+            // the window used alone would split the vocabulary.
+            return "Bus endpoints";
         if (PANEL_ROUTES.equals(tool))
             return "HTTP routes";
         return domainTitle;
@@ -11141,8 +11161,8 @@ public final class KbsCliUiApplication extends Application {
      * theme has, without either needing to know what the other knows.
      */
     private void styleTools() {
-        for (ToggleButton tool : new ToggleButton[]{domainTool, sweepTool, probesTool, endpointsTool,
-                                                    routesTool, historyTool, savedTool, settingsTool}) {
+        for (ToggleButton tool : new ToggleButton[]{domainTool, historyTool, savedTool, settingsTool,
+                                                    endpointsTool, routesTool, sweepTool, probesTool}) {
             String fill = tool.isSelected()
                 ? "-fx-background-color: " + Theme.toolSelected() + "; -fx-background-radius: 5;"
                 : "-fx-background-color: transparent;";
@@ -11154,6 +11174,21 @@ public final class KbsCliUiApplication extends Application {
                 : "";
             tool.setStyle(fill + focus);
         }
+    }
+
+    /**
+     * A hairline across the rail, marking where one group of tools ends and the next begins.
+     *
+     * <p>Narrower than the 32-pixel buttons on purpose: a rule the full width of the rail reads as the
+     * edge of something, while an inset one reads as a gap between neighbours, which is what it is.
+     */
+    private javafx.scene.layout.Region railDivider() {
+        javafx.scene.layout.Region line = new javafx.scene.layout.Region();
+        line.setMinSize(20, 1);
+        line.setPrefSize(20, 1);
+        line.setMaxSize(20, 1);
+        railDividers.add(line);
+        return line;
     }
 
     /**
@@ -11179,28 +11214,33 @@ public final class KbsCliUiApplication extends Application {
         endpointsTool.setGraphic(Icons.server(18));
         routesTool.setGraphic(Icons.globe(18));
         settingsTool.setGraphic(Icons.settings(18));
-        for (ToggleButton tool : new ToggleButton[]{domainTool, sweepTool, probesTool, endpointsTool,
-                                                    routesTool, historyTool, savedTool, settingsTool}) {
+        for (ToggleButton tool : new ToggleButton[]{domainTool, historyTool, savedTool, settingsTool,
+                                                    endpointsTool, routesTool, sweepTool, probesTool}) {
             tool.setPrefSize(32, 32);
             tool.setMinSize(32, 32);
             tool.setMaxSize(32, 32);
             // Focus is painted by styleTools(), so it has to be told when focus moves.
             tool.focusedProperty().addListener((o, was, focused) -> styleTools());
         }
-        // SWEEP SITS UNDER DOMAIN, because the sweep is a walk through the domain: every root, every
-        // class, in the model's own order. Scope follows, being the curated cases rather than the whole
-        // model. Moved there on 2026-12-12 at Bruno's request; the day before, the two tools' GLYPHS had
-        // been swapped instead, which was a misreading of the same wish and has been put back.
+        // THREE GROUPS, BY HOW OFTEN A TOOL IS WANTED rather than by what it is about. Bruno's
+        // arrangement, 2026-12-14, and it replaces an order that ran from what the model holds, through
+        // what a statement may do with it, to the calls that are not statements at all.
         //
-        // This is also what settles the radar. The objection to it on Sweep was that the tool then read
-        // as a second Domain view -- but reading as the thing next to it is now the POINT, and the rail
-        // says in its order what the glyph says in its shape.
-        // History sits after the two measuring tools and before Settings: it is about what has already
-        // been asked, which is neither a question nor a preference.
-        // ENDPOINTS AFTER SCOPE: the rail runs from what the model holds, through what a statement may
-        // do with it, to the calls that are not statements at all. Then the two record-keeping tools.
-        toolBar = new HBox(new VBox(4, domainTool, sweepTool, probesTool, endpointsTool, routesTool,
-                                    historyTool, savedTool, settingsTool));
+        // That earlier order was a taxonomy, and it was a good one: Sweep sat under Domain because a
+        // sweep is a walk through the domain, Scope followed as the curated cases, Endpoints came after
+        // as the calls that are not statements. What it was not was a description of a working day. The
+        // first group is now what gets opened constantly -- the model, what was asked before, what was
+        // kept, and the preferences. The second is the two surfaces a caller can reach. The third is the
+        // security testing, which is deliberate work somebody sits down to do, not a glance.
+        //
+        // A tool in the wrong group is now worse than it was in the wrong position, because the dividers
+        // promise that the grouping means something. A new tool belongs in one of the three or in a
+        // fourth, and never silently at the end.
+        toolBar = new HBox(new VBox(4, domainTool, historyTool, savedTool, settingsTool,
+                                    railDivider(),
+                                    endpointsTool, routesTool,
+                                    railDivider(),
+                                    sweepTool, probesTool));
         ((VBox) toolBar.getChildren().get(0)).setAlignment(Pos.TOP_CENTER);
         toolBar.setPadding(new Insets(6, 4, 6, 4));
         restyleToolBar();
