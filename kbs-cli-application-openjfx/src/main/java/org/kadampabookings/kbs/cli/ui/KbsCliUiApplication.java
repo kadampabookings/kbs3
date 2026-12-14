@@ -36,6 +36,7 @@ import dev.webfx.stack.orm.domainmodel.DomainField;
 import org.kadampabookings.kbs.cli.analyze.DqlAnalyze;
 import dev.webfx.stack.db.query.cli.BusCallRunner;
 import org.kadampabookings.kbs.cli.readscope.ColumnRules;
+import org.kadampabookings.kbs.cli.readscope.CallCommand;
 import org.kadampabookings.kbs.cli.readscope.Endpoints;
 import org.kadampabookings.kbs.cli.writescope.WriteColumnRules;
 import org.kadampabookings.kbs.cli.readscope.Invariant;
@@ -11962,7 +11963,36 @@ public final class KbsCliUiApplication extends Application {
         WriteBatch.Command command = WriteBatch.commandIn(sent);
         if (command != null)
             return new Bound(statement, sent, new Object[0], null, null, "", chosen.which(), null,
-                             command);
+                             command, null);
+        // A CALL TURNS BACK HERE TOO, and for the same reason twice over: it is not DQL, so compiling
+        // it would print a red parse error about a select nobody wrote, and it is not a write, so the
+        // shape classifier would have nothing to say about something that reaches neither door.
+        CallCommand call = CallCommand.of(sent);
+        if (call != null) {
+            if (call.refusal() != null) {
+                status.setText("✖ " + call.refusal() + chosen.which());
+                return null;
+            }
+            String[] askedFor = new String[0];
+            if (!call.asked().isEmpty()) {
+                // A REPEAT DOES NOT ASK -- the same rule the DQL path follows, and for the same
+                // reason: the values are the question. A call that bound a credential has no preset
+                // to repeat, because nothing was kept, so it lands in the dialog and asks again.
+                askedFor = preset != null && preset.length == call.asked().size()
+                           ? preset : CallArgumentDialog.ask(stage, call);
+                if (askedFor == null)
+                    return null;   // cancelled: nothing ran, nothing changed
+            }
+            List<String> values = call.values(askedFor);
+            // WHAT THE WINDOW MAY KEEP, and the one line the credential rule comes down to. `typed` is
+            // read by three places that all write it down -- the tab holds it, History records it into
+            // conf/statement-history.tsv, and Rerun replays it -- so for a call carrying the cart uuid
+            // the answer to all three has to be nothing. Null here is not an omission: it is the
+            // window's existing spelling of "this cannot be repeated as it was".
+            return new Bound(statement, sent, values.toArray(), null,
+                             call.bindsSecret() ? null : askedFor,
+                             callNote(call, values), chosen.which(), null, null, call);
+        }
         // WHICH DOOR, and it is decided BEFORE the values are asked for. A write goes to the submit
         // endpoint and a read to the query one -- and a write that cannot bind its values is refused on
         // the grounds of how it is WRITTEN, which is known now. Asking for the values first and refusing
@@ -12023,7 +12053,8 @@ public final class KbsCliUiApplication extends Application {
             }
             bound = shown.toString();
         }
-        return new Bound(statement, sent, parameters, names, typed, bound, chosen.which(), shape, command);
+        return new Bound(statement, sent, parameters, names, typed, bound, chosen.which(), shape,
+                         command, null);
     }
 
     /**
@@ -12035,7 +12066,13 @@ public final class KbsCliUiApplication extends Application {
      */
     private record Bound(String statement, String sent, Object[] parameters, String[] names,
                          String[] typed, String boundNote, String which,
-                         StatementShape.Shape shape, WriteBatch.Command command) {
+                         StatementShape.Shape shape, WriteBatch.Command command, CallCommand call) {
+
+        // ONE CONSTRUCTOR, and that is load-bearing rather than tidy. A convenience constructor here
+        // gave the record two, and getDeclaredConstructors() does not promise an order: a check that
+        // builds a Bound reflectively then passed or threw depending on which one the JVM handed back
+        // that run, which reads as a flaky suite and is not one. A call's slot is spelled null at the
+        // two places that do not have one.
 
         /** Whether this changes rows, and so goes to the submit endpoint rather than the query one. */
         boolean writes() {
@@ -12545,6 +12582,8 @@ public final class KbsCliUiApplication extends Application {
      * {@code begin} that needs no server at all and simply works.
      */
     private Result executeBound(Bound one) throws Exception {
+        if (one.call() != null)
+            return executeCall(one);
         if (one.command() != null)
             return executeTransactionCommand(one);
         if (one.writes())
@@ -12901,6 +12940,120 @@ public final class KbsCliUiApplication extends Application {
      * refused there, which is the only honest outcome available: a savepoint quietly treated as a no-op
      * would leave the operator believing there is a point to return to.
      */
+    // -----------------------------------------------------------------------------------------------
+    // Calls: one allow-listed bus operation, asked as the caller the picker is showing
+    // -----------------------------------------------------------------------------------------------
+
+    /**
+     * Sends one call and shapes what came back into a result.
+     *
+     * <p>THE FENCE IS BEHIND THIS AND NOT IN IT. {@link CallCommand#of} resolves a name through
+     * {@link Endpoints#byName}, which reads the four-item allow-list, so a {@link Bound} carrying a
+     * call carries one of the four and this method has nothing left to decide. That is deliberate:
+     * the decision lives where it can be asked offline, in a parser a check can mutate without a
+     * server, rather than here where testing it means sending something.
+     *
+     * <p><b>A refusal is thrown, not returned.</b> The window has one red path -- {@link #refused} --
+     * and it is the path that marks the tab, records nothing and leaves History untouched. A refusal
+     * handed back as a result would be a row, and a row is the one thing in this window that means
+     * "somebody could read this".
+     */
+    private Result executeCall(Bound one) throws Exception {
+        CallCommand call = one.call();
+        Endpoints.Endpoint endpoint = call.endpoint();
+        List<String> values = new ArrayList<>();
+        for (Object value : one.parameters())
+            values.add(String.valueOf(value));
+        Object argument = Endpoints.argumentFor(endpoint, values);
+        long timeout = timeoutMillis;
+        BusCallRunner.Outcome outcome =
+            asCaller(() -> new BusCallRunner(timeout).call(endpoint.address(), argument));
+        if (outcome.refused())
+            throw new IllegalStateException(outcome.refusal());
+        return callResult(endpoint, outcome.reply());
+    }
+
+    /**
+     * What a call answered, as a table where it has one and as itself where it has not.
+     *
+     * <p>A bus reply is whatever the endpoint decided to send: a list of objects, one object, a count,
+     * a boolean. The note says which, because the difference matters here more than it would in a
+     * query tool -- these columns are the SERVER'S choice of what to disclose, not a field list
+     * somebody wrote, which is exactly the thing the read-scope work is trying to see.
+     */
+    private static Result callResult(Endpoints.Endpoint endpoint, Object reply) {
+        String note = endpoint.name() + " answered. A bus call, not a query: the server chose these"
+                      + " fields — no DQL shaped them, and nothing here can be explored.";
+        if (reply instanceof List<?> list) {
+            boolean objects = !list.isEmpty();
+            for (Object element : list)
+                objects &= element instanceof java.util.Map;
+            if (objects) {
+                // THE UNION OF THE KEYS, in first-seen order, because a reply is not a row set: two
+                // objects in one list may carry different fields, and reading the headers off the
+                // first would silently drop a column that only later ones have.
+                java.util.LinkedHashSet<String> columns = new java.util.LinkedHashSet<>();
+                for (Object element : list)
+                    for (Object key : ((java.util.Map<?, ?>) element).keySet())
+                        columns.add(String.valueOf(key));
+                String[] headers = columns.toArray(new String[0]);
+                List<String[]> rows = new ArrayList<>();
+                for (Object element : list) {
+                    java.util.Map<?, ?> object = (java.util.Map<?, ?>) element;
+                    String[] row = new String[headers.length];
+                    for (int i = 0; i < headers.length; i++)
+                        row[i] = cell(object.get(headers[i]));
+                    rows.add(row);
+                }
+                return Result.outcome(headers, rows, note, null);
+            }
+            List<String[]> rows = new ArrayList<>();
+            for (Object element : list)
+                rows.add(new String[]{cell(element)});
+            return Result.outcome(new String[]{endpoint.name()}, rows, note, null);
+        }
+        if (reply instanceof java.util.Map<?, ?> object) {
+            List<String[]> rows = new ArrayList<>();
+            for (java.util.Map.Entry<?, ?> entry : object.entrySet())
+                rows.add(new String[]{String.valueOf(entry.getKey()), cell(entry.getValue())});
+            return Result.outcome(new String[]{"field", "value"}, rows, note, null);
+        }
+        // A SCALAR IS STILL AN ANSWER, and it is the shape three of the four endpoints return. The
+        // outcome is spelled rather than counted, because "1 row" would describe a table that is not
+        // one and would read as a disclosure of one record.
+        return Result.outcome(new String[]{endpoint.name()},
+                              List.<String[]>of(new String[]{cell(reply)}), note,
+                              reply == null ? "nothing" : "answered");
+    }
+
+    /** One value as a cell: a nested object is rendered on one line rather than spread over a table. */
+    private static String cell(Object value) {
+        if (value == null)
+            return "";
+        if (value instanceof java.util.Map || value instanceof List)
+            return Endpoints.render(value).replace('\n', ' ');
+        return String.valueOf(value);
+    }
+
+    /**
+     * What a call bound, for the strip under its tab — with a credential shown as having been given
+     * and not as what was given.
+     *
+     * <p>The echo is here for the same reason the DQL path has one: a plausible answer from one cart
+     * is indistinguishable from a plausible answer from another, so a tab that did not say what it was
+     * given would not say what it means. A masked slot still says it was supplied, which is the part
+     * that makes the tab readable; the value itself is the part that must not be on screen, in the
+     * file History writes, or in anything a Rerun could replay.
+     */
+    private static String callNote(CallCommand call, List<String> values) {
+        List<Endpoints.Argument> wanted = Endpoints.argumentsOf(call.endpoint());
+        StringBuilder note = new StringBuilder();
+        for (int i = 0; i < values.size() && i < wanted.size(); i++)
+            note.append(note.isEmpty() ? " · " : ", ").append(wanted.get(i).label()).append('=')
+                .append(wanted.get(i).secret() ? "(given)" : clip(values.get(i)));
+        return note.toString();
+    }
+
     private Result executeTransactionCommand(Bound one) throws Exception {
         switch (one.command()) {
             case BEGIN:

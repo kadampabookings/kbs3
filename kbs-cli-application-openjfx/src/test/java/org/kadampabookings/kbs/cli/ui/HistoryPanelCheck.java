@@ -408,9 +408,16 @@ public class HistoryPanelCheck {
         Class<?> viewType = Class.forName("org.kadampabookings.kbs.cli.ui.KbsCliUiApplication$ResultView");
         java.lang.reflect.Constructor<?> boundMaker = boundType.getDeclaredConstructors()[0];
         boundMaker.setAccessible(true);
-        Object one = boundMaker.newInstance("select count(1) from Organization",
+        // PADDED TO THE RECORD'S WIDTH, so a component added to Bound arrives here as whatever it
+        // defaults to rather than as "wrong number of arguments: 9 expected: 10" from a reflective
+        // call three hundred lines from the thing that changed. The nine this check is about are
+        // positional; a DQL statement carries null for anything after them.
+        Object[] made = new Object[boundType.getRecordComponents().length];
+        Object[] known = {"select count(1) from Organization",
             "select count(1) from Organization", new Object[0], new String[0], new String[]{"7"},
-            "", "", null, null);
+            "", "", null, null};
+        System.arraycopy(known, 0, made, 0, Math.min(known.length, made.length));
+        Object one = boundMaker.newInstance(made);
         java.lang.reflect.Constructor<?> resultMaker =
             resultType.getDeclaredConstructor(String[].class, java.util.List.class, String.class);
         resultMaker.setAccessible(true);
