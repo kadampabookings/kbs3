@@ -337,6 +337,44 @@ public class HistoryPanelCheck {
         reads.setSelected(true);
         check("back on reads, the writes are gone again", list.getItems().size() == 1);
 
+        section("A call is answered without the DQL compiler, which is not quiet about refusing one");
+        // The window launches with whatever the history file holds. A `call` in it is not DQL, and
+        // ExpressionParser.parseStatement REPORTS a failure through Console.error before it throws --
+        // so catching the exception silences the failure and not the report, and one kept call printed
+        // a stack trace on every launch. The fix asks CallCommand first; this says so by listening.
+        store.clear();
+        store.record(new StatementHistory.Entry(90L, "s", "bo", "u", "bo",
+            "call claimable-bookings('audio')", List.of()), 100);
+        // THE ROW THAT KEEPS THIS SECTION HONEST. If the compiler is not reachable from here at all,
+        // then nothing would print whatever the window did, and the assertion above would pass while
+        // testing nothing. This statement is DQL and is wrong, so the parser must object to it -- and
+        // if it does not, this check is lying rather than passing.
+        store.record(new StatementHistory.Entry(91L, "s", "bo", "u", "bo",
+            "select fieldNobodyDeclared from NoSuchClassAnywhere", List.of()), 100);
+
+        java.io.ByteArrayOutputStream heard = new java.io.ByteArrayOutputStream();
+        java.io.PrintStream realOut = System.out, realErr = System.err;
+        java.io.PrintStream sink = new java.io.PrintStream(heard, true, java.nio.charset.StandardCharsets.UTF_8);
+        System.setOut(sink);
+        System.setErr(sink);
+        try {
+            refresh.invoke(app);            // the only thing inside the capture: check() prints too
+        } finally {
+            System.setOut(realOut);
+            System.setErr(realErr);
+            sink.flush();
+        }
+        String said = heard.toString(java.nio.charset.StandardCharsets.UTF_8);
+
+        boolean parserIsLive = said.contains("NoSuchClassAnywhere");
+        check("the compiler IS reachable from here, so silence below means something"
+              + (parserIsLive ? "" : " — IT IS NOT, so the next assertion proves nothing"),
+              parserIsLive);
+        check("and the call was never handed to it: nothing was said about it",
+              !said.contains("claimable-bookings"));
+        check("the call is still classified, and still not called a read",
+              list.getItems().stream().noneMatch(e -> e.statement().startsWith("call")));
+
         section("A star keeps a statement where neither the cap nor Clear history reaches");
         store.clear();
         kept.clear();

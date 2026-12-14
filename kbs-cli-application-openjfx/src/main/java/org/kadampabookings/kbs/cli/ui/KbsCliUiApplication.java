@@ -10891,16 +10891,29 @@ public final class KbsCliUiApplication extends Application {
     /**
      * Whether that statement only reads, asked of the compiler the server itself runs.
      *
-     * <p>Not a keyword match on the text. {@link StatementShape} parses it, and its fallback for a
-     * statement it cannot parse is deliberately asymmetric: only {@code select} or {@code with} makes
-     * something a read, so a half-typed statement, a transaction command and anything strange all land
-     * on the careful side of this question rather than in the list whose rows look safe to repeat.
+     * <p>Not a keyword match on the text, with one exception that exists to keep the compiler quiet
+     * rather than to decide anything: a {@code call} is recognised by its verb and answered without a
+     * parse, because it is not DQL and the parser reports every failure before it throws. Everything
+     * else goes to {@link StatementShape}, whose fallback for a statement it cannot parse is
+     * deliberately asymmetric: only {@code select} or {@code with} makes something a read, so a
+     * half-typed statement, a transaction command and anything strange all land on the careful side of
+     * this question rather than in the list whose rows look safe to repeat. The call lands there too,
+     * which is where the fallback was already putting it.
      *
      * <p>Memoised, because the filter re-reads the whole history on every keystroke and the verb
      * depends on nothing but the text.
      */
     private boolean onlyReads(StatementHistory.Entry entry) {
         return historyReadness.computeIfAbsent(entry.statement(), text -> {
+            // A CALL IS ASKED ABOUT FIRST, because the DQL compiler is not quiet about text it cannot
+            // parse: ExpressionParser.parseStatement writes "Error while parsing statement" through
+            // Console.error and THEN throws, so the catch below silences the failure without silencing
+            // the report of it. A window holding one `call` in its history therefore printed a stack
+            // trace on every launch, about a statement that was never meant to be DQL. CallCommand.of
+            // is pure string work -- no parse, no log -- so asking it costs nothing per history row.
+            // The answer it gives is the one the fallback already gave: a call is not provably a read.
+            if (CallCommand.of(text) != null)
+                return false;
             try {
                 return StatementShape.of(KbsDataSource.ID, text).verb() == StatementShape.Verb.SELECT;
             } catch (Exception cannotTell) {
