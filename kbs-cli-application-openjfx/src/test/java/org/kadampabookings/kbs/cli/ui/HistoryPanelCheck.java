@@ -54,11 +54,19 @@ public class HistoryPanelCheck {
         // SEVEN since Endpoints joined them on 2026-12-13. It sits with the measuring tools, being
         // another question put to the server -- so History moved one down and still sits where it
         // belongs: after everything that asks, before Settings.
-        check("the rail holds seven tools: " + rail.getChildren().size(), rail.getChildren().size() == 7);
-        check("History comes after the three that ask and before Settings",
-              rail.getChildren().get(4) == history);
+        check("the rail holds eight tools: " + rail.getChildren().size(), rail.getChildren().size() == 8);
+        // ASKED AS AN ORDER, NOT AS AN INDEX. This check named positions 4 and 5 until the HTTP
+        // routes panel was added above History, which moved both and failed three assertions about a
+        // panel that had not changed. What is actually meant is the reading order of the rail: the
+        // tools that ASK come first, the two that remember follow, Settings last.
+        int historyAt = rail.getChildren().indexOf(history);
+        int savedAt = rail.getChildren().indexOf(saved);
+        int settingsAt = rail.getChildren().indexOf(
+            (ToggleButton) WindowCheckSupport.field(app, "settingsTool"));
+        check("History comes after the tools that ask and before Settings",
+              historyAt > 0 && historyAt < settingsAt);
         check("and Favourites sits beside it, being the same rows kept on purpose",
-              rail.getChildren().get(5) == saved);
+              savedAt == historyAt + 1);
         check("and it carries a glyph of its own",
               history.getGraphic() != null
               && !WindowCheckSupport.svgOf(history.getGraphic())

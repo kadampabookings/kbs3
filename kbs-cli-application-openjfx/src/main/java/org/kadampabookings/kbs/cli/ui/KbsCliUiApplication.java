@@ -37,6 +37,7 @@ import org.kadampabookings.kbs.cli.analyze.DqlAnalyze;
 import dev.webfx.stack.db.query.cli.BusCallRunner;
 import org.kadampabookings.kbs.cli.readscope.ColumnRules;
 import org.kadampabookings.kbs.cli.readscope.CallCommand;
+import org.kadampabookings.kbs.cli.readscope.HttpRoutes;
 import org.kadampabookings.kbs.cli.readscope.Endpoints;
 import org.kadampabookings.kbs.cli.writescope.WriteColumnRules;
 import org.kadampabookings.kbs.cli.readscope.Invariant;
@@ -348,6 +349,7 @@ public final class KbsCliUiApplication extends Application {
     private final ToggleButton sweepTool = new ToggleButton();
     /** The rail's Endpoints tool: the calls this tool may make that are not statements. */
     private final ToggleButton endpointsTool = new ToggleButton();
+    private final ToggleButton routesTool = new ToggleButton();
 
     /** The History tool: what has been run, by whom, against which server. */
     private final ToggleButton historyTool = new ToggleButton();
@@ -420,7 +422,24 @@ public final class KbsCliUiApplication extends Application {
 
     /** The two views, built once each and swapped in and out of the holder. */
     private javafx.scene.Node domainPanel, settingsPanel, probesPanel, sweepPanel, writePanel,
-                              writeSweepPanel, endpointsPanel;
+                              writeSweepPanel, endpointsPanel, routesPanel;
+    private TableView<HttpRoutes.Route> routeList;
+    private TextField routeFilter;
+    private final CheckBox routesOpenOnly = new CheckBox("Open writes only");
+    private Label routesCount;
+    private VBox routeDetail;
+    private SplitPane routesSplit;
+    /**
+     * The catalogue as it was when the panel was last opened, and where it was read from.
+     *
+     * <p>RE-READ ON EVERY OPEN rather than held from boot: the file is a document in the checkout,
+     * edited by hand and, as this is written, being rewritten -- ten routes are moving onto the bus or
+     * behind minted tickets. A window that had read it once at startup would show yesterday's surface
+     * with no way to tell.
+     */
+    private List<HttpRoutes.Route> routes = List.of();
+    private java.nio.file.Path routesFrom;
+    private String routesProblem;
 
     /** The Endpoints panel's parts: the catalogue, who a run would go out as, and what it found. */
     private TableView<Endpoints.Declared> endpointList;
@@ -1700,6 +1719,7 @@ public final class KbsCliUiApplication extends Application {
         // that cannot be read at all. The list scrolls itself; the rest of the view is short.
         sweepPanel = buildSweepPanel();
         endpointsPanel = buildEndpointsPanel();
+        routesPanel = buildRoutesPanel();
         writePanel = scrollable(buildWritePanel());
         writeSweepPanel = scrollable(buildWriteSweepPanel());
         scopeTabs = buildScopeTabs();
@@ -3159,6 +3179,7 @@ public final class KbsCliUiApplication extends Application {
         historyTool.setOnAction(event -> chooseTool(root, answerSplit, PANEL_HISTORY));
         savedTool.setOnAction(event -> chooseTool(root, answerSplit, PANEL_SAVED));
         endpointsTool.setOnAction(event -> chooseTool(root, answerSplit, PANEL_ENDPOINTS));
+        routesTool.setOnAction(event -> chooseTool(root, answerSplit, PANEL_ROUTES));
         settingsTool.setOnAction(event -> chooseTool(root, answerSplit, PANEL_SETTINGS));
         hideBrowser.setOnAction(event ->
             setBrowserShowing(root, browser, answerSplit, layout, false));
@@ -5156,6 +5177,262 @@ public final class KbsCliUiApplication extends Application {
      * above the button: without it a reader would see nine checks and a run of six and have no way to
      * tell which six, or why.
      */
+    /**
+     * The server's HTTP surface, drawn from the catalogue in the checkout.
+     *
+     * <h3>Why this is beside the endpoints panel and not inside it</h3>
+     *
+     * <p>They answer the same three questions -- who the caller is, what binds them to the thing acted
+     * on, whether it changes anything -- about two different doors. The bus has authentication, tiers
+     * and read scope; HTTP has a session handler that creates a session and authenticates nobody. Two
+     * tables, because a row from one read under the other's assumptions is the misreading this window
+     * exists to prevent.
+     *
+     * <h3>What it does NOT do</h3>
+     *
+     * <p>It sends nothing. The endpoints panel can call four operations; this one calls none. The
+     * reason is in the catalogue itself: fourteen rows write, and the method does not say which --
+     * {@code GET /rest/videos/status} inserts a Media row and publishes a scheduled item, and the
+     * PayPal cancel route takes any method, needs no session and flips a payment to unpaid. A sweep
+     * that "only sent GETs" would corrupt data on its first run. Probing can be added, over an
+     * explicit allow-list like {@link Endpoints#ENDPOINTS}, once there is one.
+     */
+    private javafx.scene.Node buildRoutesPanel() {
+        Label title = new Label("The HTTP routes this server registers: who may reach each one,"
+                                + " and what a successful call changes");
+        title.setWrapText(true);
+        title.setStyle("-fx-font-weight: bold;");
+
+        routeFilter = new TextField();
+        routeFilter.setPromptText("Filter: a path, a module, or one of the words in the columns");
+        routeFilter.setTooltip(new Tooltip("Matches the path, the module that registers it, and the"
+            + " three judgement columns — so typing write finds the writes and none finds the"
+            + " unguarded. Not the summary: select a row to read that."));
+        routeFilter.textProperty().addListener((o, was, is) -> showRouteList());
+        HBox.setHgrow(routeFilter, Priority.ALWAYS);
+        routesOpenOnly.setTooltip(new Tooltip("Only the rows where BOTH are true: nobody has to be"
+            + " anybody to send it, and a successful call changes stored data."));
+        routesOpenOnly.selectedProperty().addListener((o, was, is) -> showRouteList());
+        HBox filterRow = new HBox(8, routeFilter, routesOpenOnly);
+        filterRow.setAlignment(Pos.CENTER_LEFT);
+
+        routeList = new TableView<>();
+        routeList.setMinHeight(0);
+        routeList.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
+        routeList.getColumns().setAll(List.<TableColumn<HttpRoutes.Route, ?>>of(
+            // THE PATH TAKES WHAT IS LEFT. Four PayPal routes differ only in their last two
+            // segments, so a Route column squeezed to a hundred pixels draws four identical rows --
+            // which is what the first photograph of this panel showed.
+            routeColumn("Route", 320, route -> route.path(), route -> Theme.plain()),
+            routeColumn("Caller", 95, HttpRoutes.Route::caller,
+                        // THE COMBINATION, not either half: an open READ is a finding of a different
+                        // size, and a webhook with no session is how webhooks work. Red is kept for
+                        // the row where anybody may send it AND something changes.
+                        route -> route.openWrite() ? Theme.badMark()
+                                 : route.unauthenticated() ? Theme.mutedMark() : Theme.plain()),
+            routeColumn("Binds", 85, HttpRoutes.Route::binding,
+                        route -> "none".equals(route.binding()) ? Theme.badMark() : Theme.plain()),
+            routeColumn("Does", 85, HttpRoutes.Route::kind,
+                        route -> route.writes() ? Theme.badMark() : Theme.plain())));
+        routeList.setPlaceholder(new Label("No route matches."));
+        routeList.getSelectionModel().selectedItemProperty().addListener(
+            (o, was, is) -> showRouteDetail(is));
+        routeList.setRowFactory(table -> {
+            javafx.scene.control.TableRow<HttpRoutes.Route> row = new javafx.scene.control.TableRow<>();
+            row.itemProperty().addListener((o, was, is) -> row.setTooltip(
+                is == null ? null : routeTooltip(is)));
+            return row;
+        });
+
+        routeDetail = new VBox(6);
+        routeDetail.setPadding(new Insets(8));
+        routeDetail.setMinWidth(0);
+
+        routesSplit = new SplitPane(routeList, scrollable(routeDetail));
+        routesSplit.setOrientation(javafx.geometry.Orientation.VERTICAL);
+        routesSplit.setDividerPositions(0.55);
+        SplitPane.setResizableWithParent(routeList, Boolean.TRUE);
+
+        routesCount = new Label();
+        routesCount.setWrapText(true);
+        routesCount.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+
+        VBox body = new VBox(8, title, filterRow, routesSplit, routesCount);
+        body.setPadding(new Insets(10));
+        body.setMinWidth(0);
+        VBox.setVgrow(routesSplit, Priority.ALWAYS);
+        showRouteDetail(null);
+        return body;
+    }
+
+    /**
+     * What a row says on hover: the module that registers it, then the catalogue's own note.
+     *
+     * <p>WRAPPED AND BOUNDED, because these summaries are paragraphs -- one of them is a page. An
+     * unwrapped tooltip of that length draws as a single line wider than the screen, which is how the
+     * one piece of knowledge the row carries becomes unreadable.
+     */
+    private static Tooltip routeTooltip(HttpRoutes.Route route) {
+        Tooltip said = new Tooltip(route.module() + "\n\n" + route.summary());
+        said.setWrapText(true);
+        said.setMaxWidth(520);
+        return said;
+    }
+
+    /** One column of the route table, in the ink its own answer deserves. */
+    private TableColumn<HttpRoutes.Route, String> routeColumn(
+            String header, double width,
+            java.util.function.Function<HttpRoutes.Route, String> read,
+            java.util.function.Function<HttpRoutes.Route, javafx.scene.paint.Color> ink) {
+        TableColumn<HttpRoutes.Route, String> column = new TableColumn<>(header);
+        column.setPrefWidth(width);
+        column.setMinWidth(Math.min(width, 80));
+        column.setCellValueFactory(row ->
+            new javafx.beans.property.SimpleStringProperty(read.apply(row.getValue())));
+        column.setCellFactory(unused -> new TableCell<>() {
+            @Override
+            protected void updateItem(String value, boolean empty) {
+                super.updateItem(value, empty);
+                setText(empty ? null : value);
+                HttpRoutes.Route route = empty ? null : (HttpRoutes.Route) getTableRow().getItem();
+                setTextFill(route == null ? Theme.plain() : ink.apply(route));
+            }
+        });
+        return column;
+    }
+
+    /**
+     * Read the catalogue, and remember what went wrong if it could not be read.
+     *
+     * <p>A MISSING FILE IS REPORTED, NOT DRAWN AS AN EMPTY TABLE. "No routes" and "no catalogue here"
+     * look identical in a table and mean opposite things -- the first would be a server with nothing
+     * on it, the second is this tool running somewhere that is not a checkout.
+     */
+    private void readRoutes() {
+        java.nio.file.Path here = java.nio.file.Path.of("");
+        routesFrom = HttpRoutes.find(here);
+        if (routesFrom == null) {
+            routes = List.of();
+            routesProblem = "No " + HttpRoutes.CATALOGUE + " in " + here.toAbsolutePath()
+                            + " or above it. The catalogue is a document in the aggregate checkout,"
+                            + " not a resource in this tool's jar, so the window finds it only when it"
+                            + " is run from one.";
+            return;
+        }
+        try {
+            routes = HttpRoutes.read(routesFrom);
+            routesProblem = routes.isEmpty() ? routesFrom + " holds no rows." : null;
+        } catch (Exception unreadable) {
+            routes = List.of();
+            routesProblem = routesFrom + " could not be read: " + unreadable;
+        }
+    }
+
+    /** The rows the filter and the checkbox leave, and a count line that accounts for them. */
+    private void showRouteList() {
+        if (routeList == null)
+            return;
+        String typed = routeFilter.getText() == null ? ""
+                       : routeFilter.getText().strip().toLowerCase(java.util.Locale.ROOT);
+        List<HttpRoutes.Route> shown = new ArrayList<>();
+        for (HttpRoutes.Route route : routes)
+            if ((!routesOpenOnly.isSelected() || route.openWrite()) && matchesRouteFilter(route, typed))
+                shown.add(route);
+        HttpRoutes.Route was = routeList.getSelectionModel().getSelectedItem();
+        routeList.getItems().setAll(shown);
+        if (was != null && shown.contains(was))
+            routeList.getSelectionModel().select(was);
+
+        long open = routes.stream().filter(HttpRoutes.Route::openWrite).count();
+        StringBuilder said = new StringBuilder();
+        if (routesProblem != null) {
+            said.append("✖ ").append(routesProblem);
+        } else {
+            if (!typed.isEmpty() || routesOpenOnly.isSelected()) {
+                long byPath = shown.stream()
+                    .filter(route -> typed.isEmpty()
+                                     || route.path().toLowerCase(java.util.Locale.ROOT).contains(typed))
+                    .count();
+                said.append("Showing ").append(shown.size());
+                if (!typed.isEmpty())
+                    said.append(" — ").append(byPath).append(" by path, ")
+                        .append(shown.size() - byPath).append(" elsewhere in the row");
+                said.append(". ");
+            }
+            said.append(routes.size()).append(" routes declared; ").append(open)
+                .append(" are reachable by anybody AND change stored data. Read from ")
+                .append(routesFrom.getFileName())
+                .append(", not from a server: this is what the catalogue SAYS, which is why nothing")
+                .append(" here is proof.");
+        }
+        routesCount.setText(said.toString());
+        // THE WHOLE PATH IS STILL REACHABLE, just not spent on three lines of a status line: which
+        // checkout answered matters exactly once, when somebody doubts the table.
+        routesCount.setTooltip(routesFrom == null ? null
+                               : new Tooltip(routesFrom.toAbsolutePath().toString()));
+    }
+
+    /**
+     * What the filter looks at: the path, the module, and the three judgement columns.
+     *
+     * <p>NOT THE SUMMARY -- the same rule the endpoints filter settled on. A summary here runs to a
+     * paragraph, and a row that matched on a word buried in one would be a result its reader cannot
+     * account for. Everything matched is either on screen or named in the tooltip.
+     */
+    private static boolean matchesRouteFilter(HttpRoutes.Route route, String wanted) {
+        if (wanted.isEmpty())
+            return true;
+        return (route.path() + " " + route.module() + " " + route.caller() + " "
+                + route.binding() + " " + route.kind())
+            .toLowerCase(java.util.Locale.ROOT).contains(wanted);
+    }
+
+    /** The chosen route in sentences: the columns said in words, then the catalogue's own note. */
+    private void showRouteDetail(HttpRoutes.Route route) {
+        if (routeDetail == null)
+            return;
+        routeDetail.getChildren().clear();
+        if (route == null) {
+            Label none = new Label("Pick a route.");
+            none.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+            routeDetail.getChildren().add(none);
+            return;
+        }
+        Label path = new Label(route.path());
+        path.setWrapText(true);
+        path.setStyle("-fx-font-weight: bold; -fx-font-family: 'monospace';");
+        path.setTextFill(Theme.plain());
+        routeDetail.getChildren().add(path);
+        routeDetail.getChildren().add(routeLine("Answers to", route.methods().isEmpty() ? "—"
+            : "any".equals(route.methods()) ? "any method: it is registered without one"
+              : route.methods(), false));
+        routeDetail.getChildren().add(routeLine("Registered by", route.module(), false));
+        routeDetail.getChildren().add(routeLine("Caller", HttpRoutes.callerInWords(route.caller()),
+                                                route.unauthenticated()));
+        routeDetail.getChildren().add(routeLine("Binds", HttpRoutes.bindingInWords(route.binding()),
+                                                "none".equals(route.binding())));
+        routeDetail.getChildren().add(routeLine("Does", HttpRoutes.kindInWords(route.kind()),
+                                                route.writes()));
+        if (!route.summary().isEmpty()) {
+            Label note = new Label(route.summary());
+            note.setWrapText(true);
+            note.maxWidthProperty().bind(routeDetail.widthProperty().subtract(24));
+            note.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+            routeDetail.getChildren().add(note);
+        }
+    }
+
+    /** One labelled line of the drill-down, loud where the answer is a finding. */
+    private javafx.scene.Node routeLine(String label, String said, boolean loud) {
+        javafx.scene.text.Text named = new javafx.scene.text.Text(label + ": ");
+        named.setFill(Theme.mutedMark());
+        javafx.scene.text.Text value = new javafx.scene.text.Text(said);
+        value.setFill(loud ? Theme.badMark() : Theme.plain());
+        javafx.scene.text.TextFlow line = new javafx.scene.text.TextFlow(named, value);
+        line.setMaxWidth(Double.MAX_VALUE);
+        return line;
+    }
+
     private javafx.scene.Node buildEndpointsPanel() {
         Label title = new Label("The server's operations: which this tool may call, and what each must answer");
         title.setWrapText(true);
@@ -9225,6 +9502,7 @@ public final class KbsCliUiApplication extends Application {
         historyTool.setSelected(showing && PANEL_HISTORY.equals(openPanel));
         savedTool.setSelected(showing && PANEL_SAVED.equals(openPanel));
         endpointsTool.setSelected(showing && PANEL_ENDPOINTS.equals(openPanel));
+        routesTool.setSelected(showing && PANEL_ROUTES.equals(openPanel));
         settingsTool.setSelected(showing && PANEL_SETTINGS.equals(openPanel));
         domainTool.setTooltip(new Tooltip(domainTool.isSelected()
             ? "Hide the Domain panel" : "Show the Domain panel"));
@@ -9242,6 +9520,9 @@ public final class KbsCliUiApplication extends Application {
         endpointsTool.setTooltip(new Tooltip(endpointsTool.isSelected()
             ? "Hide the endpoints"
             : "Show the endpoints: the server calls this tool may make, which no statement can"));
+        routesTool.setTooltip(new Tooltip(routesTool.isSelected()
+            ? "Hide the HTTP routes"
+            : "Show the HTTP routes: the other door into this server, which this tool cannot knock on"));
         settingsTool.setTooltip(new Tooltip(settingsTool.isSelected() ? "Hide Settings" : "Show Settings"));
         styleTools();
         panelTitle.setText(titleOfPanel(openPanel));
@@ -9251,7 +9532,7 @@ public final class KbsCliUiApplication extends Application {
                                 PANEL_SETTINGS = "settings", PANEL_SWEEP = "sweep",
                                 PANEL_WRITE = "write", PANEL_WRITE_SWEEP = "write-sweep",
                                 PANEL_HISTORY = "history", PANEL_SAVED = "saved",
-                                PANEL_ENDPOINTS = "endpoints";
+                                PANEL_ENDPOINTS = "endpoints", PANEL_ROUTES = "routes";
 
     /**
      * Which of the Scope view's two tabs is the open one — one of {@link #PANEL_PROBES} or
@@ -9717,6 +9998,13 @@ public final class KbsCliUiApplication extends Application {
         if (PANEL_SAVED.equals(tool)) {
             refreshSaved();
             return savedPanel;
+        }
+        if (PANEL_ROUTES.equals(tool)) {
+            // RE-READ ON EVERY OPEN, for the reason the field says: the catalogue is a document
+            // somebody edits, and a stale copy of it would be indistinguishable from a true one.
+            readRoutes();
+            showRouteList();
+            return routesPanel;
         }
         if (PANEL_ENDPOINTS.equals(tool)) {
             // RE-ASKED ON EVERY OPEN, like the write panel's slots: what a check expects depends on
@@ -10825,6 +11113,8 @@ public final class KbsCliUiApplication extends Application {
             return "Favourites";
         if (PANEL_ENDPOINTS.equals(tool))
             return "Endpoints";
+        if (PANEL_ROUTES.equals(tool))
+            return "HTTP routes";
         return domainTitle;
     }
 
@@ -10837,7 +11127,7 @@ public final class KbsCliUiApplication extends Application {
      */
     private void styleTools() {
         for (ToggleButton tool : new ToggleButton[]{domainTool, sweepTool, probesTool, endpointsTool,
-                                                    historyTool, savedTool, settingsTool}) {
+                                                    routesTool, historyTool, savedTool, settingsTool}) {
             String fill = tool.isSelected()
                 ? "-fx-background-color: " + Theme.toolSelected() + "; -fx-background-radius: 5;"
                 : "-fx-background-color: transparent;";
@@ -10872,9 +11162,10 @@ public final class KbsCliUiApplication extends Application {
         // both places -- this is the server, not the model -- and that is the distinction the panel is
         // for: everything else on the rail asks what a STATEMENT may do.
         endpointsTool.setGraphic(Icons.server(18));
+        routesTool.setGraphic(Icons.globe(18));
         settingsTool.setGraphic(Icons.settings(18));
         for (ToggleButton tool : new ToggleButton[]{domainTool, sweepTool, probesTool, endpointsTool,
-                                                    historyTool, savedTool, settingsTool}) {
+                                                    routesTool, historyTool, savedTool, settingsTool}) {
             tool.setPrefSize(32, 32);
             tool.setMinSize(32, 32);
             tool.setMaxSize(32, 32);
@@ -10893,8 +11184,8 @@ public final class KbsCliUiApplication extends Application {
         // been asked, which is neither a question nor a preference.
         // ENDPOINTS AFTER SCOPE: the rail runs from what the model holds, through what a statement may
         // do with it, to the calls that are not statements at all. Then the two record-keeping tools.
-        toolBar = new HBox(new VBox(4, domainTool, sweepTool, probesTool, endpointsTool, historyTool,
-                                    savedTool, settingsTool));
+        toolBar = new HBox(new VBox(4, domainTool, sweepTool, probesTool, endpointsTool, routesTool,
+                                    historyTool, savedTool, settingsTool));
         ((VBox) toolBar.getChildren().get(0)).setAlignment(Pos.TOP_CENTER);
         toolBar.setPadding(new Insets(6, 4, 6, 4));
         restyleToolBar();
