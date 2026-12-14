@@ -173,8 +173,15 @@ final class DqlSyntaxDecorator implements SyntaxDecorator {
             return paragraph.build();
         int at = 0;
         String root = rootClassOf(model, index);
-        for (DqlColouring.Span span :
-                DqlColouring.spans(line, vocabulary(), startsInsideBlockComment(model, index), root)) {
+        // WHOSE LINE IS IT. The editor has two verbs and one lexer: a call is not DQL, and handing it
+        // to a DQL lexer paints a hyphenated endpoint name as three identifiers and an argument as a
+        // literal. CallColouring answers null for everything that is not a call, so this reads as the
+        // ordinary path with one exception rather than as a fork.
+        boolean inComment = startsInsideBlockComment(model, index);
+        java.util.List<DqlColouring.Span> spans = CallColouring.spans(line, inComment);
+        if (spans == null)
+            spans = DqlColouring.spans(line, vocabulary(), inComment, root);
+        for (DqlColouring.Span span : spans) {
             if (span.start() > at)
                 paragraph.addSegment(line.substring(at, span.start()), plainStyle());
             String text = line.substring(span.start(), span.end());

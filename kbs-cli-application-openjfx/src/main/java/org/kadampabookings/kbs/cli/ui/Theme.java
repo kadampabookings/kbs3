@@ -150,8 +150,19 @@ final class Theme {
         // #DCDCDC at 10.33:1; #F0F0F0 at 12.42:1. #FFFFFF is 14.16:1 and leaves nothing above it,
         // which is the right way round -- a default that cannot be emphasised should not be
         // competing with one that can.
-        return DARK.get() ? Color.WHITE : Color.web("#1F1F1F");
+        return DARK.get() ? PLAIN_DARK : PLAIN_LIGHT;
     }
+
+    /**
+     * The two inks {@link #plain} chooses between, as constants.
+     *
+     * <p>Named rather than written into {@code plain()} because the STYLESHEET needs them too, at class
+     * initialisation, where {@code plain()} cannot be asked: it reads {@link #DARK}, and a static string
+     * built once would freeze whichever theme the process started in. That is the whole of the bug this
+     * pair exists to prevent, and it is the bug the window had — every tick in it was painted the ink of
+     * the theme it was built under and kept it across a flip.
+     */
+    private static final Color PLAIN_LIGHT = Color.web("#1F1F1F"), PLAIN_DARK = Color.WHITE;
 
     static Syntax syntax() {
         return DARK.get() ? NIGHT : LIGHT;
@@ -326,6 +337,23 @@ final class Theme {
     /** The hairline above the result bar and down the side of the tool bar. */
     static String hairline() {
         return DARK.get() ? "#282828" : "#d0d0d0";
+    }
+
+    /**
+     * The rule between two groups of tools on the rail -- a hairline everywhere except in the dark.
+     *
+     * <p>Every other rule in this window has a DIFFERENT surface on each side of it: the tool bar's
+     * border divides the bar from the content, the result bar's divides it from the rows. This one has
+     * the tool bar on both sides, so {@link #hairline()}'s dark value -- #282828, a darker line on the
+     * #313335 bar -- was the first place that pair sat against itself, and it came out barely visible.
+     * A divider nobody can see is not a subtle grouping; it is three groups presented as one list.
+     *
+     * <p>So the dark value goes LIGHTER than the bar instead of darker, which is the way round that
+     * reads on a dark surface. Light is unchanged: #d0d0d0 on #ebebeb is already legible, and changing
+     * a value that works to match one that did not would be symmetry for its own sake.
+     */
+    static String railDivider() {
+        return DARK.get() ? "#4a4e52" : "#d0d0d0";
     }
 
     /** The tool bar's own shade, a step away from the window behind it in either direction. */
@@ -551,12 +579,55 @@ final class Theme {
         ".tab-pane > .tab-header-area > .headers-region > .tab:selected > .tab-container > .tab-label {",
         "  -fx-text-fill: #FFFFFF;",
         "}",
+        // THE TICK'S OWN INK, the dark half of the rule BASE_CSS states in full. Appended after the
+        // base sheet and therefore winning it, which is how a stylesheet swap re-colours every box in
+        // the window without rebuilding one of them.
+        ".check-box, .radio-button {",
+        "  -fx-mark-color: " + css(PLAIN_DARK) + ";",
+        "}",
         ".code-area .caret-line {",
         // Not switched on today (highlightCurrentParagraph is left at its default), but the Path exists
         // and is painted #e7f6fb -- so without this, turning it on would lay a near-white band across
         // the statement. Styled now because the person who enables it will not be looking for this.
         "  -fx-fill: #323232;",
         "}");
+
+    /**
+     * What every scene wears in EITHER theme.
+     *
+     * <h3>Why a tick needs a rule at all</h3>
+     *
+     * <p>Modena does not store a colour in {@code -fx-mark-color}: it stores
+     * {@code ladder(-fx-color, …)}, and a ladder is resolved where it is USED, against the
+     * {@code -fx-color} in scope at that node. Hovering a control substitutes {@code -fx-hover-base}
+     * for {@code -fx-color}, so the ladder is re-climbed under the pointer and can cross its own
+     * threshold — which is how a tick came out black on a dark box at the one moment somebody is
+     * looking hardest at it. There is no state to patch, because the colour is a function of a value
+     * three rules away; what fixes it is giving the property a CONSTANT.
+     *
+     * <h3>Why in a stylesheet and not on the control</h3>
+     *
+     * <p>It was on the control, on four of the window's twelve boxes, as a style string assembled from
+     * {@link #plain()} at the moment the box was built. That is two bugs: the other eight kept Modena's
+     * ladder, and the four kept the ink of the theme the window STARTED in, so a flip to dark left a
+     * black tick on a dark box. A scene stylesheet has neither failure mode — it beats Modena by origin
+     * at any specificity, it is re-resolved on a flip because the flip swaps the stylesheet, and a box
+     * added to this window tomorrow is covered without anybody remembering to cover it.
+     *
+     * <p>The highlight goes with it: it is the pale shadow Modena lays under a mark to lift it off a
+     * light box, and under a pinned tick it only furs the edges.
+     *
+     * <p>{@code .radio-button} carries the same ladder for its dot. There is not one in this window
+     * today; the rule costs a selector and means the first one will not arrive with this bug.
+     */
+    private static final String BASE_CSS = String.join(" ",
+        ".check-box, .radio-button {",
+        "  -fx-mark-color: " + css(PLAIN_LIGHT) + ";",
+        "  -fx-mark-highlight-color: transparent;",
+        "}");
+
+    private static final String BASE_URI = "data:text/css;base64,"
+        + Base64.getEncoder().encodeToString(BASE_CSS.getBytes(StandardCharsets.UTF_8));
 
     private static final String DARK_URI = "data:text/css;base64,"
         + Base64.getEncoder().encodeToString(DARK_CSS.getBytes(StandardCharsets.UTF_8));
@@ -595,6 +666,11 @@ final class Theme {
     }
 
     private static void stylesheet(Scene scene, boolean dark) {
+        // THE BASE SHEET FIRST, and never removed: it is what both themes rest on, and the dark one is
+        // appended after it so that same-specificity rules in the dark sheet win. A flip removes and
+        // re-adds the dark sheet, which keeps it last however many times the theme is toggled.
+        if (!scene.getStylesheets().contains(BASE_URI))
+            scene.getStylesheets().add(BASE_URI);
         if (dark && !scene.getStylesheets().contains(DARK_URI))
             scene.getStylesheets().add(DARK_URI);
         else if (!dark)

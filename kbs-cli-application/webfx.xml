@@ -39,7 +39,28 @@
 
          Parsing was already separated from loading for the browser case, and that is what made the move a
          two-line change here: VisibilityDeclaration.parse takes a Reader and knows nothing about where the
-         text came from. -->
+         text came from.
+
+         A RESOURCE CAME BACK ON 2026-12-14, and the contrast with the one that left is the whole reason
+         it belongs here. http-route-catalogue.tsv -- every HTTP route the server registers, who its
+         caller is established to be, and whether a call changes anything -- was a document in the
+         aggregate, docs/security/, found by walking up from the working directory. That worked from a
+         checkout and nowhere else, and a walk-up has nothing to fall back on: a tool run elsewhere has no
+         checkout above it to find.
+
+         domain-class-visibility.tsv had to leave because a THIRD reader appeared on the far side of a
+         repository boundary -- the server began enforcing it, and kbs3 depends on modality-fork, not the
+         reverse. This file has the opposite shape. Nothing on the server reads it; its readers are a CI
+         ratchet, which reads the source file, and this tool. Putting it in a shared module would ship
+         32 KB of prose into every server deployment to feed one desktop panel. So it sits beside
+         HttpRoutes, which is the only thing that opens it, in the same arrangement as classification.tsv
+         in modality-base-server-dataclassification.
+
+         What it costs is stated rather than left to be found: the window reads the copy built into it, so
+         an edit in the repository shows up once this module is rebuilt and not before. The panel says so
+         on screen. No <resource-packages/> is declared, because that element generates an `opens` for
+         OTHER modules to read the resource, and this read is same-module -- the window asks HttpRoutes,
+         which opens its own. -->
 
     <exported-packages>
         <source-packages/>

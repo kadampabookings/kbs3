@@ -1,0 +1,215 @@
+# The declared catalogue of every HTTP route this server registers: what each one is, HOW THE
+# CALLER IS ESTABLISHED, what binds that caller to the thing the call acts on, and whether a
+# successful call changes anything.
+#
+# WHERE THIS LIVES, AND WHY IT IS NOT IN docs/. Until 2026-12-14 it was docs/security/ in the
+# aggregate. It is a resource of kbs3/kbs-cli-application now, because the read-scope CLI loads it off
+# its own classpath to draw the HTTP routes panel, and a document in the aggregate could only be found
+# by a tool run from a checkout. Nothing on the SERVER reads it, which is why it is not beside
+# bus-endpoint-catalogue.tsv in modality-fork. It is still linked from docs/README.md, and still
+# ratcheted by scripts/ci/check-http-route-catalogue.py, which reads it from here.
+#
+# THIS IS A DECLARATION, NOT A MEASUREMENT. Every row was written by reading the registration and
+# the handler it installs. Nothing here was produced by firing a request at a running server: this
+# surface includes payment callbacks and media deletion, and a finding made by probing would be a
+# finding made by causing the thing it reports.
+#
+# WHY NOT "audience". bus-endpoint-catalogue.tsv asks which tier may call an address, because every
+# bus call carries a session. Half of these routes have no session BY DESIGN -- a payment gateway
+# calling a webhook has no login and never will -- so one 'public' row would have meant four
+# different things: "a gateway proved itself with a signature", "possession of an unguessable key",
+# "the browser's own push endpoint", and "nothing at all". The distinction those four collapse is
+# the entire subject, so the column that would have hidden it was not written.
+#
+# COLUMNS
+#   path      the route as registered, with the constant resolved to its literal. A ':name' segment
+#             is a Vert.x path parameter; a '*' is a prefix match.
+#   methods   WHICH VERBS THE REGISTRATION ADMITS. 'any' is not a shorthand: router.route(PATH) with
+#             no .method(...) accepts every verb, and all 14 payment routes are registered that way.
+#             A row naming verbs was registered with router.get/post/delete.
+#   module    the plugin that registers it, and therefore the repository to edit. Note how many are
+#             webfx-stack-fork: 21 of the 49 deployed rows, more than two in five, are not
+#             Modality's code or KBS3's -- and nobody here reviews that repository's routes.
+#   caller    HOW THE CALLER IS ESTABLISHED -- the column this file exists for:
+#               none            nothing identifies or constrains the caller
+#               bearer:<what>   possession of an unguessable value carried in the request
+#               signature:<..>  a cryptographic signature over the request, with its state in the summary
+#               path            only path containment (static file serving)
+#               infra           a global handler, not a callable endpoint
+#               ?               nobody has worked it out yet
+#   binding   what ties that caller to the SPECIFIC object the call acts on. 'none' here is the
+#             lesson of two findings in two days: a verified caller is not an authorised one. Values:
+#             none | body | body-crc32 | body+object | slot | n/a (the call acts on no particular object).
+#   kind      read | write | write-3p (changes state at a third party, not in our DB) | proxy |
+#             redirect | static | infra | absent (registered by code that is NOT in the deployed jar) |
+#             ? = not worked out. A row says '?' rather than the likeliest answer. Today the only ones are
+#             the four 'absent' OAuth rows, which register nothing and so have no guard to read. The last
+#             DEPLOYED rows to carry one were the PayPal cancel routes: called "only redirects" by an early
+#             draft on nobody's authority, held at '?' once that was noticed, and now known to write.
+#   summary   one line: what it does, what guards it, what it takes.
+#
+# HOW THE DEPLOYED SET WAS ESTABLISHED. Not from the source tree, which registers more than ships.
+# The fat jar's own service registries were read instead --
+# META-INF/services/dev.webfx.platform.boot.spi.{ApplicationModuleBooter,ApplicationJob} in
+# kbs3/kbs-server-application-vertx/target/*-fat.jar -- and only classes named there register routes
+# at boot. That jar was built 2026-12-07, so this reflects that build and not necessarily today's
+# HEAD; re-read it after a build that adds a plugin.
+#
+# THE FOUR OAUTH ROWS ARE 'absent'. webfx-stack-fork ships Google and Facebook login gateways that
+# register 4 routes (not the 5 that were expected), and NEITHER CLASS IS IN THE JAR -- only the
+# ServerLoginGateway interface. They are listed rather than omitted so that a reader who goes looking
+# for them, as this session was told to, finds the answer instead of the question. If a future build
+# adds either plugin, the rows become real and the 'caller' column needs filling in: the Google
+# callback takes BOTH the credential AND the sessionId it pushes the resulting userId to, from
+# request parameters, which is worth settling before it ships rather than after.
+#
+# NOTHING UPSTREAM AUTHENTICATES. There is no Vert.x authentication or authorization handler anywhere
+# in this server -- grepped across webfx-stack-fork, modality-fork and kbs3. The only global handlers
+# are the six 'infra' rows at the bottom. SessionHandler creates and restores a Vert.x web session; it
+# refuses nobody. So a route's own handler is the whole of its guard, and a row reading 'none' means
+# the request is served.
+#
+# THE PAYMENT ROWS ARE NOT THIS SESSION'S READING. They are the conclusions of the sibling session
+# working payment webhook signatures (2026-12-13), recorded here rather than re-derived, and its
+# PayPal return finding was marked UNVERIFIED until that session traced it on 2026-12-13 and it became a
+# confirmed one; its two cancel rows went the other way on the same day -- from an asserted "only redirects"
+# that nobody had checked, to '?', to a write. Both corrections came from the session that owns those routes
+# saying plainly what it had and had not traced. The spine of each was re-read here before the row changed. The deep document is
+# docs/security/payment-webhook-authentication.md -- but its side-by-side table near the top predates
+# stage 1 and describes the state before verification landed; read "What landed (stage 1, warn-only)"
+# instead.
+#
+# TODAY'S PAYMENT FIX DOES NOT COVER THESE ROUTES. modality-fork f36eb067e (2026-12-13) closed the same
+# defect class on the BUS endpoints service/payment/{initiate,complete,cancel}Payment, found by the CLI's
+# endpoint census; its message says "Gateways keep updatePaymentStatus unchanged" and it touches no gateway
+# plugin file. Checked here rather than taken on report: the refusal it adds is gated on clientCancellation
+# (ServerPaymentServiceProvider:839), and the prior `successful` value is not even loaded unless
+# unknownOutcome || clientCancellation (:830) -- neither holds for a gateway capture reporting COMPLETED. So
+# the bus rows' state changed today and the HTTP gateway rows below did not. That commit also measures what
+# these routes enumerate: "About half the money_transfer id space is live."
+#
+# WHAT THE FOUR SURFACES HAVE IN COMMON, which is the argument for keeping this file. In two days the
+# payment callbacks, the payment bus endpoints, the Bunny media routes and the cloud-image routes each
+# turned out to have no binding between the caller and the thing acted on -- or, in PayPal's case, one that
+# is minted and never compared. In EVERY ONE the mechanism already existed nearby and was simply not wired
+# up: extractReferenceId sits in the same file as the return handler that needs it, Stripe has
+# proveIntentBelongsToPayment, the audio route next door spends an upload ticket before it reads a body, and
+# the cloud-image SPI's own comment says '// Private API (authentication required)' directly above the two
+# methods the REST layer exposes without one. The gap is not missing machinery. It is machinery nobody
+# wired up, and what finds it is listing the surface -- not reasoning about the design, which is how all
+# four stayed invisible.
+#
+# AND THE SAME ARGUMENT AGAIN, ONE STEP ON. Listing a surface by hand is not enough either. The check
+# described below found /.well-known/passkey-endpoints on its first run -- a live route missing from
+# this file, in the very class whose routes had just been read line by line. Four bindings nobody
+# wired up, found by listing; one route nobody listed, found by checking the list. Neither half is an
+# assertion about method: both are this week's own work, and the second was discovered by being wrong.
+#
+# WRITING THIS DOWN WAS A DECISION, NOT AN OVERSIGHT. The file maps which routes establish no caller,
+# so committing it puts that map in every clone of this repository, now and later. Bruno weighed that
+# on 2026-12-14 and said commit it: the repository is private, the registrations are already readable
+# in its source, and every gap found this week stayed invisible precisely because nobody had listed
+# the surface. What follows from that decision is the REGISTER of the rows: each 'none' row is written
+# as what the route still needs -- a caller check, an ownership check, a server-assigned key -- and not
+# as a way to reach it. The facts are the same either way; the file is not, and this file will outlive
+# the week in which it was useful to be blunt.
+#
+# THE SHAPE OF IT, measured off the rows below rather than remembered. 53 rows: 49 deployed and 4
+# 'absent'. By kind: 14 read, 14 write, 8 infra, 5 write-3p, 5 proxy, 4 absent, 2 static, 1 redirect.
+# TWENTY-SIX OF THE 53 ESTABLISH NO CALLER AT ALL -- and ten of those twenty-six change state
+# somewhere: 5 write to our database, 5 write at a third party. The remaining sixteen are 10 reads,
+# 5 proxies that spend one of our API keys, and 1 redirect. The four 'absent' rows are the only ones
+# that say '?'.
+#
+# A CHECK NOW HOLDS THIS FILE TO THE SOURCE. scripts/ci/check-http-route-catalogue.py, with
+# scripts/ci/test-check-http-route-catalogue.py proving each of its twelve refusals, both wired into
+# repo-checks.yml. It reconciles REGISTRATION SITES rather than paths, because an HTTP route's path
+# is often not in the source at all: four come from a config key, two from a literal prefix plus a
+# loop variable, and the four OAuth paths from config as well. Every router.route*() call in a class
+# that boots must therefore either resolve to a declared path or be listed as config-driven with the
+# key it reads. The '?' ceiling is 4 and may only fall.
+#
+# WHY THE HAND-READ MISSED THE PASSKEY ROUTE, since the mechanism is the transferable part:
+# VertxHttpRouterConfigurator registers most of its routes in one visible chain inside
+# initialiseRouter(), and that chain is what a reader follows. addPasskeyEndpointsRoute() is a
+# separate static method, called from VertxHttpModuleBooter, that chains off its own
+# VertxInstance.getHttpRouter() call. A scan keyed only on a local named 'router' would have missed it
+# too -- which is why the check looks for both shapes.
+#
+# WHAT THIS CATALOGUE IS NOT. It does not say a row marked 'none' is a vulnerability, and it does not
+# say a row with a signature is safe. It says what is there. The static '/*' rows are the worked example of
+# the difference: they read alarming, they were tested, and they are fine -- a check now holds them that way. The Bunny media routes were catalogued
+# and then investigated, and the write-up is docs/security/bunny-media-route-entitlement.md. The four
+# cloud-image routes were investigated next, for the same reason and with the same result:
+# docs/security/cloud-image-route-keys.md.
+#
+path	methods	module	caller	binding	kind	summary
+#
+## Payment gateway callbacks -- 14 routes, modality-fork. Sibling session's reading, 2026-12-13.
+/payment/square/paymentForm/:htmlCacheKey	any	ecommerce-payment-gateway-square-plugin	bearer:htmlCacheKey	n/a	read	Serves the cached Square payment form HTML; possession of the cache key is the whole guard.
+/payment/square/live/webhook	any	ecommerce-payment-gateway-square-plugin	signature:hmac-sha256	body	write	Square payment status callback. MAC over notification URL + raw body, x-square-hmacsha256-signature; WARN-ONLY -- no webhook_signature_key configured, so every delivery logs NOT_CONFIGURED and is processed.
+/payment/square/sandbox/webhook	any	ecommerce-payment-gateway-square-plugin	signature:hmac-sha256	body	write	As the live arm, same verifier, same warn-only state.
+/payment/paypal/loadPaymentForm/:htmlCacheKey	any	ecommerce-payment-gateway-paypal-plugin	bearer:htmlCacheKey	n/a	read	Serves the cached PayPal payment form HTML; possession of the cache key is the whole guard.
+/payment/paypal/live/return/:moneyTransferId	any	ecommerce-payment-gateway-paypal-plugin	none	none	write	Captures the PayPal order named by ?token with our merchant credentials and marks the payment named in the PATH captured+successful. CONFIRMED IN OUR CODE (sibling session's trace, 2026-12-13), unproven end to end. A binding IS minted and then ignored: every order carries the money_transfer key as purchase_units[0].reference_id (PayPalPaymentGateway:308, since the gateway's first commit), PayPal echoes it in the capture response, and that whole response is written to money_transfer.gatewayResponse -- never compared. The payment key comes from the path and nowhere else; no amount reaches the writer; an already-successful transfer is overwritten unconditionally. The webhook path in the same file already has the extractReferenceId helper the fix needs. FIX COMMITTED, NOT PUSHED: modality-fork 05181ccca (on staging, 2 ahead of origin, no remote branch contains it), so the deployed server still has the behaviour above.
+/payment/paypal/sandbox/return/:moneyTransferId	any	ecommerce-payment-gateway-paypal-plugin	none	none	write	As the live arm: same handler, same missing comparison.
+/payment/paypal/live/cancel/:moneyTransferId	any	ecommerce-payment-gateway-paypal-plugin	none	none	write	NEEDS A BINDING BETWEEN CALLER AND PAYMENT: :moneyTransferId arrives in the path and is the only thing naming the payment, and the handler WRITES: createCancelStatusArgument(pk, true) -> updatePaymentStatus -> updatePaymentStatusImpl(argument, FALSE), so setPending(false) and setSuccessful(false) run unconditionally and ANY payment, a successful one included, flips to unpaid. Neither guard applies: the :839 refusal needs clientCancellation (false at :805) and the unknownOutcome arm needs a non-null gatewayStatus (createCancelStatusArgument passes null), so at :830 the prior `successful` is never even loaded. f36eb067e fixed this for the bus endpoint and did not touch this route. It does NOT un-book -- that is reachable only from the bus cancelPayment (:693) -- so the effect is paid->unpaid corruption, the reverse of the return route. The redirect happens in onComplete, AFTER the write, which is what made "only redirects" look true from outside. PayPal only: no other gateway registers a cancel route.
+/payment/paypal/sandbox/cancel/:moneyTransferId	any	ecommerce-payment-gateway-paypal-plugin	none	none	write	As the live arm: same handler, same unconditional write.
+/payment/paypal/live/webhook	any	ecommerce-payment-gateway-paypal-plugin	signature:rsa-sha256	body-crc32	write	PayPal payment status callback. RSA over transmission id|time|webhook_id|CRC32(raw body), cert from the paypal-cert-url header; WARN-ONLY (no webhook_id configured). The body binding is a CRC32 checksum, so it catches accident, not intent.
+/payment/paypal/sandbox/webhook	any	ecommerce-payment-gateway-paypal-plugin	signature:rsa-sha256	body-crc32	write	As the live arm.
+/payment/stripe/paymentForm/:htmlCacheKey	any	ecommerce-payment-gateway-stripe-plugin	bearer:htmlCacheKey	n/a	read	Serves the cached Stripe payment form HTML; possession of the cache key is the whole guard.
+/payment/stripe/live/webhook	any	ecommerce-payment-gateway-stripe-plugin	signature:hmac-sha256	body+object	write	Stripe payment status callback, and the only gateway that re-fetches status from the provider and proves the object belongs to the payment. ENFORCED where a webhook_secret exists -- 1 of 8 money accounts; a MISSING secret is still a shrug, not a refusal.
+/payment/stripe/sandbox/webhook	any	ecommerce-payment-gateway-stripe-plugin	signature:hmac-sha256	body+object	write	As the live arm.
+/payment/anet/loadPaymentForm/:htmlCacheKey	any	ecommerce-payment-gateway-authorizedotnet-plugin	bearer:htmlCacheKey	n/a	read	Serves the cached Authorize.Net payment form HTML. No webhook exists for this gateway, so a future one is a known gap rather than a new one.
+#
+## Media -- 12 routes, modality-fork. Read in full 2026-12-13; see docs/security/bunny-media-route-entitlement.md.
+/rest/videos/library	GET	event-server-rest-bunny-stream-vertx-plugin	none	none	read	Resolves an event's Bunny credentials from ?scheduledItemId and returns libraryId, pullZoneId and the library name. No session, no entitlement; the id is a sequential PK. SUPERSEDED 2026-12-14: the back office calls modality/service/media/loadVideoLibrary on the bus instead, where the caller exists and RouteAccessGuard decides. This route is unchanged and still establishes no caller; it is kept one release so a back office left open on the old build keeps working, and is deleted in the next -- see docs/security/bunny-media-route-entitlement.md.
+/rest/videos/init	POST	event-server-rest-bunny-stream-vertx-plugin	none	none	write-3p	Creates a video in the event's Bunny library and returns a TUS upload signature valid 6 hours. NEEDS A CALLER CHECK BEFORE IT MINTS ONE: what it hands back is a six-hour upload credential into the organisation's Bunny account, and nothing today establishes who asked. SUPERSEDED 2026-12-14: the back office calls modality/service/media/initVideoUpload on the bus instead, where the caller exists and RouteAccessGuard decides. This route is unchanged and still establishes no caller; it is kept one release so a back office left open on the old build keeps working, and is deleted in the next -- see docs/security/bunny-media-route-entitlement.md.
+/rest/videos/status	GET	event-server-rest-bunny-stream-vertx-plugin	none	none	write	Proxies Bunny video status AND, on first available resolution, inserts a Media row and sets ScheduledItem.published=true. The write runs on a server-side EntityStore, so write authorization never sees it. SUPERSEDED 2026-12-14: the back office calls modality/service/media/loadVideoUploadStatus on the bus instead, where the caller exists and RouteAccessGuard decides. This route is unchanged and still establishes no caller; it is kept one release so a back office left open on the old build keeps working, and is deleted in the next -- see docs/security/bunny-media-route-entitlement.md.
+/rest/videos/abort	DELETE	event-server-rest-bunny-stream-vertx-plugin	none	none	write-3p	Deletes a Bunny video by ?guid under the event's credentials. No session, no entitlement. SUPERSEDED 2026-12-14: the back office calls modality/service/media/abortVideoUpload on the bus instead, where the caller exists and RouteAccessGuard decides. This route is unchanged and still establishes no caller; it is kept one release so a back office left open on the old build keeps working, and is deleted in the next -- see docs/security/bunny-media-route-entitlement.md.
+/rest/videos/library-info	GET	event-server-rest-bunny-stream-vertx-plugin	none	none	read	Returns the event's pullZoneId, library name and usage counters from ?eventId. No session, no entitlement. SUPERSEDED 2026-12-14: the back office calls modality/service/media/loadVideoLibraryInfo on the bus instead, where the caller exists and RouteAccessGuard decides. This route is unchanged and still establishes no caller; it is kept one release so a back office left open on the old build keeps working, and is deleted in the next -- see docs/security/bunny-media-route-entitlement.md.
+/rest/videos/library-videos	GET	event-server-rest-bunny-stream-vertx-plugin	none	none	read	Returns up to 1000 of the event's Bunny videos with guid and title. Needs an entitlement check against the event. Note for anyone relying on guid opacity elsewhere: this route publishes guids, so that opacity is not a control. SUPERSEDED 2026-12-14: the back office calls modality/service/media/loadVideoLibraryVideos on the bus instead, where the caller exists and RouteAccessGuard decides. This route is unchanged and still establishes no caller; it is kept one release so a back office left open on the old build keeps working, and is deleted in the next -- see docs/security/bunny-media-route-entitlement.md.
+/rest/videos/library-video	GET	event-server-rest-bunny-stream-vertx-plugin	none	none	read	One video's Bunny metadata by ?eventId and ?guid. No session, no entitlement. SUPERSEDED 2026-12-14: the back office calls modality/service/media/loadVideoLibraryVideo on the bus instead, where the caller exists and RouteAccessGuard decides. This route is unchanged and still establishes no caller; it is kept one release so a back office left open on the old build keeps working, and is deleted in the next -- see docs/security/bunny-media-route-entitlement.md.
+/rest/videos/library-video	DELETE	event-server-rest-bunny-stream-vertx-plugin	none	none	write-3p	Deletes one video from the event's Bunny library. No session, no entitlement; fail-open on 404. SUPERSEDED 2026-12-14: the back office calls modality/service/media/deleteVideoLibraryVideo on the bus instead, where the caller exists and RouteAccessGuard decides. This route is unchanged and still establishes no caller; it is kept one release so a back office left open on the old build keeps working, and is deleted in the next -- see docs/security/bunny-media-route-entitlement.md.
+/rest/videos/library-video-download	GET	event-server-rest-bunny-stream-vertx-plugin	none	none	read	Composes and returns the highest-resolution MP4 URL on the pull zone, plus a filename. Needs a check that the caller booked the event, and that is the only place such a check could go: the pull-zone URL it returns carries no token of its own. SUPERSEDED 2026-12-14: the back office calls modality/service/media/loadVideoDownloadUrl on the bus instead, where the caller exists and RouteAccessGuard decides. This route is unchanged and still establishes no caller; it is kept one release so a back office left open on the old build keeps working, and is deleted in the next -- see docs/security/bunny-media-route-entitlement.md.
+/rest/videos/library-billing	GET	event-server-rest-bunny-stream-vertx-plugin	none	none	read	Prorated storage and cumulative bandwidth for the event's library over its watching period. No session, no entitlement; commercial data. SUPERSEDED 2026-12-14: the back office calls modality/service/media/loadVideoLibraryBilling on the bus instead, where the caller exists and RouteAccessGuard decides. This route is unchanged and still establishes no caller; it is kept one release so a back office left open on the old build keeps working, and is deleted in the next -- see docs/security/bunny-media-route-entitlement.md.
+/rest/audio/upload	POST	event-server-rest-bunny-stream-vertx-plugin	bearer:upload-ticket	slot	write	ADMISSION ROUTE, registered ahead of the body route: spends a one-shot X-KBS-Upload-Ticket before the body is read, or 401. The ticket was issued on the bus to a caller who may reach /medias for that event.
+/rest/audio/upload	POST	event-server-rest-bunny-stream-vertx-plugin	bearer:upload-ticket	slot	write	BODY ROUTE: the ticket names the slot and the storage path, so nothing in the request chooses where the write lands; the bytes are sniffed for MP3/M4A and size-capped server-side. This is the pattern the /rest/videos routes do not follow.
+#
+## Cloud image -- 4 routes, webfx-stack-fork. Read 2026-12-13.
+/rest/images/exists	any	webfx-stack-cloud-image-rest-server-plugin	none	n/a	read	200/204 for whether ?id exists in the storage zone, via the storage API with our AccessKey. No session. Adds little on its own: the pull zone is public, so a HEAD on the CDN URL answers the same question.
+/rest/images/url-pattern	any	webfx-stack-cloud-image-rest-server-plugin	none	n/a	read	Returns the public URL pattern for images. No session; the pattern is already public in the front end.
+/rest/images/upload	any	webfx-stack-cloud-image-rest-server-plugin	none	none	write-3p	Uploads a multipart file to the storage key given by ?id. FIVE CONTROLS MISSING, each of which the project's own upload rules require: a caller check; a server-assigned key (today the client names the whole key, in the project's persons/person-<id> form); content inspection of the bytes; an extension gate that excludes .svg; and an effective ?overwrite, which is parsed and passed to the provider and then ignored, so every upload overwrites. Size is capped only by Vert.x's 10 MB BodyHandler default.
+/rest/images/delete	any	webfx-stack-cloud-image-rest-server-plugin	none	none	write-3p	Deletes the storage object named by the client-chosen ?id. Needs a caller check and an ownership check against the specific key. An existence check is absent too: the provider counts Bunny's 404 as success, so a delete that hit nothing is indistinguishable from one that hit something.
+#
+## Translation -- 2 routes, webfx-stack-fork. Read 2026-12-13.
+/rest/deepl/translate*	any	webfx-stack-cloud-deepl-server-plugin	none	n/a	proxy	Forwards the raw body to DeepL with our DEEPL_API_KEY attached server-side. Needs a caller check. The key itself stays on the server, so what is unguarded is the account's translation quota rather than the credential.
+/rest/deepl/usage*	any	webfx-stack-cloud-deepl-server-plugin	none	n/a	proxy	As above, for DeepL's usage endpoint, which reports the account's remaining quota. Same missing check.
+#
+## Web push -- 1 route, webfx-stack-fork. Read 2026-12-13.
+/rest/push/rotate-subscription	POST	webfx-stack-webpush-server	bearer:old-endpoint	none	write	Repoints a stored push subscription from old.endpoint to new.endpoint+keys. The caller is established by knowing the OLD endpoint URL -- high-entropy and browser-issued, so a capability; nothing else is checked, so a leaked endpoint redirects that member's notifications.
+#
+## Static map -- 2 routes, modality-fork. Read 2026-12-13.
+/map/organization/:organizationId	GET	base-server-rest-map-vertx-plugin	none	n/a	proxy	Looks up a centre's lat/long and proxies a Google Static Maps image with our GOOGLE_STATICMAP_KEY. No session; a centre's location is public, the key's quota is not. Non-numeric path param throws inside the handler (500).
+/map/country/:countryId	GET	base-server-rest-map-vertx-plugin	none	n/a	proxy	As above, for a country.
+#
+## Infrastructure -- 14 routes, webfx-stack-fork. Read 2026-12-13.
+/eventbus/*	any	webfx-stack-com-bus-json-vertx	infra	n/a	infra	The SockJS bridge: the whole bus surface, inbound and outbound permitted wide open at this layer. What guards it is the bridge event handler and the 122 endpoints' own guards -- see bus-endpoint-catalogue.tsv, which is where the bus belongs.
+/health	GET	webfx-stack-http-server-vertx-plugin	none	n/a	read	200 once listening and all readiness gates are ready, 503 otherwise, with the build stamp. Registered before SessionHandler so it stays session-free. Deliberately public: it is what the ALB polls.
+/.well-known/passkey-endpoints	GET	webfx-stack-http-server-vertx-plugin	none	n/a	read	Serves the passkey-endpoints well-known document: a fixed JSON object of change-password and account-management URLs, built once at boot from the passkeyEndpoints config block and handed back verbatim to every caller. No session and nothing per-request -- public BY SPEC, which is what a well-known document is for. REGISTERED CONDITIONALLY: VertxHttpModuleBooter:102 adds it only when that config block resolves to a non-empty body, so whether it exists on a given environment is a configuration question, not a code one. Added 2026-12-14 -- it was missing from this file until the ratchet below was written and failed on it.
+/frontend/*	any	webfx-stack-http-server-vertx-plugin	none	n/a	redirect	302 to legacy.kadampabookings.org, path and query preserved. KBS2 transition; marked TODO-remove in the source.
+/dev/backend/*	any	webfx-stack-http-server-vertx-plugin	none	n/a	proxy	TRANSPARENT PROXY to legacy.kadampabookings.org:443, forwarding every header except Host. Two controls missing: who may call it, and which paths it may relay -- as registered it relays whatever arrives under the prefix. IT CANNOT SIMPLY BE REMOVED, and the source's TODO is misleading about that (Bruno, 2026-12-14): the KBS2 installer lays down an app build that still expects the system to live on kadampabookings.org, so its FIRST update is served through here. A redirect will not do either -- the launcher follows a request chain, which is why this one is a proxy and /frontend/* is a 302. It goes when no install old enough to need it remains; the measurable is production access logs on /dev/backend/fxlauncher/app/. Narrowing it to that path is available before then and does not wait on anything.
+/*	any	webfx-stack-http-server-vertx-plugin	path	n/a	static	Static file serving from ./webroot. SETTLED 2026-12-13 by scripts/checks/static-path-containment, which builds this route on a real Vert.x router and sends raw request lines: the handler's own existence pre-check DOES climb out of the webroot (it resolves Paths.get(folder, request().path()) on the RAW path, while Vert.x matched the route on the normalised one), but no bytes escape -- StaticHandler recomputes from the normalised path and 404s -- and the hit and miss answers are byte-identical. Containment is StaticHandler's, one layer past the check that needs it; the pre-check has none of its own.
+/*	any	webfx-stack-http-server-vertx-plugin	path	n/a	static	SPA fallback, registered .last(): serves index.html for anything unmatched that wants a page (Accept: text/html), otherwise passes on. This is why an unknown /rest/* path returns the app shell rather than a 404 -- except that looksLikeMissingFile() rejects any path containing '/.', so a climb never reaches the shell either, which is half of why the two static branches are indistinguishable.
+(global)	any	webfx-stack-http-server-vertx-plugin	infra	n/a	infra	LoggerHandler -- first handler on every request.
+(global)	any	webfx-stack-http-server-vertx-plugin	infra	n/a	infra	SessionHandler over the configured session store. CREATES AND RESTORES A SESSION; IT AUTHENTICATES NOBODY. It is the only thing between the logger and the routes above, which is the whole reason a 'none' row means the request is served.
+(regex .*)	any	webfx-stack-http-server-vertx-plugin	infra	n/a	infra	Cache-Control no-store on everything, so the SPA shell is never cached.
+(regex .*\.cache\.js)	any	webfx-stack-http-server-vertx-plugin	infra	n/a	infra	GWT perfect caching: max-age one year on content-hashed GWT files.
+(regex .*/assets/.*)	any	webfx-stack-http-server-vertx-plugin	infra	n/a	infra	Vite perfect caching: immutable, max-age one year on content-hashed React chunks.
+(global)	any	webfx-stack-http-server-vertx-plugin	infra	n/a	infra	BodyHandler, registered in finaliseRouter after every application route.
+(global)	any	webfx-stack-http-server-vertx-plugin	infra	n/a	infra	Failure handler: a body Netty cannot decode answers 400 and stays out of the error log; everything else passes to the default.
+#
+## Not deployed -- 4 routes webfx-stack-fork would register if either login plugin shipped. Neither class is in the jar.
+/login/google	any	webfx-stack-authn-login-server-gateway-google-plugin	?	?	absent	Would serve the Google Identity Services login page into a web view, templated with ?sessionId.
+/login/google/callback	any	webfx-stack-authn-login-server-gateway-google-plugin	?	?	absent	Would verify the Google ID token in ?credential and push the resulting userId to the session named by ?sessionId -- BOTH from request parameters. Settle that before it ships.
+/login/facebook	any	webfx-stack-authn-login-server-gateway-facebook-plugin	?	?	absent	Would serve the Facebook login page into a web view, templated with ?sessionId.
+/login/facebook/callback	any	webfx-stack-authn-login-server-gateway-facebook-plugin	?	?	absent	Would complete the Facebook login. Not read in detail: the plugin does not ship.

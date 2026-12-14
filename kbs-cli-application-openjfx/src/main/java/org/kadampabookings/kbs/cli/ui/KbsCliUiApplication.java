@@ -36,6 +36,8 @@ import dev.webfx.stack.orm.domainmodel.DomainField;
 import org.kadampabookings.kbs.cli.analyze.DqlAnalyze;
 import dev.webfx.stack.db.query.cli.BusCallRunner;
 import org.kadampabookings.kbs.cli.readscope.ColumnRules;
+import org.kadampabookings.kbs.cli.readscope.CallCommand;
+import org.kadampabookings.kbs.cli.readscope.HttpRoutes;
 import org.kadampabookings.kbs.cli.readscope.Endpoints;
 import org.kadampabookings.kbs.cli.writescope.WriteColumnRules;
 import org.kadampabookings.kbs.cli.readscope.Invariant;
@@ -347,10 +349,20 @@ public final class KbsCliUiApplication extends Application {
     private final ToggleButton sweepTool = new ToggleButton();
     /** The rail's Endpoints tool: the calls this tool may make that are not statements. */
     private final ToggleButton endpointsTool = new ToggleButton();
+    private final ToggleButton routesTool = new ToggleButton();
 
     /** The History tool: what has been run, by whom, against which server. */
     private final ToggleButton historyTool = new ToggleButton();
     private final ToggleButton savedTool = new ToggleButton();
+
+    /**
+     * The hairlines that cut the rail into its three groups.
+     *
+     * <p>Held rather than made and forgotten, because they are painted in {@link Theme#hairline()} like
+     * every other rule in this window and have to be repainted when the theme flips -- a divider left at
+     * the light shade is invisible on the dark background, which looks like no grouping at all.
+     */
+    private final List<javafx.scene.layout.Region> railDividers = new ArrayList<>();
 
     /** The write panel's own controls. The census is not here yet; the shapes are. */
     /**
@@ -419,14 +431,37 @@ public final class KbsCliUiApplication extends Application {
 
     /** The two views, built once each and swapped in and out of the holder. */
     private javafx.scene.Node domainPanel, settingsPanel, probesPanel, sweepPanel, writePanel,
-                              writeSweepPanel, endpointsPanel;
+                              writeSweepPanel, endpointsPanel, routesPanel;
+    private TableView<HttpRoutes.Route> routeList;
+    private TextField routeFilter;
+    private final CheckBox routesOpenOnly = new CheckBox("Open writes only");
+    private Label routesCount;
+    private VBox routeDetail;
+    private SplitPane routesSplit;
+    /**
+     * The catalogue as it was when the panel was last opened, and where it was read from.
+     *
+     * <p>RE-READ ON EVERY OPEN rather than held from boot: the file is a document in the checkout,
+     * edited by hand and, as this is written, being rewritten -- ten routes are moving onto the bus or
+     * behind minted tickets. A window that had read it once at startup would show yesterday's surface
+     * with no way to tell.
+     */
+    private List<HttpRoutes.Route> routes = List.of();
+    private String routesProblem;
 
-    /** The Endpoints panel's parts: the allow-list, who a run would go out as, and what it found. */
-    private ListView<Endpoints.Declared> endpointList;
+    /** The Endpoints panel's parts: the catalogue, who a run would go out as, and what it found. */
+    private TableView<Endpoints.Declared> endpointList;
+    /** The box above the table: a word from any column of a row finds it. */
+    private TextField endpointFilter;
     private final javafx.scene.control.CheckBox endpointsAll = new javafx.scene.control.CheckBox();
     private Label endpointsCount;
     private ListView<String[]> endpointChecks;
     private Label endpointsCaller, endpointsProgress, endpointsNote;
+    /** The drill-down's first tab, rebuilt per selection, and what it says when there is none. */
+    private VBox endpointDetail;
+    private Label endpointDetailPlaceholder;
+    /** The table above its drill-down, kept so a check can ask what it is made of. */
+    private SplitPane endpointsSplit;
     private final Button endpointsRun = new Button("Run checks");
     private final Button endpointsCall = new Button("Call…");
 
@@ -1692,6 +1727,7 @@ public final class KbsCliUiApplication extends Application {
         // that cannot be read at all. The list scrolls itself; the rest of the view is short.
         sweepPanel = buildSweepPanel();
         endpointsPanel = buildEndpointsPanel();
+        routesPanel = buildRoutesPanel();
         writePanel = scrollable(buildWritePanel());
         writeSweepPanel = scrollable(buildWriteSweepPanel());
         scopeTabs = buildScopeTabs();
@@ -3151,6 +3187,7 @@ public final class KbsCliUiApplication extends Application {
         historyTool.setOnAction(event -> chooseTool(root, answerSplit, PANEL_HISTORY));
         savedTool.setOnAction(event -> chooseTool(root, answerSplit, PANEL_SAVED));
         endpointsTool.setOnAction(event -> chooseTool(root, answerSplit, PANEL_ENDPOINTS));
+        routesTool.setOnAction(event -> chooseTool(root, answerSplit, PANEL_ROUTES));
         settingsTool.setOnAction(event -> chooseTool(root, answerSplit, PANEL_SETTINGS));
         hideBrowser.setOnAction(event ->
             setBrowserShowing(root, browser, answerSplit, layout, false));
@@ -5121,12 +5158,25 @@ public final class KbsCliUiApplication extends Application {
      * a device's push row, a livestream's support counts -- so no probe can see them, and what they
      * answer to whom was until now only askable from the terminal.
      *
-     * <h3>The list is an allow-list, and that is the point</h3>
+     * <h3>The allow-list is a property of the rows, not of the list</h3>
      *
      * <p>A bus address is an operation and the next one along may write, so {@code Endpoints.ENDPOINTS}
-     * is the whole set this tool will call. The panel draws that list rather than offering a box to type
-     * an address into: a window that called whatever it was given would turn a read-scope tool into a
-     * way to run any operation as a signed-in caller.
+     * is the whole set this tool will call. The panel draws a CATALOGUE of all 122 rather than offering
+     * a box to type an address into — a window that called whatever it was given would turn a read-scope
+     * tool into a way to run any operation as a signed-in caller — and Call is fenced to the four by
+     * {@code Declared.callable()} on the selected row. That is deliberate and not incidental: the tick
+     * and the filter box change what is in the table on a keystroke, so a fence that depended on the
+     * table's contents would be a fence anybody could move by typing.
+     *
+     * <h3>A table, and a drill-down under it</h3>
+     *
+     * <p>Four columns, because four columns is what fits a third of a window and what can be scanned
+     * down 122 rows: whether this tool may send it, what it is called, who it is for, and whether it
+     * writes. Everything else about the selected row — the full address, the tier in English, the values
+     * it has to be given, and what each check says it must answer to each kind of caller — is in the
+     * pane beneath it. All of that was in the declaration already; until the pane existed, the only way
+     * to see any of it was to press Call on the row, which is the one thing a reader looking at an
+     * unfamiliar operation should not have to do first.
      *
      * <h3>What a check expects depends on who is asking</h3>
      *
@@ -5135,16 +5185,289 @@ public final class KbsCliUiApplication extends Application {
      * above the button: without it a reader would see nine checks and a run of six and have no way to
      * tell which six, or why.
      */
+    /**
+     * The server's HTTP surface, drawn from the catalogue in the checkout.
+     *
+     * <h3>Why this is beside the endpoints panel and not inside it</h3>
+     *
+     * <p>They answer the same three questions -- who the caller is, what binds them to the thing acted
+     * on, whether it changes anything -- about two different doors. The bus has authentication, tiers
+     * and read scope; HTTP has a session handler that creates a session and authenticates nobody. Two
+     * tables, because a row from one read under the other's assumptions is the misreading this window
+     * exists to prevent.
+     *
+     * <h3>What it does NOT do</h3>
+     *
+     * <p>It sends nothing. The endpoints panel can call four operations; this one calls none. The
+     * reason is in the catalogue itself: fourteen rows write, and the method does not say which --
+     * {@code GET /rest/videos/status} inserts a Media row and publishes a scheduled item, and the
+     * PayPal cancel route takes any method, needs no session and flips a payment to unpaid. A sweep
+     * that "only sent GETs" would corrupt data on its first run. Probing can be added, over an
+     * explicit allow-list like {@link Endpoints#ENDPOINTS}, once there is one.
+     */
+    private javafx.scene.Node buildRoutesPanel() {
+        Label title = new Label("The HTTP routes this server registers: who may reach each one,"
+                                + " and what a successful call changes");
+        title.setWrapText(true);
+        title.setStyle("-fx-font-weight: bold;");
+
+        routeFilter = new TextField();
+        routeFilter.setPromptText("Filter: a path, a module, or one of the words in the columns");
+        routeFilter.setTooltip(new Tooltip("Matches the path, the module that registers it, and the"
+            + " three judgement columns — so typing write finds the writes and none finds the"
+            + " unguarded. Not the summary: select a row to read that."));
+        routeFilter.textProperty().addListener((o, was, is) -> showRouteList());
+        HBox.setHgrow(routeFilter, Priority.ALWAYS);
+        routesOpenOnly.setTooltip(new Tooltip("Only the rows where BOTH are true: nobody has to be"
+            + " anybody to send it, and a successful call changes stored data."));
+        routesOpenOnly.selectedProperty().addListener((o, was, is) -> showRouteList());
+        HBox filterRow = new HBox(8, routeFilter, routesOpenOnly);
+        filterRow.setAlignment(Pos.CENTER_LEFT);
+
+        routeList = new TableView<>();
+        routeList.setMinHeight(0);
+        routeList.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
+        routeList.getColumns().setAll(List.<TableColumn<HttpRoutes.Route, ?>>of(
+            // THE PATH TAKES WHAT IS LEFT. Four PayPal routes differ only in their last two
+            // segments, so a Route column squeezed to a hundred pixels draws four identical rows --
+            // which is what the first photograph of this panel showed.
+            routeColumn("Route", 320, route -> route.path(), route -> Theme.plain()),
+            routeColumn("Caller", 95, HttpRoutes.Route::caller,
+                        // THE COMBINATION, not either half: an open READ is a finding of a different
+                        // size, and a webhook with no session is how webhooks work. Red is kept for
+                        // the row where anybody may send it AND something changes.
+                        route -> route.openWrite() ? Theme.badMark()
+                                 : route.unauthenticated() ? Theme.mutedMark() : Theme.plain()),
+            routeColumn("Binds", 85, HttpRoutes.Route::binding,
+                        route -> "none".equals(route.binding()) ? Theme.badMark() : Theme.plain()),
+            routeColumn("Does", 85, HttpRoutes.Route::kind,
+                        route -> route.writes() ? Theme.badMark() : Theme.plain())));
+        routeList.setPlaceholder(new Label("No route matches."));
+        routeList.getSelectionModel().selectedItemProperty().addListener(
+            (o, was, is) -> showRouteDetail(is));
+        routeList.setRowFactory(table -> {
+            javafx.scene.control.TableRow<HttpRoutes.Route> row = new javafx.scene.control.TableRow<>();
+            row.itemProperty().addListener((o, was, is) -> row.setTooltip(
+                is == null ? null : routeTooltip(is)));
+            return row;
+        });
+
+        routeDetail = new VBox(6);
+        routeDetail.setPadding(new Insets(8));
+        routeDetail.setMinWidth(0);
+
+        routesSplit = new SplitPane(routeList, scrollable(routeDetail));
+        routesSplit.setOrientation(javafx.geometry.Orientation.VERTICAL);
+        routesSplit.setDividerPositions(0.55);
+        SplitPane.setResizableWithParent(routeList, Boolean.TRUE);
+
+        routesCount = new Label();
+        routesCount.setWrapText(true);
+        routesCount.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+
+        VBox body = new VBox(8, title, filterRow, routesSplit, routesCount);
+        body.setPadding(new Insets(10));
+        body.setMinWidth(0);
+        VBox.setVgrow(routesSplit, Priority.ALWAYS);
+        showRouteDetail(null);
+        return body;
+    }
+
+    /**
+     * What a row says on hover: the module that registers it, then the catalogue's own note.
+     *
+     * <p>WRAPPED AND BOUNDED, because these summaries are paragraphs -- one of them is a page. An
+     * unwrapped tooltip of that length draws as a single line wider than the screen, which is how the
+     * one piece of knowledge the row carries becomes unreadable.
+     */
+    private static Tooltip routeTooltip(HttpRoutes.Route route) {
+        Tooltip said = new Tooltip(route.module() + "\n\n" + route.summary());
+        said.setWrapText(true);
+        said.setMaxWidth(520);
+        return said;
+    }
+
+    /** One column of the route table, in the ink its own answer deserves. */
+    private TableColumn<HttpRoutes.Route, String> routeColumn(
+            String header, double width,
+            java.util.function.Function<HttpRoutes.Route, String> read,
+            java.util.function.Function<HttpRoutes.Route, javafx.scene.paint.Color> ink) {
+        TableColumn<HttpRoutes.Route, String> column = new TableColumn<>(header);
+        column.setPrefWidth(width);
+        column.setMinWidth(Math.min(width, 80));
+        column.setCellValueFactory(row ->
+            new javafx.beans.property.SimpleStringProperty(read.apply(row.getValue())));
+        column.setCellFactory(unused -> new TableCell<>() {
+            @Override
+            protected void updateItem(String value, boolean empty) {
+                super.updateItem(value, empty);
+                setText(empty ? null : value);
+                HttpRoutes.Route route = empty ? null : (HttpRoutes.Route) getTableRow().getItem();
+                setTextFill(route == null ? Theme.plain() : ink.apply(route));
+            }
+        });
+        return column;
+    }
+
+    /**
+     * Read the catalogue, and remember what went wrong if it could not be read.
+     *
+     * <p>A MISSING FILE IS REPORTED, NOT DRAWN AS AN EMPTY TABLE. "No routes" and "no catalogue here"
+     * look identical in a table and mean opposite things -- the first would be a server with nothing
+     * on it, the second is this tool running somewhere that is not a checkout.
+     */
+    /**
+     * The bundled catalogue, or the reason there is none to draw.
+     *
+     * <p>No path and no working directory: it is a resource of kbs-cli-application, so the tool reads
+     * its own copy and a window started from anywhere reads the same rows. What it cannot do is notice
+     * an edit -- see the note where this is called.
+     */
+    private void readRoutes() {
+        try {
+            routes = HttpRoutes.catalogue();
+            routesProblem = routes.isEmpty()
+                            ? HttpRoutes.CATALOGUE + " is bundled with this tool but holds no rows."
+                            : null;
+        } catch (Exception unreadable) {
+            routes = List.of();
+            routesProblem = problemWords(unreadable);
+        }
+    }
+
+    /**
+     * Why there is nothing to draw, in words that are never empty.
+     *
+     * <p>A MESSAGE IS NOT GUARANTEED: {@code getMessage()} is null on plenty of exceptions, and a null
+     * stored here reads as "no problem" by the time the list is drawn -- an empty table captioned
+     * "0 routes declared", which is the one outcome this whole branch exists to prevent. A class name
+     * is a poor sentence and a far better one than silence.
+     */
+    private String problemWords(Exception unreadable) {
+        String said = unreadable.getMessage();
+        return said == null || said.isBlank() ? unreadable.toString() : said;
+    }
+
+    private void showRouteList() {
+        if (routeList == null)
+            return;
+        String typed = routeFilter.getText() == null ? ""
+                       : routeFilter.getText().strip().toLowerCase(java.util.Locale.ROOT);
+        List<HttpRoutes.Route> shown = new ArrayList<>();
+        for (HttpRoutes.Route route : routes)
+            if ((!routesOpenOnly.isSelected() || route.openWrite()) && matchesRouteFilter(route, typed))
+                shown.add(route);
+        HttpRoutes.Route was = routeList.getSelectionModel().getSelectedItem();
+        routeList.getItems().setAll(shown);
+        if (was != null && shown.contains(was))
+            routeList.getSelectionModel().select(was);
+
+        long open = routes.stream().filter(HttpRoutes.Route::openWrite).count();
+        StringBuilder said = new StringBuilder();
+        if (routesProblem != null) {
+            said.append("✖ ").append(routesProblem);
+        } else {
+            if (!typed.isEmpty() || routesOpenOnly.isSelected()) {
+                long byPath = shown.stream()
+                    .filter(route -> typed.isEmpty()
+                                     || route.path().toLowerCase(java.util.Locale.ROOT).contains(typed))
+                    .count();
+                said.append("Showing ").append(shown.size());
+                if (!typed.isEmpty())
+                    said.append(" — ").append(byPath).append(" by path, ")
+                        .append(shown.size() - byPath).append(" elsewhere in the row");
+                said.append(". ");
+            }
+            said.append(routes.size()).append(" routes declared; ").append(open)
+                .append(" are reachable by anybody AND change stored data. Read from the copy of ")
+                .append(HttpRoutes.CATALOGUE).append(" built into this tool, not from a server:")
+                .append(" this is what the catalogue SAYS, which is why nothing here is proof.");
+        }
+        routesCount.setText(said.toString());
+        // WHERE TO GO TO CHANGE IT, and the one thing a built-in copy cannot promise. Spent on a
+        // tooltip rather than three lines of a status line, but spent: a reader who assumed this was
+        // today's file would be wrong in exactly the case that matters, a catalogue edited this morning.
+        routesCount.setTooltip(new Tooltip(
+            "Bundled with this tool, so these rows are as old as this build: an edit shows here once"
+            + " kbs-cli-application is rebuilt.\nEdited at " + HttpRoutes.SOURCE));
+    }
+
+    /**
+     * What the filter looks at: the path, the module, and the three judgement columns.
+     *
+     * <p>NOT THE SUMMARY -- the same rule the endpoints filter settled on. A summary here runs to a
+     * paragraph, and a row that matched on a word buried in one would be a result its reader cannot
+     * account for. Everything matched is either on screen or named in the tooltip.
+     */
+    private static boolean matchesRouteFilter(HttpRoutes.Route route, String wanted) {
+        if (wanted.isEmpty())
+            return true;
+        return (route.path() + " " + route.module() + " " + route.caller() + " "
+                + route.binding() + " " + route.kind())
+            .toLowerCase(java.util.Locale.ROOT).contains(wanted);
+    }
+
+    /** The chosen route in sentences: the columns said in words, then the catalogue's own note. */
+    private void showRouteDetail(HttpRoutes.Route route) {
+        if (routeDetail == null)
+            return;
+        routeDetail.getChildren().clear();
+        if (route == null) {
+            Label none = new Label("Pick a route.");
+            none.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+            routeDetail.getChildren().add(none);
+            return;
+        }
+        Label path = new Label(route.path());
+        path.setWrapText(true);
+        path.setStyle("-fx-font-weight: bold; -fx-font-family: 'monospace';");
+        path.setTextFill(Theme.plain());
+        routeDetail.getChildren().add(path);
+        routeDetail.getChildren().add(routeLine("Answers to", route.methods().isEmpty() ? "—"
+            : "any".equals(route.methods()) ? "any method: it is registered without one"
+              : route.methods(), false));
+        routeDetail.getChildren().add(routeLine("Registered by", route.module(), false));
+        routeDetail.getChildren().add(routeLine("Caller", HttpRoutes.callerInWords(route.caller()),
+                                                route.unauthenticated()));
+        routeDetail.getChildren().add(routeLine("Binds", HttpRoutes.bindingInWords(route.binding()),
+                                                "none".equals(route.binding())));
+        routeDetail.getChildren().add(routeLine("Does", HttpRoutes.kindInWords(route.kind()),
+                                                route.writes()));
+        if (!route.summary().isEmpty()) {
+            Label note = new Label(route.summary());
+            note.setWrapText(true);
+            note.maxWidthProperty().bind(routeDetail.widthProperty().subtract(24));
+            note.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+            routeDetail.getChildren().add(note);
+        }
+    }
+
+    /** One labelled line of the drill-down, loud where the answer is a finding. */
+    private javafx.scene.Node routeLine(String label, String said, boolean loud) {
+        javafx.scene.text.Text named = new javafx.scene.text.Text(label + ": ");
+        named.setFill(Theme.mutedMark());
+        javafx.scene.text.Text value = new javafx.scene.text.Text(said);
+        value.setFill(loud ? Theme.badMark() : Theme.plain());
+        javafx.scene.text.TextFlow line = new javafx.scene.text.TextFlow(named, value);
+        line.setMaxWidth(Double.MAX_VALUE);
+        return line;
+    }
+
     private javafx.scene.Node buildEndpointsPanel() {
         Label title = new Label("The server's operations: which this tool may call, and what each must answer");
         title.setWrapText(true);
         // AND ITS OWN HEIGHT. A wrapped Label in a VBox short of room shrinks towards its minimum,
         // which is one ellipsised line -- the trap the sweep panel's progress bar documents, in its
         // other form. The note below already carried this line; the title did not, and showed "…".
-        title.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
+        title.setMinHeight(Region.USE_PREF_SIZE);
         title.setStyle("-fx-font-weight: bold;");
 
-        endpointsNote = new Label("Endpoints run AS THE SERVER behind their own guards, which is why no"
+        // THE SAME WORDS, BEHIND A TAB. Six wrapped lines of prose above a list of 122 rows left four
+        // rows on screen, and a catalogue you can see four rows of is one nobody searches -- which is
+        // what this panel is for. They are one click into the drill-down now, which is where something
+        // you read once and then know belongs. Nothing in them was shortened to make them fit.
+        endpointsNote = new Label("Bus endpoints run AS THE SERVER behind their own guards, which is why"
+            + " no"
             + " probe sees them: the probes ask what a client statement may read, and an endpoint is not"
             + " a statement.\n\nFour of them are an allow-list this tool may send — on purpose, because a"
             + " bus address is an operation and the next one along may write. The rest are shown so the"
@@ -5152,69 +5475,163 @@ public final class KbsCliUiApplication extends Application {
             + " exact refusal sentence or a reply of the declared SHAPE: the keys it may carry and nothing"
             + " else, which is how \"no amounts\", \"no persons\" and \"no e-mail\" are held.");
         endpointsNote.setWrapText(true);
-        endpointsNote.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
+        endpointsNote.setMinHeight(Region.USE_PREF_SIZE);
+        endpointsNote.setPadding(new Insets(8));
 
-        endpointList = new ListView<>();
-        showEndpointList();
-        endpointList.setCellFactory(list -> new ListCell<>() {
+        // THE BOX THE DOMAIN BROWSER HAS, over the same kind of list and for the same reason: the
+        // question somebody opens this panel with is a WORD -- "payment", "push", "monitor" -- and not
+        // a position in the catalogue's order, which is the order the file happens to be written in.
+        endpointFilter = new TextField();
+        endpointFilter.setPromptText("filter operations…");
+        endpointFilter.setTooltip(new Tooltip("Matches the operation's name and its bus address — so a"
+            + " service name finds everything under it. Not the summary: hover a row to read that."));
+        endpointFilter.textProperty().addListener((o, was, is) -> showEndpointList());
+        HBox.setHgrow(endpointFilter, Priority.ALWAYS);
+
+        endpointList = new TableView<>();
+        endpointList.setMinHeight(60);
+        endpointList.setMinWidth(0);
+        // NOT "No endpoints". The list is filtered now, so empty has two meanings and only one of them
+        // is about the catalogue: a reader who has just typed a word is owed the one that is about them.
+        endpointList.setPlaceholder(new Label("No operation matches."));
+
+        // THE PLAY MARK IS THE ALLOW-LIST, DRAWN. It is the Run button's own triangle, the one glyph in
+        // this window that already means "this tool sends it", and the rows carrying it are exactly the
+        // four Call can reach. The name beside it is coloured too, so the distinction does not rest on
+        // a 9px shape alone -- the rule the class list's padlock note states.
+        TableColumn<Endpoints.Declared, Endpoints.Declared> sends = new TableColumn<>("");
+        sends.setCellValueFactory(f -> new SimpleObjectProperty<>(f.getValue()));
+        sends.setCellFactory(column -> new TableCell<>() {
             @Override
             protected void updateItem(Endpoints.Declared row, boolean empty) {
                 super.updateItem(row, empty);
-                if (empty || row == null) {
-                    setText(null);
-                    setGraphic(null);
-                    return;
-                }
-                Endpoints.Endpoint endpoint = row.endpoint();
-                // THE NAME IS OURS, AND ONLY THE FOUR HAVE ONE. A catalogue row is an operation this
-                // tool does not send, so it is drawn by its address and in the quiet ink: the reader
-                // should be able to see at a glance which of these the Call button could ever reach.
-                Label name = new Label(endpoint != null ? endpoint.name()
-                                       : row.address().substring(row.address().lastIndexOf('/') + 1));
-                name.setStyle("-fx-font-weight: bold; -fx-text-fill: "
-                              + (endpoint != null ? Theme.css(Theme.syntax().entity()) : Theme.muted())
-                              + ";");
-                Label address = new Label(row.address()
-                                          + (row.classified() ? "   " + row.audience() + " / " + row.kind()
-                                                              : "   not yet classified"));
-                address.setStyle("-fx-text-fill: " + Theme.muted() + ";");
-                // WRAPPED, because the part that matters is at the END. An address plus its declared
-                // audience is longer than the panel, and a Label that ellipsises drops the audience --
-                // leaving the reader the one thing they could have worked out from the row's own name.
-                address.setWrapText(true);
-                Label says = new Label(endpoint != null ? endpoint.summary() : row.summary());
-                says.setWrapText(true);
-                says.setStyle("-fx-text-fill: " + Theme.muted() + ";");
-                // WRAPPED TO THE LIST, not to a number. A fixed width is wrong the moment the panel is
-                // dragged wider, and a cell with no width at all lays its label out on one line and
-                // scrolls the rest of the sentence off the side -- which is what the first version did.
-                says.maxWidthProperty().bind(endpointList.widthProperty().subtract(34));
-                address.maxWidthProperty().bind(endpointList.widthProperty().subtract(34));
-                VBox lines = new VBox(1, name, address, says);
-                lines.setPadding(new Insets(3, 0, 3, 0));
                 setText(null);
-                setGraphic(lines);
+                boolean sendable = !empty && row != null && row.callable();
+                setGraphic(sendable ? Icons.play(9) : null);
+                setTooltip(!sendable ? null : new Tooltip("Call reaches this one: it is in the allow-list"
+                    + " this tool may send."));
             }
         });
-        // FOUR ROWS OF THREE LINES. The list is the allow-list, and an allow-list a reader has to
-        // scroll to see the end of is one they can believe has more in it than it has.
-        endpointList.setPrefHeight(310);
-        endpointList.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
-        endpointList.setPlaceholder(new Label("No endpoints."));
+        // FIXED at all three of min, pref and max: a constrained resize policy divides the slack among
+        // the columns that will take it, and a mark column that grows is 60px of empty space beside a
+        // name column that needed them.
+        sends.setMinWidth(20);
+        sends.setPrefWidth(20);
+        sends.setMaxWidth(20);
+        sends.setSortable(false);
+        sends.setResizable(false);
+
+        TableColumn<Endpoints.Declared, String> operation = new TableColumn<>("Operation");
+        operation.setCellValueFactory(f -> new SimpleStringProperty(endpointName(f.getValue())));
+        operation.setCellFactory(column -> new TableCell<>() {
+            @Override
+            protected void updateItem(String value, boolean empty) {
+                super.updateItem(value, empty);
+                setText(empty ? null : value);
+                paint();
+            }
+
+            // Selection does not go through updateItem and it is one of the two things that decide the
+            // colour below, so the cell has to hear about it separately -- the arrangement the field
+            // table's name column uses two inches away.
+            @Override
+            public void updateSelected(boolean selected) {
+                super.updateSelected(selected);
+                paint();
+            }
+
+            private void paint() {
+                Endpoints.Declared row = getTableRow() == null ? null : getTableRow().getItem();
+                // A SELECTED ROW KEEPS ITS OWN INK, for the reason the field table gives: these colours
+                // are picked against the list's background and read as a shape on the selection bar.
+                // Clearing the style leaves exactly what the row showed before any of this.
+                if (isEmpty() || row == null || isSelected()) {
+                    setStyle("");
+                    return;
+                }
+                // THE NAME IS OURS, AND ONLY THE FOUR HAVE ONE. A catalogue row is an operation this
+                // tool does not send, so it is drawn by its address's last word and in the quiet ink.
+                // Theme is read at render time rather than captured, so a flip repaints it.
+                setStyle(row.callable()
+                         ? "-fx-font-weight: bold; -fx-text-fill: " + Theme.css(Theme.syntax().entity()) + ";"
+                         : "-fx-text-fill: " + Theme.muted() + ";");
+            }
+        });
+        operation.setMinWidth(80);
+        operation.setPrefWidth(190);
+
+        TableColumn<Endpoints.Declared, String> forWhom = new TableColumn<>("For");
+        forWhom.setCellValueFactory(f -> new SimpleStringProperty(f.getValue().audience()));
+        forWhom.setMinWidth(40);
+        forWhom.setPrefWidth(58);
+
+        TableColumn<Endpoints.Declared, String> doesWhat = new TableColumn<>("Does");
+        doesWhat.setCellValueFactory(f -> new SimpleStringProperty(f.getValue().kind()));
+        doesWhat.setMinWidth(40);
+        doesWhat.setPrefWidth(58);
+        // "write" IN THE WARNING INK, on a catalogue that is mostly writes. What the reader scanning
+        // this column is looking for is the operations that change something, and sixty identical
+        // greys is the shape that hides them. The QUESTION MARK is deliberately not painted: "nobody
+        // has worked it out" is a fact about the declaration, not a verdict about the operation, and
+        // colouring it would turn one into the other.
+        doesWhat.setCellFactory(column -> new TableCell<>() {
+            @Override
+            protected void updateItem(String value, boolean empty) {
+                super.updateItem(value, empty);
+                setText(empty ? null : value);
+                paint();
+            }
+
+            @Override
+            public void updateSelected(boolean selected) {
+                super.updateSelected(selected);
+                paint();
+            }
+
+            private void paint() {
+                setStyle(isEmpty() || isSelected() || !"write".equals(getItem())
+                         ? "" : "-fx-text-fill: " + Theme.css(Theme.badMark()) + ";");
+            }
+        });
+
+        // IN ONE GO, for the reason the field table's note gives: a constrained policy runs on every
+        // change to the column list, so adding them one at a time stretches the first to fill the pane
+        // and starves the rest.
+        endpointList.getColumns().addAll(java.util.List.of(sends, operation, forWhom, doesWhat));
+        endpointList.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
+        // THE ADDRESS AND THE SUMMARY, ON THE ROW. The list this table replaced printed both under
+        // every name and the table has room for neither, which is the one thing the table lost. The
+        // address is also the half of the filter that is not drawn, so this is where a row matched on
+        // its service -- "securitywatch", "payment" -- shows what it matched.
+        endpointList.setRowFactory(view -> new javafx.scene.control.TableRow<>() {
+            @Override
+            protected void updateItem(Endpoints.Declared row, boolean empty) {
+                super.updateItem(row, empty);
+                setTooltip(empty || row == null ? null
+                           : new Tooltip(row.address() + "\n\n" + row.summary()));
+            }
+        });
 
         endpointsCaller = new Label();
         endpointsCaller.setWrapText(true);
-        endpointsCaller.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
+        endpointsCaller.setMinHeight(Region.USE_PREF_SIZE);
 
-        endpointsAll.setText("Show every operation the server declares");
-        endpointsAll.setStyle("-fx-mark-color: " + Theme.css(Theme.plain()) + ";"
-                              + "-fx-mark-highlight-color: transparent;");
+        endpointsAll.setText("All operations");
         endpointsAll.setOnAction(event -> showEndpointList());
         endpointsAll.setTooltip(new Tooltip("The declared catalogue — every bus operation, not only the"
             + " four this tool may send. Call stays fenced to those four."));
         endpointsCount = new Label();
         endpointsCount.setWrapText(true);
-        endpointsCount.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
+        endpointsCount.setMinHeight(Region.USE_PREF_SIZE);
+
+        // THE DRILL-DOWN: what the selected row IS, what a run of the checks found, and why the panel
+        // exists at all. The first of the three is the one that was missing -- a row is four short
+        // words, and everything an operator needs before deciding whether an address matters to them
+        // was reachable only by pressing Call on it.
+        endpointDetailPlaceholder = new Label("Pick an operation.");
+        endpointDetail = new VBox(6);
+        endpointDetail.setPadding(new Insets(8));
+        endpointDetail.setMinWidth(0);
 
         endpointsRun.setOnAction(event -> runEndpointChecks());
         endpointsCall.setOnAction(event -> callEndpoint(endpointList.getSelectionModel().getSelectedItem()));
@@ -5222,16 +5639,20 @@ public final class KbsCliUiApplication extends Application {
             + " caller in the header, and show what comes back."));
         // NOTHING SELECTED, NOTHING TO CALL. The button says which endpoint it would call by being
         // reachable only from a chosen row: there is no name box, because the list IS the allow-list.
-        // AND NOTHING OUTSIDE THE FOUR, whatever the list is showing. The catalogue names 97
+        // AND NOTHING OUTSIDE THE FOUR, whatever the list is showing. The catalogue names 122
         // operations, most of which write; drawing them is how an operator sees the surface, and being
         // able to press Call on one would be precisely what the allow-list exists to prevent. The fence
-        // is this binding and the null check in callEndpoint, not the contents of the list.
+        // is this binding and the null check in callEndpoint, not the contents of the list -- and the
+        // filter above changes what is in the list on every keystroke, which is one more reason the
+        // fence cannot live there.
         endpointsCall.disableProperty().bind(javafx.beans.binding.Bindings.createBooleanBinding(
             () -> {
                 Endpoints.Declared chosen = endpointList.getSelectionModel().getSelectedItem();
                 return chosen == null || !chosen.callable();
             },
             endpointList.getSelectionModel().selectedItemProperty()));
+        endpointList.getSelectionModel().selectedItemProperty().addListener(
+            (o, was, is) -> showEndpointDetail(is));
         endpointList.setOnMouseClicked(clicked -> {
             if (clicked.getClickCount() == 2)
                 callEndpoint(endpointList.getSelectionModel().getSelectedItem());
@@ -5240,7 +5661,7 @@ public final class KbsCliUiApplication extends Application {
             + " the answer against what the check declares for that kind of caller."));
         endpointsProgress = new Label();
         endpointsProgress.setWrapText(true);
-        endpointsProgress.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
+        endpointsProgress.setMinHeight(Region.USE_PREF_SIZE);
 
         endpointChecks = new ListView<>();
         endpointChecks.setCellFactory(list -> new ListCell<>() {
@@ -5271,14 +5692,194 @@ public final class KbsCliUiApplication extends Application {
             }
         });
         endpointChecks.setPlaceholder(new Label("Nothing run yet."));
-        VBox.setVgrow(endpointChecks, javafx.scene.layout.Priority.ALWAYS);
+        endpointChecks.setMinHeight(0);
 
-        VBox body = new VBox(8, title, endpointsNote, endpointList, endpointsAll, endpointsCount,
-                             endpointsCaller,
-                             new HBox(6, endpointsRun, endpointsCall), endpointsProgress, endpointChecks);
+        javafx.scene.control.Tab detailTab =
+            new javafx.scene.control.Tab("Endpoint", scrollable(endpointDetail));
+        javafx.scene.control.Tab checksTab = new javafx.scene.control.Tab("Checks", endpointChecks);
+        javafx.scene.control.Tab aboutTab =
+            new javafx.scene.control.Tab("About", scrollable(endpointsNote));
+        // THE RAIL'S OWN GLYPHS, at a tab label's own height: one mark, one meaning, wherever it is
+        // drawn -- the rule the domain browser's drill-down states. All three follow the theme, which
+        // the two-argument Icons calls do not: an icon given a colour keeps the colour it was given,
+        // and a tab graphic in the light theme's ink on a dark tab strip is the bug this window has
+        // written down twice already.
+        detailTab.setGraphic(Icons.list(13));
+        checksTab.setGraphic(Icons.flask(13));
+        aboutTab.setGraphic(Icons.help(13));
+        javafx.scene.control.TabPane drill =
+            new javafx.scene.control.TabPane(detailTab, checksTab, aboutTab);
+        // UNCLOSABLE, all three: they are views of one selection, not documents. A tab closed by
+        // accident has no way back short of restarting the window.
+        drill.setTabClosingPolicy(javafx.scene.control.TabPane.TabClosingPolicy.UNAVAILABLE);
+        drill.setMinHeight(60);
+        drill.setMinWidth(0);
+
+        endpointsSplit = new SplitPane(endpointList, drill);
+        endpointsSplit.setOrientation(javafx.geometry.Orientation.VERTICAL);
+        // A LITTLE OVER HALF TO THE TABLE: it is what somebody came here to search, and the drill-down
+        // is what they read once they have found a row -- and it scrolls, while a table of 122 that
+        // shows six rows does not really answer anything.
+        endpointsSplit.setDividerPositions(0.55);
+
+        HBox filterRow = new HBox(6, endpointFilter, endpointsAll);
+        filterRow.setAlignment(Pos.CENTER_LEFT);
+        VBox body = new VBox(8, title, filterRow, endpointsSplit, endpointsCount, endpointsCaller,
+                             new HBox(6, endpointsRun, endpointsCall), endpointsProgress);
         body.setPadding(new Insets(10));
+        // Without this the box is as wide as its widest child wants to be and the divider clips it --
+        // the trap the domain browser's note describes, undone by the same one line.
+        body.setMinWidth(0);
+        VBox.setVgrow(endpointsSplit, Priority.ALWAYS);
+        showEndpointList();
+        showEndpointDetail(null);
         showEndpointCaller();
         return body;
+    }
+
+    /**
+     * What to call one row: our own name for the four, and the address's last word for the rest.
+     *
+     * <p>The distinction is not cosmetic. A name is something this tool gave an operation it may send;
+     * a catalogue row has none, and inventing one would suggest the tool knows more about it than the
+     * single line the declaration carries.
+     */
+    private static String endpointName(Endpoints.Declared row) {
+        Endpoints.Endpoint endpoint = row.endpoint();
+        return endpoint != null ? endpoint.name()
+               : row.address().substring(row.address().lastIndexOf('/') + 1);
+    }
+
+    /**
+     * The catalogue's audience code, in words.
+     *
+     * <p>The three that name an ARM are read from {@link VisibilityDeclaration.Arm} rather than spelled
+     * again here, so this panel and the declaration cannot come to two opinions about what {@code fo}
+     * means. The other two are the catalogue's own vocabulary and have no arm to read.
+     */
+    private static String audienceInWords(String code) {
+        VisibilityDeclaration.Arm arm = VisibilityDeclaration.Arm.ofCode(code);
+        if (arm != null)
+            return arm.label();
+        return switch (code == null ? "" : code.strip()) {
+            case "public" -> "anyone, with no session at all";
+            case "server" -> "the server itself, never a client";
+            default -> "nobody yet — it is not classified";
+        };
+    }
+
+    /** Whether a successful call changes stored data, said rather than abbreviated. */
+    private static String kindInWords(String kind) {
+        return switch (kind == null ? "" : kind.strip()) {
+            case "read" -> "reads: a successful call changes nothing stored";
+            case "write" -> "WRITES: a successful call changes stored data";
+            default -> "nobody has worked out whether it writes";
+        };
+    }
+
+    /**
+     * Everything the declaration knows about one operation, under the table that found it.
+     *
+     * <h3>Why it is worth a pane</h3>
+     *
+     * <p>A row is four short words: a name, a tier code, "read" or "write". What somebody actually
+     * needs before deciding whether an address matters to them is the rest of it — the full bus
+     * address, what the tier code means in English, the line the catalogue carries, the values the
+     * endpoint has to be given, and what a check says it must answer to each kind of caller. All of
+     * that existed already; until now the only way to see any of it was to press Call, which is the
+     * one thing a reader looking at an unfamiliar operation should not have to do first.
+     *
+     * <h3>It states the fence rather than implying it</h3>
+     *
+     * <p>A row drawn here is not thereby reachable: 118 of the 122 are shown so the surface can be
+     * seen, and Call cannot send them. The pane says which of the two it is looking at in words,
+     * instead of leaving a greyed-out button to suggest it.
+     */
+    private void showEndpointDetail(Endpoints.Declared row) {
+        if (endpointDetail == null)
+            return;
+        endpointDetail.getChildren().clear();
+        if (row == null) {
+            // RE-STATED on every call, not styled once at build: this label outlives a theme flip, and
+            // a style string baked in during a light startup keeps #555555 on #3c3f41 afterwards --
+            // 1.42:1, which is the measurement restyleMutedLabels exists for.
+            endpointDetailPlaceholder.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+            endpointDetail.getChildren().add(endpointDetailPlaceholder);
+            return;
+        }
+        Endpoints.Endpoint endpoint = row.endpoint();
+        Label name = new Label(endpointName(row));
+        name.setWrapText(true);
+        name.setMinHeight(Region.USE_PREF_SIZE);
+        name.setStyle("-fx-font-weight: bold; -fx-text-fill: "
+                      + (endpoint != null ? Theme.css(Theme.syntax().entity()) : Theme.css(Theme.plain()))
+                      + ";");
+        endpointDetail.getChildren().addAll(name, quietLine(row.address()));
+        // WHO IT IS FOR, IN WORDS. The column has room for `bo` and nothing else, and `bo` is the
+        // catalogue's vocabulary rather than English: it means nothing to a reader who has not read
+        // that file's header, which is most readers of this window.
+        endpointDetail.getChildren().add(quietLine(row.classified()
+            ? "Meant for " + audienceInWords(row.audience()) + ". It " + kindInWords(row.kind()) + "."
+            : "Nobody has classified this one yet — neither who it is for, nor whether it writes. The"
+              + " catalogue says so rather than guessing, and a check fails if that number goes up."));
+        Label says = new Label(endpoint != null ? endpoint.summary() : row.summary());
+        says.setWrapText(true);
+        says.setMinHeight(Region.USE_PREF_SIZE);
+        endpointDetail.getChildren().add(says);
+
+        if (endpoint == null) {
+            endpointDetail.getChildren().add(quietLine("Call does not reach this one. It is drawn so the"
+                + " surface can be seen; the four this tool may send carry the ▶ mark in the list."));
+            return;
+        }
+        Label sends = new Label("Call sends this one.");
+        sends.setWrapText(true);
+        sends.setMinHeight(Region.USE_PREF_SIZE);
+        sends.setStyle("-fx-font-weight: bold;");
+        endpointDetail.getChildren().add(sends);
+        for (Endpoints.Argument argument : Endpoints.argumentsOf(endpoint))
+            // THE CREDENTIAL IS NAMED AS ONE. The cart uuid is not a parameter — it is the whole of a
+            // guest's claim to those bookings — and a pane listing it beside "Event id" as though the
+            // two were the same kind of thing would teach the wrong lesson about it.
+            endpointDetail.getChildren().add(quietLine("·  " + argument.label() + " — " + argument.hint()
+                + (argument.secret() ? "  (a credential: never echoed, never saved)" : "")));
+
+        List<Endpoints.EndpointCheck> about = new ArrayList<>();
+        for (Endpoints.EndpointCheck check : Endpoints.checks())
+            if (check.endpoint() == endpoint)
+                about.add(check);
+        if (about.isEmpty())
+            return;
+        Label asks = new Label(about.size() == 1 ? "One check asks it:"
+                                                 : about.size() + " checks ask it:");
+        asks.setWrapText(true);
+        asks.setMinHeight(Region.USE_PREF_SIZE);
+        asks.setStyle("-fx-font-weight: bold;");
+        endpointDetail.getChildren().add(asks);
+        for (Endpoints.EndpointCheck check : about) {
+            Label named = new Label(check.name());
+            named.setWrapText(true);
+            named.setMinHeight(Region.USE_PREF_SIZE);
+            endpointDetail.getChildren().addAll(named, quietLine(check.summary()));
+            // EVERY KIND, INCLUDING THE ONES IT SAYS NOTHING ABOUT. A check that declares nothing for a
+            // caller is not run as that caller at all, and a pane that silently left the line out would
+            // leave a reader to conclude the opposite — that it had been asked and had passed.
+            for (Endpoints.CallerKind kind : Endpoints.CallerKind.values()) {
+                Endpoints.Expect expect = check.expectationFor(kind);
+                endpointDetail.getChildren().add(quietLine("     " + kind.label() + " → "
+                    + (expect == null ? "nothing declared, so it is not asked as this caller"
+                                      : expect.description())));
+            }
+        }
+    }
+
+    /** One wrapped line in the theme's quiet ink, which is most of what the drill-down is made of. */
+    private static Label quietLine(String words) {
+        Label line = new Label(words);
+        line.setWrapText(true);
+        line.setMinHeight(Region.USE_PREF_SIZE);
+        line.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+        return line;
     }
 
     /**
@@ -5371,8 +5972,6 @@ public final class KbsCliUiApplication extends Application {
                 }
                 case FLAG -> {
                     javafx.scene.control.CheckBox flag = new javafx.scene.control.CheckBox();
-                    flag.setStyle("-fx-mark-color: " + Theme.css(Theme.plain()) + ";"
-                                  + "-fx-mark-highlight-color: transparent;");
                     reads.add(() -> String.valueOf(flag.isSelected()));
                     control = flag;
                 }
@@ -5479,33 +6078,82 @@ public final class KbsCliUiApplication extends Application {
     }
 
     /**
-     * Fills the list with the four this tool may call, or with everything the catalogue declares.
+     * Fills the table with the four this tool may call, or with everything the catalogue declares,
+     * narrowed by whatever is in the filter box.
      *
-     * <p>Both are {@code Declared} rows, so the cell and the Call fence do not change with the toggle --
-     * what changes is how many rows there are. The count line beneath says which of the two is on screen
-     * and how much of the catalogue nobody has classified, because a reader looking at 97 rows of
-     * addresses is owed the fact that 93 of them carry no judgement yet.
+     * <p>Both are {@code Declared} rows, so the columns and the Call fence do not change with the
+     * toggle -- what changes is how many rows there are. The count line beneath says which of the two
+     * is on screen, how much of it the filter is hiding, and how much of the catalogue nobody has
+     * classified, because a reader looking at 122 rows of addresses is owed the fact that three of
+     * them carry no judgement yet.
      */
     private void showEndpointList() {
         java.util.List<Endpoints.Declared> rows = Endpoints.catalogue();
         boolean all = endpointsAll.isSelected();
+        String typed = endpointFilter == null || endpointFilter.getText() == null ? ""
+                       : endpointFilter.getText().strip().toLowerCase(java.util.Locale.ROOT);
         java.util.List<Endpoints.Declared> shown = new ArrayList<>();
         for (Endpoints.Declared row : rows)
-            if (all || row.callable())
+            if ((all || row.callable()) && matchesEndpointFilter(row, typed))
                 shown.add(row);
-        endpointList.getItems().setAll(shown);
+        // ONLY WHEN THE MEMBERSHIP ACTUALLY CHANGED, and keeping the selection when it does. This runs
+        // on every keystroke now: setAll drops the selected item, the selection is what fills the
+        // drill-down, and a pane that emptied itself as somebody typed the next letter of the name
+        // they were already reading would be the filter undoing the thing it is for.
+        if (!endpointList.getItems().equals(shown)) {
+            Endpoints.Declared selected = endpointList.getSelectionModel().getSelectedItem();
+            endpointList.getItems().setAll(shown);
+            if (selected != null && shown.contains(selected))
+                endpointList.getSelectionModel().select(selected);
+        }
         if (endpointsCount != null) {
             long unclassified = rows.stream().filter(row -> !row.classified()).count();
             // DECLARED, not registered. Nothing here asked a server what it runs: the catalogue is a
             // file, and the word is the difference between "the server has these" and "these are
             // written down". A running server's own list is BusCallModuleBooter's, and no endpoint
             // serves it yet.
-            endpointsCount.setText(rows.size() + " operations declared, " + Endpoints.ENDPOINTS.size()
+            // THE PREFIX IS ABOUT THE FILTER, not about the tick. Unticked the panel is showing the
+            // four on purpose and the sentence after this already says so; "Showing 4." in front of
+            // it would make the ordinary state of the panel look like a search somebody left behind.
+            //
+            // AND IT SPLITS THE COUNT, because one of the two things the filter reads is not drawn.
+            // A search for a service -- "securitywatch", "payment" -- matches the ADDRESS, and the
+            // table shows only the address's last word, so those rows arrive with no visible reason.
+            // Saying how many came in each way is what tells a reader the filter did something they
+            // can account for; the row's tooltip carries the address itself.
+            long byName = typed.isEmpty() ? 0 : shown.stream()
+                .filter(row -> endpointName(row).toLowerCase(java.util.Locale.ROOT).contains(typed))
+                .count();
+            endpointsCount.setText((typed.isEmpty() ? ""
+                                    : "Showing " + shown.size() + " — " + byName + " by name, "
+                                      + (shown.size() - byName) + " by address. ")
+                + rows.size() + " operations declared, " + Endpoints.ENDPOINTS.size()
                 + " of them callable from here" + (unclassified == 0 ? "."
                 : "; " + unclassified + " carry no audience yet.")
                 + " From the declaration, not from a server.");
             endpointsCount.setStyle("-fx-text-fill: " + Theme.muted() + ";");
         }
+    }
+
+    /**
+     * Whether one row answers what has been typed into the filter box.
+     *
+     * <p>THE NAME AND THE ADDRESS, and nothing else. The address earns its place: it is what somebody
+     * hunting the payment operations types, and the name is only its last word, so a filter without it
+     * could not find a service by the service it belongs to.
+     *
+     * <p>It read the summary, the audience and the read/write column too, and that is what was taken
+     * out. A word matched there produced rows with nothing on screen to explain them — "check" returned
+     * eighteen, sixteen of which were summaries describing what each operation checks — and a result
+     * nobody can account for is worse than a narrower one, because the reader cannot tell it from a
+     * broken filter. The summary is still one hover away on the row and one click away in the pane
+     * below, which is where reading it belongs; it is not where searching it belongs.
+     */
+    private static boolean matchesEndpointFilter(Endpoints.Declared row, String wanted) {
+        if (wanted.isEmpty())
+            return true;
+        return (endpointName(row) + " " + row.address())
+            .toLowerCase(java.util.Locale.ROOT).contains(wanted);
     }
 
     /**
@@ -7630,16 +8278,12 @@ public final class KbsCliUiApplication extends Application {
     private static javafx.scene.Node tick(String reads, java.util.function.Consumer<Boolean> toggled) {
         javafx.scene.control.CheckBox box = new javafx.scene.control.CheckBox();
         box.setSelected(Boolean.parseBoolean(reads));
-        // THE TICK'S OWN COLOUR, PINNED. Modena ladders -fx-mark-color off the control's base --
-        // white where the base is dark, dark where it is light -- and hovering swaps that base for a
-        // lighter one. On the dark theme the ladder crossed its threshold under the pointer and the
-        // tick turned black against a dark box: the one moment a reader is looking hardest at a cell
-        // is the moment it went invisible. A fixed colour has no threshold to cross.
-        //
-        // The highlight goes with it: it is the pale shadow modena lays under the mark to lift it off
-        // a light box, and under a white tick on a dark one it only furs the edges.
-        box.setStyle("-fx-mark-color: " + Theme.css(Theme.plain()) + ";"
-                     + "-fx-mark-highlight-color: transparent;");
+        // THE TICK'S COLOUR IS PINNED IN Theme.BASE_CSS, for every box in the window and not this one.
+        // It was pinned here, in a style string built from Theme.plain() at the moment the cell was
+        // made -- which fixed Modena's hover ladder and introduced a worse bug in its place: the ink
+        // was whichever theme the window had STARTED in, so a flip to dark left a black tick on a
+        // dark box and nothing redrew it. The stylesheet has neither failure, and covers the eight
+        // boxes this line never reached. Theme.BASE_CSS says why the ladder needs pinning at all.
         box.setMouseTransparent(toggled == null);
         // NEVER A TAB STOP. A grid of flags would otherwise put one between every cell and the next,
         // and the key that moves across a table is the arrow key.
@@ -8619,9 +9263,22 @@ public final class KbsCliUiApplication extends Application {
         // left at the light theme's value on a dark panel is a row saying the wrong thing quietly.
         for (ListView<?> painted : new ListView<?>[]{classes, sweepDiff, sweepDeclared, historyList,
                                                      savedList, classHistoryList, classSavedList,
-                                                     endpointList, endpointChecks})
+                                                     endpointChecks})
             if (painted != null)
                 painted.refresh();
+        // THE ENDPOINT TABLE TOO, for exactly the same reason its cells are written the way they are:
+        // the operation's name and the word "write" are coloured at render time, so rows already on
+        // screen keep the previous theme's ink until something re-runs the cell. It is a TableView
+        // rather than a ListView and so cannot ride in the array above -- which is the whole of why
+        // this is two statements and not one.
+        if (endpointList != null)
+            endpointList.refresh();
+        // AND THE DRILL-DOWN UNDER IT, which is not a cell at all: it is a VBox of labels built once
+        // per selection, each with the theme's quiet ink baked into a style string. Nothing redraws it
+        // on a flip, so it is rebuilt -- from the same selection, so the pane does not move.
+        if (endpointDetail != null)
+            showEndpointDetail(endpointList == null ? null
+                               : endpointList.getSelectionModel().getSelectedItem());
         // A refusal already on screen keeps the colours it was drawn in, so it is re-stated here --
         // otherwise the one red thing in the window stays light-theme red on a dark bar.
         styleStatus();
@@ -8817,6 +9474,11 @@ public final class KbsCliUiApplication extends Application {
         if (toolBar != null)
             toolBar.setStyle("-fx-background-color: " + Theme.toolBarBackground()
                              + "; -fx-border-color: " + Theme.hairline() + "; -fx-border-width: 0 1 0 0;");
+        // THE GROUPING IS DRAWN, SO IT HAS TO BE REDRAWN. A divider left at the other theme's shade is
+        // invisible against this one's background, and an invisible divider is not a subtle divider --
+        // it is three groups presented as one list.
+        for (javafx.scene.layout.Region line : railDividers)
+            line.setStyle("-fx-background-color: " + Theme.railDivider() + ";");
     }
 
     /**
@@ -8866,6 +9528,7 @@ public final class KbsCliUiApplication extends Application {
         historyTool.setSelected(showing && PANEL_HISTORY.equals(openPanel));
         savedTool.setSelected(showing && PANEL_SAVED.equals(openPanel));
         endpointsTool.setSelected(showing && PANEL_ENDPOINTS.equals(openPanel));
+        routesTool.setSelected(showing && PANEL_ROUTES.equals(openPanel));
         settingsTool.setSelected(showing && PANEL_SETTINGS.equals(openPanel));
         domainTool.setTooltip(new Tooltip(domainTool.isSelected()
             ? "Hide the Domain panel" : "Show the Domain panel"));
@@ -8881,8 +9544,11 @@ public final class KbsCliUiApplication extends Application {
             ? "Hide the favourites"
             : "Show the statements you kept: the ones no cap and no Clear history will take"));
         endpointsTool.setTooltip(new Tooltip(endpointsTool.isSelected()
-            ? "Hide the endpoints"
-            : "Show the endpoints: the server calls this tool may make, which no statement can"));
+            ? "Hide the bus endpoints"
+            : "Show the bus endpoints: the server calls this tool may make, which no statement can"));
+        routesTool.setTooltip(new Tooltip(routesTool.isSelected()
+            ? "Hide the HTTP routes"
+            : "Show the HTTP routes: the other door into this server, which this tool cannot knock on"));
         settingsTool.setTooltip(new Tooltip(settingsTool.isSelected() ? "Hide Settings" : "Show Settings"));
         styleTools();
         panelTitle.setText(titleOfPanel(openPanel));
@@ -8892,7 +9558,7 @@ public final class KbsCliUiApplication extends Application {
                                 PANEL_SETTINGS = "settings", PANEL_SWEEP = "sweep",
                                 PANEL_WRITE = "write", PANEL_WRITE_SWEEP = "write-sweep",
                                 PANEL_HISTORY = "history", PANEL_SAVED = "saved",
-                                PANEL_ENDPOINTS = "endpoints";
+                                PANEL_ENDPOINTS = "endpoints", PANEL_ROUTES = "routes";
 
     /**
      * Which of the Scope view's two tabs is the open one — one of {@link #PANEL_PROBES} or
@@ -9358,6 +10024,17 @@ public final class KbsCliUiApplication extends Application {
         if (PANEL_SAVED.equals(tool)) {
             refreshSaved();
             return savedPanel;
+        }
+        if (PANEL_ROUTES.equals(tool)) {
+            // READ ONCE, not on every press. Until 2026-12-14 this re-read on each open, because the
+            // catalogue was a document in the checkout and could change under a window left open for
+            // an afternoon. It is a resource of this module now: the bytes are fixed when the tool is
+            // built, so reading them again would be ceremony implying a freshness the tool does not
+            // have. What replaces it is saying so on screen, not pretending otherwise.
+            if (routes.isEmpty() && routesProblem == null)
+                readRoutes();
+            showRouteList();
+            return routesPanel;
         }
         if (PANEL_ENDPOINTS.equals(tool)) {
             // RE-ASKED ON EVERY OPEN, like the write panel's slots: what a check expects depends on
@@ -10465,7 +11142,14 @@ public final class KbsCliUiApplication extends Application {
         if (PANEL_SAVED.equals(tool))
             return "Favourites";
         if (PANEL_ENDPOINTS.equals(tool))
-            return "Endpoints";
+            // BUS endpoints, since 2026-12-14. Plain "Endpoints" was unambiguous while there was one
+            // kind; the HTTP routes tool beside it made it a question, and the rail now groups the two
+            // together, which asks the question twice. The other one stays "HTTP routes": that is what
+            // the catalogue, the CI ratchet, the docs and Vert.x's own router all call them, and a name
+            // the window used alone would split the vocabulary.
+            return "Bus endpoints";
+        if (PANEL_ROUTES.equals(tool))
+            return "HTTP routes";
         return domainTitle;
     }
 
@@ -10477,8 +11161,8 @@ public final class KbsCliUiApplication extends Application {
      * theme has, without either needing to know what the other knows.
      */
     private void styleTools() {
-        for (ToggleButton tool : new ToggleButton[]{domainTool, sweepTool, probesTool, endpointsTool,
-                                                    historyTool, savedTool, settingsTool}) {
+        for (ToggleButton tool : new ToggleButton[]{domainTool, historyTool, savedTool, settingsTool,
+                                                    endpointsTool, routesTool, sweepTool, probesTool}) {
             String fill = tool.isSelected()
                 ? "-fx-background-color: " + Theme.toolSelected() + "; -fx-background-radius: 5;"
                 : "-fx-background-color: transparent;";
@@ -10490,6 +11174,21 @@ public final class KbsCliUiApplication extends Application {
                 : "";
             tool.setStyle(fill + focus);
         }
+    }
+
+    /**
+     * A hairline across the rail, marking where one group of tools ends and the next begins.
+     *
+     * <p>Narrower than the 32-pixel buttons on purpose: a rule the full width of the rail reads as the
+     * edge of something, while an inset one reads as a gap between neighbours, which is what it is.
+     */
+    private javafx.scene.layout.Region railDivider() {
+        javafx.scene.layout.Region line = new javafx.scene.layout.Region();
+        line.setMinSize(20, 1);
+        line.setPrefSize(20, 1);
+        line.setMaxSize(20, 1);
+        railDividers.add(line);
+        return line;
     }
 
     /**
@@ -10513,29 +11212,35 @@ public final class KbsCliUiApplication extends Application {
         // both places -- this is the server, not the model -- and that is the distinction the panel is
         // for: everything else on the rail asks what a STATEMENT may do.
         endpointsTool.setGraphic(Icons.server(18));
+        routesTool.setGraphic(Icons.globe(18));
         settingsTool.setGraphic(Icons.settings(18));
-        for (ToggleButton tool : new ToggleButton[]{domainTool, sweepTool, probesTool, endpointsTool,
-                                                    historyTool, savedTool, settingsTool}) {
+        for (ToggleButton tool : new ToggleButton[]{domainTool, historyTool, savedTool, settingsTool,
+                                                    endpointsTool, routesTool, sweepTool, probesTool}) {
             tool.setPrefSize(32, 32);
             tool.setMinSize(32, 32);
             tool.setMaxSize(32, 32);
             // Focus is painted by styleTools(), so it has to be told when focus moves.
             tool.focusedProperty().addListener((o, was, focused) -> styleTools());
         }
-        // SWEEP SITS UNDER DOMAIN, because the sweep is a walk through the domain: every root, every
-        // class, in the model's own order. Scope follows, being the curated cases rather than the whole
-        // model. Moved there on 2026-12-12 at Bruno's request; the day before, the two tools' GLYPHS had
-        // been swapped instead, which was a misreading of the same wish and has been put back.
+        // THREE GROUPS, BY HOW OFTEN A TOOL IS WANTED rather than by what it is about. Bruno's
+        // arrangement, 2026-12-14, and it replaces an order that ran from what the model holds, through
+        // what a statement may do with it, to the calls that are not statements at all.
         //
-        // This is also what settles the radar. The objection to it on Sweep was that the tool then read
-        // as a second Domain view -- but reading as the thing next to it is now the POINT, and the rail
-        // says in its order what the glyph says in its shape.
-        // History sits after the two measuring tools and before Settings: it is about what has already
-        // been asked, which is neither a question nor a preference.
-        // ENDPOINTS AFTER SCOPE: the rail runs from what the model holds, through what a statement may
-        // do with it, to the calls that are not statements at all. Then the two record-keeping tools.
-        toolBar = new HBox(new VBox(4, domainTool, sweepTool, probesTool, endpointsTool, historyTool,
-                                    savedTool, settingsTool));
+        // That earlier order was a taxonomy, and it was a good one: Sweep sat under Domain because a
+        // sweep is a walk through the domain, Scope followed as the curated cases, Endpoints came after
+        // as the calls that are not statements. What it was not was a description of a working day. The
+        // first group is now what gets opened constantly -- the model, what was asked before, what was
+        // kept, and the preferences. The second is the two surfaces a caller can reach. The third is the
+        // security testing, which is deliberate work somebody sits down to do, not a glance.
+        //
+        // A tool in the wrong group is now worse than it was in the wrong position, because the dividers
+        // promise that the grouping means something. A new tool belongs in one of the three or in a
+        // fourth, and never silently at the end.
+        toolBar = new HBox(new VBox(4, domainTool, historyTool, savedTool, settingsTool,
+                                    railDivider(),
+                                    endpointsTool, routesTool,
+                                    railDivider(),
+                                    sweepTool, probesTool));
         ((VBox) toolBar.getChildren().get(0)).setAlignment(Pos.TOP_CENTER);
         toolBar.setPadding(new Insets(6, 4, 6, 4));
         restyleToolBar();
@@ -11604,7 +12309,36 @@ public final class KbsCliUiApplication extends Application {
         WriteBatch.Command command = WriteBatch.commandIn(sent);
         if (command != null)
             return new Bound(statement, sent, new Object[0], null, null, "", chosen.which(), null,
-                             command);
+                             command, null);
+        // A CALL TURNS BACK HERE TOO, and for the same reason twice over: it is not DQL, so compiling
+        // it would print a red parse error about a select nobody wrote, and it is not a write, so the
+        // shape classifier would have nothing to say about something that reaches neither door.
+        CallCommand call = CallCommand.of(sent);
+        if (call != null) {
+            if (call.refusal() != null) {
+                status.setText("✖ " + call.refusal() + chosen.which());
+                return null;
+            }
+            String[] askedFor = new String[0];
+            if (!call.asked().isEmpty()) {
+                // A REPEAT DOES NOT ASK -- the same rule the DQL path follows, and for the same
+                // reason: the values are the question. A call that bound a credential has no preset
+                // to repeat, because nothing was kept, so it lands in the dialog and asks again.
+                askedFor = preset != null && preset.length == call.asked().size()
+                           ? preset : CallArgumentDialog.ask(stage, call);
+                if (askedFor == null)
+                    return null;   // cancelled: nothing ran, nothing changed
+            }
+            List<String> values = call.values(askedFor);
+            // WHAT THE WINDOW MAY KEEP, and the one line the credential rule comes down to. `typed` is
+            // read by three places that all write it down -- the tab holds it, History records it into
+            // conf/statement-history.tsv, and Rerun replays it -- so for a call carrying the cart uuid
+            // the answer to all three has to be nothing. Null here is not an omission: it is the
+            // window's existing spelling of "this cannot be repeated as it was".
+            return new Bound(statement, sent, values.toArray(), null,
+                             call.bindsSecret() ? null : askedFor,
+                             callNote(call, values), chosen.which(), null, null, call);
+        }
         // WHICH DOOR, and it is decided BEFORE the values are asked for. A write goes to the submit
         // endpoint and a read to the query one -- and a write that cannot bind its values is refused on
         // the grounds of how it is WRITTEN, which is known now. Asking for the values first and refusing
@@ -11665,7 +12399,8 @@ public final class KbsCliUiApplication extends Application {
             }
             bound = shown.toString();
         }
-        return new Bound(statement, sent, parameters, names, typed, bound, chosen.which(), shape, command);
+        return new Bound(statement, sent, parameters, names, typed, bound, chosen.which(), shape,
+                         command, null);
     }
 
     /**
@@ -11677,7 +12412,13 @@ public final class KbsCliUiApplication extends Application {
      */
     private record Bound(String statement, String sent, Object[] parameters, String[] names,
                          String[] typed, String boundNote, String which,
-                         StatementShape.Shape shape, WriteBatch.Command command) {
+                         StatementShape.Shape shape, WriteBatch.Command command, CallCommand call) {
+
+        // ONE CONSTRUCTOR, and that is load-bearing rather than tidy. A convenience constructor here
+        // gave the record two, and getDeclaredConstructors() does not promise an order: a check that
+        // builds a Bound reflectively then passed or threw depending on which one the JVM handed back
+        // that run, which reads as a flaky suite and is not one. A call's slot is spelled null at the
+        // two places that do not have one.
 
         /** Whether this changes rows, and so goes to the submit endpoint rather than the query one. */
         boolean writes() {
@@ -12187,6 +12928,8 @@ public final class KbsCliUiApplication extends Application {
      * {@code begin} that needs no server at all and simply works.
      */
     private Result executeBound(Bound one) throws Exception {
+        if (one.call() != null)
+            return executeCall(one);
         if (one.command() != null)
             return executeTransactionCommand(one);
         if (one.writes())
@@ -12543,6 +13286,120 @@ public final class KbsCliUiApplication extends Application {
      * refused there, which is the only honest outcome available: a savepoint quietly treated as a no-op
      * would leave the operator believing there is a point to return to.
      */
+    // -----------------------------------------------------------------------------------------------
+    // Calls: one allow-listed bus operation, asked as the caller the picker is showing
+    // -----------------------------------------------------------------------------------------------
+
+    /**
+     * Sends one call and shapes what came back into a result.
+     *
+     * <p>THE FENCE IS BEHIND THIS AND NOT IN IT. {@link CallCommand#of} resolves a name through
+     * {@link Endpoints#byName}, which reads the four-item allow-list, so a {@link Bound} carrying a
+     * call carries one of the four and this method has nothing left to decide. That is deliberate:
+     * the decision lives where it can be asked offline, in a parser a check can mutate without a
+     * server, rather than here where testing it means sending something.
+     *
+     * <p><b>A refusal is thrown, not returned.</b> The window has one red path -- {@link #refused} --
+     * and it is the path that marks the tab, records nothing and leaves History untouched. A refusal
+     * handed back as a result would be a row, and a row is the one thing in this window that means
+     * "somebody could read this".
+     */
+    private Result executeCall(Bound one) throws Exception {
+        CallCommand call = one.call();
+        Endpoints.Endpoint endpoint = call.endpoint();
+        List<String> values = new ArrayList<>();
+        for (Object value : one.parameters())
+            values.add(String.valueOf(value));
+        Object argument = Endpoints.argumentFor(endpoint, values);
+        long timeout = timeoutMillis;
+        BusCallRunner.Outcome outcome =
+            asCaller(() -> new BusCallRunner(timeout).call(endpoint.address(), argument));
+        if (outcome.refused())
+            throw new IllegalStateException(outcome.refusal());
+        return callResult(endpoint, outcome.reply());
+    }
+
+    /**
+     * What a call answered, as a table where it has one and as itself where it has not.
+     *
+     * <p>A bus reply is whatever the endpoint decided to send: a list of objects, one object, a count,
+     * a boolean. The note says which, because the difference matters here more than it would in a
+     * query tool -- these columns are the SERVER'S choice of what to disclose, not a field list
+     * somebody wrote, which is exactly the thing the read-scope work is trying to see.
+     */
+    private static Result callResult(Endpoints.Endpoint endpoint, Object reply) {
+        String note = endpoint.name() + " answered. A bus call, not a query: the server chose these"
+                      + " fields — no DQL shaped them, and nothing here can be explored.";
+        if (reply instanceof List<?> list) {
+            boolean objects = !list.isEmpty();
+            for (Object element : list)
+                objects &= element instanceof java.util.Map;
+            if (objects) {
+                // THE UNION OF THE KEYS, in first-seen order, because a reply is not a row set: two
+                // objects in one list may carry different fields, and reading the headers off the
+                // first would silently drop a column that only later ones have.
+                java.util.LinkedHashSet<String> columns = new java.util.LinkedHashSet<>();
+                for (Object element : list)
+                    for (Object key : ((java.util.Map<?, ?>) element).keySet())
+                        columns.add(String.valueOf(key));
+                String[] headers = columns.toArray(new String[0]);
+                List<String[]> rows = new ArrayList<>();
+                for (Object element : list) {
+                    java.util.Map<?, ?> object = (java.util.Map<?, ?>) element;
+                    String[] row = new String[headers.length];
+                    for (int i = 0; i < headers.length; i++)
+                        row[i] = cell(object.get(headers[i]));
+                    rows.add(row);
+                }
+                return Result.outcome(headers, rows, note, null);
+            }
+            List<String[]> rows = new ArrayList<>();
+            for (Object element : list)
+                rows.add(new String[]{cell(element)});
+            return Result.outcome(new String[]{endpoint.name()}, rows, note, null);
+        }
+        if (reply instanceof java.util.Map<?, ?> object) {
+            List<String[]> rows = new ArrayList<>();
+            for (java.util.Map.Entry<?, ?> entry : object.entrySet())
+                rows.add(new String[]{String.valueOf(entry.getKey()), cell(entry.getValue())});
+            return Result.outcome(new String[]{"field", "value"}, rows, note, null);
+        }
+        // A SCALAR IS STILL AN ANSWER, and it is the shape three of the four endpoints return. The
+        // outcome is spelled rather than counted, because "1 row" would describe a table that is not
+        // one and would read as a disclosure of one record.
+        return Result.outcome(new String[]{endpoint.name()},
+                              List.<String[]>of(new String[]{cell(reply)}), note,
+                              reply == null ? "nothing" : "answered");
+    }
+
+    /** One value as a cell: a nested object is rendered on one line rather than spread over a table. */
+    private static String cell(Object value) {
+        if (value == null)
+            return "";
+        if (value instanceof java.util.Map || value instanceof List)
+            return Endpoints.render(value).replace('\n', ' ');
+        return String.valueOf(value);
+    }
+
+    /**
+     * What a call bound, for the strip under its tab — with a credential shown as having been given
+     * and not as what was given.
+     *
+     * <p>The echo is here for the same reason the DQL path has one: a plausible answer from one cart
+     * is indistinguishable from a plausible answer from another, so a tab that did not say what it was
+     * given would not say what it means. A masked slot still says it was supplied, which is the part
+     * that makes the tab readable; the value itself is the part that must not be on screen, in the
+     * file History writes, or in anything a Rerun could replay.
+     */
+    private static String callNote(CallCommand call, List<String> values) {
+        List<Endpoints.Argument> wanted = Endpoints.argumentsOf(call.endpoint());
+        StringBuilder note = new StringBuilder();
+        for (int i = 0; i < values.size() && i < wanted.size(); i++)
+            note.append(note.isEmpty() ? " · " : ", ").append(wanted.get(i).label()).append('=')
+                .append(wanted.get(i).secret() ? "(given)" : clip(values.get(i)));
+        return note.toString();
+    }
+
     private Result executeTransactionCommand(Bound one) throws Exception {
         switch (one.command()) {
             case BEGIN:
@@ -13071,8 +13928,6 @@ public final class KbsCliUiApplication extends Application {
                     // words "true" or "false" when the line is already drawing the thing itself.
                     javafx.scene.control.CheckBox flag = new javafx.scene.control.CheckBox();
                     flag.setSelected(Boolean.parseBoolean(treeReads(view, this, twig)));
-                    flag.setStyle("-fx-mark-color: " + Theme.css(Theme.plain()) + ";"
-                                  + "-fx-mark-highlight-color: transparent;");
                     flag.setFocusTraversable(false);
                     flag.setOnAction(fired -> {
                         Result holding = view.shown;

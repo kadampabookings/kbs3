@@ -180,6 +180,23 @@ final class Icons {
      * caps — kept as the same hair-length segments here rather than "tidied" into something with extent,
      * since a zero-length round-capped stroke IS the circle lucide intends.
      */
+    /**
+     * lucide-react v0.474.0 "globe" — the other door: the server's HTTP surface.
+     *
+     * <p>Copied from {@code kbs3-react/node_modules/lucide-react/dist/esm/icons/globe.js}, whose first
+     * element is a {@code <circle cx=12 cy=12 r=10>}; as {@link #USER}'s does, it becomes the two
+     * half-arcs a path needs. The other two are lucide's own data and will diff against it character
+     * for character.
+     *
+     * <p>A GLOBE RATHER THAN A SECOND SERVER: the rail already spends {@link #SERVER} on the bus
+     * endpoints, and the point of the two panels sitting next to each other is that they are different
+     * doors into the same machine. One mark, one meaning.
+     */
+    private static final String[] GLOBE = {
+        "M12 2 a10 10 0 0 1 0 20 a10 10 0 0 1 0 -20 z",
+        "M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20",
+        "M2 12h20"};
+
     private static final String[] SERVER = {
         "M4 2 h16 a2 2 0 0 1 2 2 v4 a2 2 0 0 1 -2 2 h-16 a2 2 0 0 1 -2 -2 v-4 a2 2 0 0 1 2 -2 z",
         "M4 14 h16 a2 2 0 0 1 2 2 v4 a2 2 0 0 1 -2 2 h-16 a2 2 0 0 1 -2 -2 v-4 a2 2 0 0 1 2 -2 z",
@@ -446,6 +463,11 @@ final class Icons {
         return icon(size, false, SERVER);
     }
 
+    /** The server's HTTP routes: the door the bus does not go through. */
+    static Node globe(double size) {
+        return icon(size, false, GLOBE);
+    }
+
     /** Sign out of the chosen slot. */
     static Node signOut(double size) {
         return icon(size, false, LOG_OUT);
@@ -626,6 +648,19 @@ final class Icons {
     /** Refused to EVERY client's write, whatever the session — see {@code WriteColumnRules}. */
     static Node writeDenied(double size, Color ink) {
         return icon(size, false, ink, BAN);
+    }
+
+    /**
+     * The question mark in a circle: an explanation, not a verdict.
+     *
+     * <p>The same glyph {@link #undeclared} draws, and deliberately NOT the same method. That one takes
+     * an ink because its colour is the information — it says a row carries no judgement, in the verdict
+     * colour of the panel it sits on. This one is a tab's own marker and follows {@link Theme#INK} like
+     * every other chrome icon here, so it survives a theme flip; given a colour it would keep the light
+     * theme's ink on a dark tab strip.
+     */
+    static Node help(double size) {
+        return icon(size, false, CIRCLE_HELP);
     }
 
     /** No row in the declaration at all. */

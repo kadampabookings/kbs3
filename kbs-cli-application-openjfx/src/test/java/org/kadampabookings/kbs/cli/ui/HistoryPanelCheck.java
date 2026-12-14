@@ -37,6 +37,59 @@ import static org.kadampabookings.kbs.cli.ui.WindowCheckSupport.section;
  */
 public class HistoryPanelCheck {
 
+    /** WCAG relative luminance of a #rrggbb string, so "can it be seen" is a number. */
+    private static double luminance(String hex) {
+        String h = hex.startsWith("#") ? hex.substring(1) : hex;
+        double[] c = new double[3];
+        for (int i = 0; i < 3; i++) {
+            double v = Integer.parseInt(h.substring(i * 2, i * 2 + 2), 16) / 255.0;
+            c[i] = v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+        }
+        return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    }
+
+    private static double contrast(String one, String other) {
+        double a = luminance(one), b = luminance(other);
+        return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+    }
+
+    private static String round(double value) {
+        return String.valueOf(Math.round(value * 100) / 100.0) + ":1";
+    }
+
+    /** The rail's tools, split where the dividers cut it, named by their field. */
+    private static List<List<String>> groupsOf(VBox rail, KbsCliUiApplication app) throws Exception {
+        List<List<String>> groups = new java.util.ArrayList<>();
+        List<String> group = new java.util.ArrayList<>();
+        for (javafx.scene.Node node : rail.getChildren()) {
+            if (node instanceof ToggleButton tool) {
+                group.add(nameOf(tool, app));
+            } else if (!group.isEmpty()) {
+                groups.add(List.copyOf(group));
+                group.clear();
+            }
+        }
+        if (!group.isEmpty())
+            groups.add(List.copyOf(group));
+        return groups;
+    }
+
+    /** Which field a rail button is, so a failure names the tool rather than a position. */
+    private static String nameOf(ToggleButton tool, KbsCliUiApplication app) throws Exception {
+        for (java.lang.reflect.Field field : KbsCliUiApplication.class.getDeclaredFields()) {
+            if (!ToggleButton.class.equals(field.getType()))
+                continue;
+            field.setAccessible(true);
+            if (field.get(app) == tool)
+                return field.getName();
+        }
+        return "an unnamed button";
+    }
+
+    private static int total(List<List<String>> groups) {
+        return groups.stream().mapToInt(List::size).sum();
+    }
+
     public static void main(String[] args) {
         WindowCheckSupport.run("HistoryPanelCheck", HistoryPanelCheck::checks);
     }
@@ -51,14 +104,62 @@ public class HistoryPanelCheck {
         VBox rail = (VBox) ((javafx.scene.layout.HBox) bar).getChildren().get(0);
         ToggleButton history = (ToggleButton) WindowCheckSupport.field(app, "historyTool");
         ToggleButton saved = (ToggleButton) WindowCheckSupport.field(app, "savedTool");
-        // SEVEN since Endpoints joined them on 2026-12-13. It sits with the measuring tools, being
-        // another question put to the server -- so History moved one down and still sits where it
-        // belongs: after everything that asks, before Settings.
-        check("the rail holds seven tools: " + rail.getChildren().size(), rail.getChildren().size() == 7);
-        check("History comes after the three that ask and before Settings",
-              rail.getChildren().get(4) == history);
-        check("and Favourites sits beside it, being the same rows kept on purpose",
-              rail.getChildren().get(5) == saved);
+        // THE RAIL IS GROUPED, NOT MERELY ORDERED, since 2026-12-14. Three groups divided by two
+        // hairlines: what is wanted every day, then the two surfaces a caller can reach, then the
+        // security testing somebody sits down to do. The grouping is a promise to a reader, so it is
+        // asserted as groups -- a tool that drifts into the wrong one is a worse fault than a tool in
+        // the wrong position was, because the divider says the neighbours have something in common.
+        //
+        // ASKED AS GROUPS, NOT AS INDEXES. This check named positions 4 and 5 until the HTTP routes
+        // tool was added above History, which moved both and failed three assertions about a panel
+        // that had not changed.
+        List<List<String>> groups = groupsOf(rail, app);
+        check("the rail is cut into three groups: " + groups.size(), groups.size() == 3);
+        check("every tool is in one of them and none was left out: " + total(groups),
+              total(groups) == 8);
+        check("day to day first -- Domain, History, Favourites, Settings: " + groups.get(0),
+              groups.get(0).equals(List.of("domainTool", "historyTool", "savedTool", "settingsTool")));
+        check("then the two surfaces a caller can reach: " + groups.get(1),
+              groups.get(1).equals(List.of("endpointsTool", "routesTool")));
+        check("then the security testing: " + groups.get(2),
+              groups.get(2).equals(List.of("sweepTool", "probesTool")));
+        int historyAt = rail.getChildren().indexOf(history);
+        int savedAt = rail.getChildren().indexOf(saved);
+        check("and Favourites sits beside History, being the same rows kept on purpose",
+              savedAt == historyAt + 1);
+        // A DIVIDER NOBODY CAN SEE is three groups presented as one list, so it is not enough that the
+        // nodes are there: they have to be painted, and repainted when the theme flips.
+        for (javafx.scene.Node line : rail.getChildren())
+            if (!(line instanceof ToggleButton))
+                check("each divider is painted in the theme's divider shade",
+                      line.getStyle() != null && line.getStyle().contains("-fx-background-color"));
+        section("A divider is only a grouping if it can be seen, in either theme");
+        // MEASURED, NOT EYEBALLED. The rail's rule was Theme.hairline() until 2026-12-14, and in the
+        // dark that is #282828 on a #313335 bar: 1.16:1, which is nearly nothing. It had never shown
+        // before because every other rule in this window has a DIFFERENT surface on its far side --
+        // this is the first one with the tool bar on both.
+        //
+        // The threshold is 1.25:1, just under the light theme's own long-standing 1.29:1, because that
+        // is the one value here known to read. It is a floor, not a target: the dark value chosen is
+        // 1.51:1.
+        boolean wasDark = Theme.DARK.get();
+        try {
+            Theme.DARK.set(false);
+            double light = contrast(Theme.railDivider(), Theme.toolBarBackground());
+            check("light: the rule stands off the bar it crosses: " + round(light), light >= 1.25);
+            check("and it is darker than the bar, which is the way round that reads there",
+                  luminance(Theme.railDivider()) < luminance(Theme.toolBarBackground()));
+            Theme.DARK.set(true);
+            double dark = contrast(Theme.railDivider(), Theme.toolBarBackground());
+            check("dark: it stands off it too: " + round(dark), dark >= 1.25);
+            check("and there it is LIGHTER than the bar, which is the way round that reads in the dark",
+                  luminance(Theme.railDivider()) > luminance(Theme.toolBarBackground()));
+        } finally {
+            // PUT THE THEME BACK whatever happened above: every check after this one runs in the window
+            // this one was handed, and a theme left flipped is a failure reported against the next check.
+            Theme.DARK.set(wasDark);
+        }
+
         check("and it carries a glyph of its own",
               history.getGraphic() != null
               && !WindowCheckSupport.svgOf(history.getGraphic())
@@ -408,9 +509,16 @@ public class HistoryPanelCheck {
         Class<?> viewType = Class.forName("org.kadampabookings.kbs.cli.ui.KbsCliUiApplication$ResultView");
         java.lang.reflect.Constructor<?> boundMaker = boundType.getDeclaredConstructors()[0];
         boundMaker.setAccessible(true);
-        Object one = boundMaker.newInstance("select count(1) from Organization",
+        // PADDED TO THE RECORD'S WIDTH, so a component added to Bound arrives here as whatever it
+        // defaults to rather than as "wrong number of arguments: 9 expected: 10" from a reflective
+        // call three hundred lines from the thing that changed. The nine this check is about are
+        // positional; a DQL statement carries null for anything after them.
+        Object[] made = new Object[boundType.getRecordComponents().length];
+        Object[] known = {"select count(1) from Organization",
             "select count(1) from Organization", new Object[0], new String[0], new String[]{"7"},
-            "", "", null, null);
+            "", "", null, null};
+        System.arraycopy(known, 0, made, 0, Math.min(known.length, made.length));
+        Object one = boundMaker.newInstance(made);
         java.lang.reflect.Constructor<?> resultMaker =
             resultType.getDeclaredConstructor(String[].class, java.util.List.class, String.class);
         resultMaker.setAccessible(true);
