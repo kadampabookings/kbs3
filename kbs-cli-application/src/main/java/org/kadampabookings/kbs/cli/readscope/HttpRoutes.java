@@ -1,34 +1,42 @@
 package org.kadampabookings.kbs.cli.readscope;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
 /**
  * The server's HTTP surface, as the catalogue declares it.
  *
- * <h3>Why this is read from a file in the repository</h3>
+ * <h3>Why this is a resource</h3>
  *
- * <p>Its sibling, {@link Endpoints#catalogue()}, reads a classpath RESOURCE: the bus catalogue lives
- * inside {@code modality-fork} and travels in the jar, so the window can read it wherever it runs.
- * This one is {@code docs/security/http-route-catalogue.tsv} in the aggregate, which is not on any
- * classpath — so it is found by walking up from the working directory, and the panel says plainly when
- * it is not there rather than drawing an empty table that looks like a server with no routes.
+ * <p>It is read the way its sibling {@link Endpoints#catalogue()} reads the bus catalogue: off the
+ * classpath, beside the class that parses it, so the tool carries its own copy and needs no checkout
+ * to be run from. It did not start there. Until 2026-12-14 the file was
+ * {@code docs/security/http-route-catalogue.tsv} in the aggregate and was found by walking up from the
+ * working directory, which worked from a repository and nowhere else -- and a walk-up has nothing to
+ * fall back ON, since a tool run outside a checkout has no checkout above it to find.
  *
- * <p>That is deliberate for now and not a conclusion. The file is being edited as this is written: ten
- * routes are moving onto the bus or behind server-minted tickets, so the shape of the catalogue is in
- * motion. Reading it where it lives means the panel shows today's truth on every open, and the
- * question of whether it should become a resource can be answered once it has stopped moving.
+ * <p><b>It lives in THIS module rather than beside the bus catalogue</b>, and the asymmetry is the
+ * point. {@code bus-endpoint-catalogue.tsv} sits in a shared module because the SERVER reads it at
+ * runtime -- {@code BusCallEntryPolicy} asks it who may call an address -- so it has to be on the
+ * server's classpath. Nothing on the server reads this one: its readers are a CI check and this tool.
+ * Shipping 32 KB of prose and fifty-odd rows into every server deployment to feed one desktop panel
+ * would be paying a deployment for a window. The precedent for an authoritative TSV in the module that
+ * reads it, linked from the documentation index rather than filed in it, is {@code classification.tsv}.
+ *
+ * <p><b>What the move costs, stated rather than discovered:</b> this is the copy built into the tool,
+ * so it is as old as the build. A catalogue edited in the repository does not change what this window
+ * says until the module is rebuilt. That is the trade for being readable anywhere, and the panel names
+ * it on screen rather than leaving a reader to assume they are looking at today's file.
  *
  * <h3>What the columns mean</h3>
  *
  * <p>The same three questions the bus catalogue asks, in the vocabulary of HTTP: who the caller is
  * established to be ({@code caller}), what ties that caller to the thing the call acts on
  * ({@code binding}), and whether a successful call changes anything ({@code kind}). The combination
- * worth looking for is a caller of {@code none} with a {@code kind} that writes — a request nobody
+ * worth looking for is a caller of {@code none} with a {@code kind} that writes -- a request nobody
  * has to be anybody to send, which changes stored data.
  *
  * @author Claude Code
@@ -38,8 +46,13 @@ public final class HttpRoutes {
     private HttpRoutes() {
     }
 
-    /** Where the catalogue lives, relative to the root of the aggregate checkout. */
-    public static final String CATALOGUE = "docs/security/http-route-catalogue.tsv";
+    /** The catalogue: a resource in this package, beside this class. */
+    public static final String CATALOGUE = "http-route-catalogue.tsv";
+
+    /** Where it is EDITED, which is not where it is read -- named so the panel can say both. */
+    public static final String SOURCE =
+        "kbs3/kbs-cli-application/src/main/resources/org/kadampabookings/kbs/cli/readscope/"
+        + CATALOGUE;
 
     /**
      * One route the server registers.
@@ -47,13 +60,28 @@ public final class HttpRoutes {
      * @param path     the Vert.x path, parameters and all: {@code /payment/paypal/live/return/:id}
      *                 -- or {@code (global)} for a handler that runs on every request, or
      *                 {@code (regex .*)} for a route matched by pattern. Those are part of the
-     *                 surface and have no literal path, so this column is a NAME, not a URL
-     * @param methods  what it answers to — {@code any} where the route is registered without one
+     *                 surface and have no literal path, so this column is a NAME, not a URL.
+     *                 <b>Nor is it a key</b>: four paths appear on more than one row, because a row is
+     *                 a REGISTRATION SITE. A reader that kept one row per path would report a surface
+     *                 smaller than the one that exists -- and the two reasons a path repeats are not
+     *                 the same finding, so neither is the thing such a reader would drop.
+     *                 {@code /rest/audio/upload} is registered twice with IDENTICAL columns: an
+     *                 admission guard that spends the upload ticket before the body is read, and the
+     *                 handler that then takes the body -- two sites behind one guard.
+     *                 {@code /rest/videos/library-video} is one path registered under two METHODS, and
+     *                 its rows differ where it counts: {@code GET}/{@code read} against
+     *                 {@code DELETE}/{@code write-3p}. So "registered twice" means "the same guard,
+     *                 twice" in the first case and "one of these two is a delete" in the second
+     * @param methods  what it answers to -- {@code any} where the route is registered without one
      * @param module   the plugin that registers it, so a row can be traced to the code
-     * @param caller   how the caller is established: {@code none}, {@code infra}, {@code bearer:…},
-     *                 {@code signature:…}, {@code path}, or {@code ?} where nobody has worked it out
+     * @param caller   how the caller is established: {@code none}, {@code infra}, {@code bearer:...},
+     *                 {@code signature:...}, {@code path}, or {@code ?} where nobody has worked it out.
+     *                 {@code bearer:} is not a principal: it says the caller presents a secret that
+     *                 stands for one, and the three in use differ in strength -- a server-minted
+     *                 single-use upload ticket, a cache key in a URL, and the push endpoint the caller
+     *                 already held
      * @param binding  what ties that caller to the thing acted on, or {@code n/a} when there is
-     *                 nothing to tie — {@code none} and {@code n/a} are NOT the same answer
+     *                 nothing to tie -- {@code none} and {@code n/a} are NOT the same answer
      * @param kind     {@code read}, {@code write}, {@code write-3p}, {@code proxy}, {@code infra},
      *                 {@code static}, {@code redirect}, {@code absent}
      */
@@ -83,27 +111,24 @@ public final class HttpRoutes {
     }
 
     /**
-     * The catalogue found by walking up from {@code from}, or null when no checkout is above it.
+     * Every row of the bundled catalogue.
      *
-     * <p>Upward rather than a fixed path, because the window is run from wherever its {@code conf}
-     * directory is — the aggregate root for one person, a module directory for another, a scratch
-     * directory under a check harness for a third. The walk stops at the filesystem root and answers
-     * null, which the panel reports as "not found here" along with what it looked for.
+     * <p>Throws rather than answering an empty list when the resource is not there, because the two
+     * readings of an empty answer -- "this server registers no routes" and "this build dropped its
+     * catalogue" -- are opposite facts, and a caller handed {@code List.of()} cannot tell them apart.
+     * A build without it is broken; that is worth a sentence a reader can act on.
      */
-    public static Path find(Path from) {
-        Path at = from == null ? Path.of("") : from;
-        at = at.toAbsolutePath();
-        while (at != null) {
-            Path candidate = at.resolve(CATALOGUE);
-            if (Files.isReadable(candidate))
-                return candidate;
-            at = at.getParent();
+    public static List<Route> catalogue() {
+        try (InputStream resource = HttpRoutes.class.getResourceAsStream(CATALOGUE)) {
+            if (resource == null)
+                throw new IllegalStateException(
+                    CATALOGUE + " is not on the classpath beside " + HttpRoutes.class.getName()
+                    + ". It is a resource of kbs-cli-application, built from " + SOURCE
+                    + " -- a build that dropped it is a broken build, not a server with no routes.");
+            return parse(new String(resource.readAllBytes(), StandardCharsets.UTF_8));
+        } catch (IOException unreadable) {
+            throw new IllegalStateException("Could not read " + CATALOGUE, unreadable);
         }
-        return null;
-    }
-
-    public static List<Route> read(Path file) throws IOException {
-        return parse(Files.readString(file, StandardCharsets.UTF_8));
     }
 
     /**

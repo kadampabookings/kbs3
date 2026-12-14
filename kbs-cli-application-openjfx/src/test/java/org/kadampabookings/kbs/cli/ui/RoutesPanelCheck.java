@@ -8,8 +8,6 @@ import org.kadampabookings.kbs.cli.readscope.HttpRoutes;
 
 import javafx.stage.Stage;
 
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.List;
 
 import static org.kadampabookings.kbs.cli.ui.WindowCheckSupport.check;
@@ -28,9 +26,10 @@ import static org.kadampabookings.kbs.cli.ui.WindowCheckSupport.section;
  * <h3>What would otherwise go wrong silently</h3>
  *
  * <p><b>A missing catalogue drawn as an empty table.</b> "This server registers no routes" and "this
- * window is not running in a checkout" are opposite facts and look identical in an empty table. The
- * panel must SAY which, and that is asserted here by running with no catalogue at all — which is how
- * the check harness runs by default, in a temporary directory with no repository above it.
+ * build dropped its catalogue" are opposite facts and look identical in an empty table. The panel must
+ * SAY which. Until 2026-12-14 that was asserted by deleting the file the panel read; the catalogue is a
+ * resource of kbs-cli-application now, so it cannot be taken away from a running JVM and the refusal is
+ * asserted on the panel's own problem state instead.
  *
  * <p><b>The red that means nothing.</b> Fourteen rows write and twenty-six have no caller; if either
  * alone were painted red, most of the table would be red and the colour would stop being read. The
@@ -40,10 +39,22 @@ import static org.kadampabookings.kbs.cli.ui.WindowCheckSupport.section;
  * <p><b>A count line that cannot be accounted for.</b> The filter reads five fields, only four of
  * which are on screen, so the line splits its answer: by path, and elsewhere in the row.
  *
- * <p>The catalogue used here is WRITTEN BY THIS CHECK, in the harness's own working directory. The
- * real one is being rewritten as this is written — ten routes are moving onto the bus or behind
- * minted tickets — so a check that counted its rows would fail on that work landing, which is not
- * what a check about a table is for.
+ * <h3>Why two catalogues, and which half each one checks</h3>
+ *
+ * <p><b>Reading</b> is checked against the REAL bundled catalogue, through the rail, because that is
+ * now a deterministic thing to check: the rows ship with the tool. Nothing there is hard-coded — the
+ * counts are taken from {@link HttpRoutes#catalogue()} and compared with what the table drew, so the
+ * ten video routes being deleted a release from now moves both sides together.
+ *
+ * <p><b>Rendering</b> — the colours, the count line's split, the open-only toggle, the drill-down —
+ * is checked against eight rows FABRICATED here and installed into the panel, because those
+ * assertions are about shapes a table must tell apart, and shapes the live file is in the middle of
+ * losing. A check that read its colour cases out of a file somebody else is editing fails on their
+ * work, not on a bug.
+ *
+ * <p>This check no longer writes or deletes any file. The version that did had to be stopped from
+ * destroying the real catalogue when run by hand from the checkout, which was a guard around a hazard
+ * rather than the absence of one.
  *
  * @author Claude Code
  */
@@ -64,36 +75,12 @@ public class RoutesPanelCheck {
         "",
         "# And prose underneath.");
 
-    /**
-     * REFUSE TO RUN WHERE THERE IS A REAL CATALOGUE TO DESTROY.
-     *
-     * <p>This check writes and deletes {@code docs/security/http-route-catalogue.tsv} in its working
-     * directory, which under the suite is a fresh temporary one. Run by hand from the aggregate root
-     * it would delete the real catalogue — a hand-written document, and as this is written one that
-     * another session is in the middle of editing. The history panel's check states the same rule
-     * about {@code conf/}: a check nobody should have to remember a rule about.
-     *
-     * <p>Asked ONCE, before anything is written or deleted, because the first thing these checks do is
-     * remove a catalogue to prove the panel reports its absence.
-     */
-    private static void refuseToTrampleARealCatalogue() {
-        Path file = Path.of(HttpRoutes.CATALOGUE);
-        if (Files.exists(file))
-            throw new IllegalStateException(
-                file.toAbsolutePath() + " already exists, and this check would delete it. It writes"
-                + " its own catalogue in its working directory, so run it from the suite"
-                + " (scripts/checks/read-scope-ui/run.sh), which gives each check a temporary one —"
-                + " not from the checkout.");
-    }
-
-    private static void writeCatalogue() throws Exception {
-        Path file = Path.of(HttpRoutes.CATALOGUE);
-        Files.createDirectories(file.getParent());
-        Files.writeString(file, CATALOGUE);
-    }
-
-    private static void removeCatalogue() throws Exception {
-        Files.deleteIfExists(Path.of(HttpRoutes.CATALOGUE));
+    /** Put the fabricated rows in front of the panel, as though they had been read. */
+    private static void install(String catalogue) throws Exception {
+        WindowCheckSupport.set(app, "routes", HttpRoutes.parse(catalogue));
+        WindowCheckSupport.set(app, "routesProblem", null);
+        WindowCheckSupport.call(app, "showRouteList");
+        settle();
     }
 
     private static KbsCliUiApplication app;
@@ -132,31 +119,52 @@ public class RoutesPanelCheck {
     }
 
     private static void checks() throws Exception {
-        refuseToTrampleARealCatalogue();
         app = new KbsCliUiApplication();
         stage = new Stage();
         app.start(stage);
         stage.show();
         settle();
-        section("With no catalogue above it, the panel says so rather than drawing an empty table");
-        removeCatalogue();
+
+        section("The catalogue the tool was built with is what the rail opens on");
         openRoutes();
         check("the rail opened it: " + field(app, "openPanel"),
               "routes".equals(field(app, "openPanel")));
-        check("the table is empty", table().getItems().isEmpty());
-        String missing = countLine();
-        check("and the line is a refusal, not a count: " + clip(missing), missing.startsWith("✖"));
-        check("it names the file it looked for", missing.contains(HttpRoutes.CATALOGUE));
-        check("and says why a jar would not hold it", missing.contains("not a resource"));
-
-        section("With one, every row is drawn");
-        writeCatalogue();
-        openRoutes();          // closes it
-        openRoutes();          // and opens it again, which is what re-reads
-        check("eight rows: " + table().getItems().size(), table().getItems().size() == 8);
-        check("including the handler that has no path at all",
-              paths().contains("(global)"));
+        List<HttpRoutes.Route> bundled = HttpRoutes.catalogue();
+        // NOTHING HERE IS A LITERAL. Ten video routes are to be deleted a release from now; both
+        // sides of each of these comes from the same catalogue, so that lands without touching this.
+        check("every bundled row is drawn: " + table().getItems().size() + " of " + bundled.size(),
+              table().getItems().size() == bundled.size() && !bundled.isEmpty());
+        check("including the handlers that have no path at all", paths().contains("(global)"));
+        // A PATH IS NOT A KEY. /rest/audio/upload is registered twice -- the guard that spends the
+        // upload ticket before the body is read, and the handler that takes it -- and four paths in
+        // the live file are on more than one row. A table that deduped would show a surface smaller
+        // than the one that exists.
+        long distinct = paths().stream().distinct().count();
+        check("and a path registered twice is two rows: " + paths().size() + " rows, "
+              + distinct + " paths", distinct < paths().size());
         String counted = countLine();
+        check("the line counts what the catalogue holds: " + clip(counted),
+              counted.contains(bundled.size() + " routes declared"));
+        long open = bundled.stream().filter(HttpRoutes.Route::openWrite).count();
+        check("and the combination that matters, from the same rows: " + open,
+              counted.contains(open + " are reachable by anybody AND change stored data"));
+
+        section("It says where the rows came from, including the part that is a liability");
+        check("that they came from the build, not from a server: " + clip(counted),
+              counted.contains("built into this tool") && counted.contains("not from a server"));
+        // THE ONE THING A BUNDLED COPY CANNOT PROMISE is that it is today's file. A reader who
+        // assumed it was would be wrong in exactly the case that matters -- a catalogue edited this
+        // morning -- so the window says so rather than leaving them to find out.
+        String tip = tooltip();
+        check("that this copy ages with the build: " + clip(tip), tip.contains("as old as this build"));
+        check("and where to edit it, which is no longer where it is read",
+              tip.contains(HttpRoutes.SOURCE));
+
+        section("Eight fabricated rows, each a shape the panel has to tell apart");
+        install(CATALOGUE);
+        check("eight rows: " + table().getItems().size(), table().getItems().size() == 8);
+        check("including the handler that has no path at all", paths().contains("(global)"));
+        counted = countLine();
         check("the line counts them: " + clip(counted), counted.contains("8 routes declared"));
         check("and counts the combination that matters: " + clip(counted),
               counted.contains("3 are reachable by anybody AND change stored data"));
@@ -223,9 +231,36 @@ public class RoutesPanelCheck {
         check("and it is not called unguarded, because possession IS the guard",
               !said.contains("NOBODY"));
 
-        // THE HARNESS'S OWN WORKING DIRECTORY is a temporary one, but a catalogue left behind
-        // would be found by anything else run from it afterwards.
-        removeCatalogue();
+        section("With a catalogue it could not load, it says so rather than drawing an empty table");
+        // THE BRANCH, NOT THE CAUSE. A resource cannot be taken off a running JVM's classpath, so
+        // what is asserted is what the panel does when the read failed: the refusal reaches the
+        // screen instead of an empty table that reads as "this server registers nothing".
+        WindowCheckSupport.set(app, "routes", List.of());
+        WindowCheckSupport.set(app, "routesProblem",
+            HttpRoutes.CATALOGUE + " is not on the classpath beside org.example.Whatever.");
+        WindowCheckSupport.call(app, "showRouteList");
+        settle();
+        check("the table is empty", table().getItems().isEmpty());
+        String missing = countLine();
+        check("and the line is a refusal, not a count: " + clip(missing), missing.startsWith("✖"));
+        check("which names the catalogue it has not got", missing.contains(HttpRoutes.CATALOGUE));
+        check("and does not claim a count of zero routes", !missing.contains("0 routes declared"));
+        // THE FAILURE THAT WOULD HAVE BEEN SILENT. getMessage() is null on plenty of exceptions, and a
+        // null problem is indistinguishable from no problem: the panel would caption an empty table
+        // "0 routes declared" and look like a server that registers nothing.
+        check("an exception with no message still produces a refusal that says something",
+              !((String) WindowCheckSupport.call(app, "problemWords", new RuntimeException()))
+                   .isBlank());
+        check("and one that has something to say is quoted rather than described",
+              "the resource is not there".equals(
+                  WindowCheckSupport.call(app, "problemWords",
+                                          new IllegalStateException("the resource is not there"))));
+    }
+
+    /** What the count line says when hovered: where to edit, and that this copy ages. */
+    private static String tooltip() throws Exception {
+        Tooltip tip = ((Label) field(app, "routesCount")).getTooltip();
+        return tip == null ? "" : tip.getText();
     }
 
     private static String clip(String said) {

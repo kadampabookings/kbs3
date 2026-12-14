@@ -1,6 +1,5 @@
 package org.kadampabookings.kbs.cli.readscope;
 
-import java.nio.file.Path;
 import java.util.List;
 
 /**
@@ -18,11 +17,13 @@ import java.util.List;
  * something, and nothing checks it". Collapsing them in the window would turn its most load-bearing
  * distinction into a formatting detail.
  *
- * <p><b>The live file is NOT ratcheted here, deliberately.</b> It is being rewritten as this is
- * written — ten routes are moving onto the bus or behind minted tickets — so a check that failed on a
- * vocabulary word it had not seen would fail on somebody else's work in progress. What is asserted of
- * the real file is only that it is found and that it parses into rows that look like routes; the
- * behaviour is pinned against a catalogue written here.
+ * <p><b>The live file is NOT ratcheted here, deliberately.</b> It is still being rewritten — ten
+ * video routes are to be deleted a release after the current one, because blue/green leaves a back
+ * office on the old build talking to the new server — so a check that pinned its row count or its
+ * vocabulary would fail on somebody else's work landing. CI's own ratchet
+ * (scripts/ci/check-http-route-catalogue.py) is where the file is held to the source. What is asserted
+ * here is that the catalogue LOADS and parses into rows that look like routes; behaviour is pinned
+ * against a catalogue written below.
  *
  * @author Claude Code
  */
@@ -52,15 +53,23 @@ public class HttpRoutesCheck {
         "/rest/images/upload\tany\timages-plugin\tnone\tnone\twrite\tThe client names the key.",
         "/payment/stripe/live/webhook\tany\tstripe-plugin\tsignature:hmac\tbody+object\twrite\tProves it.",
         "/rest/videos/library\tGET\tbunny-plugin\tnone\tnone\tread\tResolves credentials.",
+        "/rest/audio/upload\tPOST\taudio-plugin\tbearer:upload-ticket\tslot\tinfra\tSpends the ticket.",
+        "/rest/audio/upload\tPOST\taudio-plugin\tbearer:upload-ticket\tslot\twrite\tThen takes the body.",
         "/not/finished\tGET\tsome-plugin\t?\t?\t?",
         "",
         "# And prose underneath, where a trailing note goes.");
 
+    /** The first row naming that path -- asked by NAME, because a row inserted above moves indexes. */
+    private static HttpRoutes.Route row(List<HttpRoutes.Route> routes, String path) {
+        return routes.stream().filter(r -> r.path().equals(path)).findFirst()
+                     .orElseThrow(() -> new IllegalStateException("no such row: " + path));
+    }
+
     public static void main(String[] args) {
         section("The prose around the rows is not read as rows");
         List<HttpRoutes.Route> routes = HttpRoutes.parse(FABRICATED);
-        check("five rows, and neither comment nor header among them: " + routes.size(),
-              routes.size() == 5);
+        check("seven rows, and neither comment nor header among them: " + routes.size(),
+              routes.size() == 7);
         boolean paths = true;
         for (HttpRoutes.Route route : routes)
             paths &= route.path().startsWith("/");
@@ -68,19 +77,24 @@ public class HttpRoutesCheck {
         check("the header did not become a route",
               routes.stream().noneMatch(route -> "path".equals(route.path())));
         check("a row the catalogue has not finished is still a row, with the rest empty",
-              routes.get(4).path().equals("/not/finished") && routes.get(4).summary().isEmpty());
+              row(routes, "/not/finished").summary().isEmpty());
         check("and its columns are what they were written as",
-              routes.get(1).caller().equals("none") && routes.get(1).kind().equals("write"));
+              row(routes, "/rest/images/upload").caller().equals("none")
+              && row(routes, "/rest/images/upload").kind().equals("write"));
 
         section("The combination worth finding in one keystroke");
         check("anybody may send it and it writes: /rest/images/upload",
-              routes.get(1).openWrite());
+              row(routes, "/rest/images/upload").openWrite());
         check("a webhook that proves itself is not in that set",
-              !routes.get(2).openWrite() && routes.get(2).writes());
+              !row(routes, "/payment/stripe/live/webhook").openWrite()
+              && row(routes, "/payment/stripe/live/webhook").writes());
         check("nor is an open READ, which is a different finding",
-              !routes.get(3).openWrite() && routes.get(3).unauthenticated());
+              !row(routes, "/rest/videos/library").openWrite()
+              && row(routes, "/rest/videos/library").unauthenticated());
         check("a row nobody has judged counts as unauthenticated, not as settled",
-              routes.get(4).unauthenticated());
+              row(routes, "/not/finished").unauthenticated());
+        check("and a ticket spent before the body is not unauthenticated at all",
+              !row(routes, "/rest/audio/upload").unauthenticated());
 
         section("none and n/a are not the same answer, and are not said the same way");
         // THE CATALOGUE'S OWN DISTINCTION. n/a is "there is nothing to tie"; none is "there is
@@ -98,37 +112,47 @@ public class HttpRoutesCheck {
         check("a write at a third party is not said the same way as a write here",
               !HttpRoutes.kindInWords("write-3p").equals(HttpRoutes.kindInWords("write")));
 
-        section("The catalogue in this checkout is found and reads as routes");
-        Path root = args.length > 0 ? Path.of(args[0]) : Path.of("");
-        Path found = HttpRoutes.find(root);
-        check("found by walking up from " + root.toAbsolutePath(), found != null);
-        if (found != null) {
-            List<HttpRoutes.Route> live = null;
-            try {
-                live = HttpRoutes.read(found);
-            } catch (Exception e) {
-                check("it reads: " + e.getMessage(), false);
-            }
-            if (live != null) {
-                check("it holds routes: " + live.size(), live.size() > 20);
-                // NOT EVERY ROW IS A PATH, which this check first assumed and the file disproved:
-                // seven rows read (global) or (regex .*), because a handler installed on every
-                // request and a pattern route are part of the surface and have no literal path. The
-                // assertion is what is actually true of a row -- it names something, and somebody has
-                // said what it does.
-                boolean shaped = true;
-                for (HttpRoutes.Route route : live)
-                    shaped &= !route.path().isEmpty() && !route.kind().isEmpty();
-                check("every row names something and says what it does", shaped);
-                // REPORTED, NOT ASSERTED: this number is meant to fall as the routes move onto the
-                // bus and behind tickets, and a check that pinned it would fail on that work landing.
-                long open = live.stream().filter(HttpRoutes.Route::openWrite).count();
-                System.out.println("  --   " + open + " of " + live.size()
-                                   + " are unauthenticated writes, as the catalogue stands today");
-            }
+        section("A path is not a key: one route registered twice is two rows");
+        // THE SHAPE A CARELESS READER LOSES. /rest/audio/upload is registered twice -- a guard that
+        // spends the upload ticket before the body is read, and the handler that then takes it -- and
+        // four paths in the live file appear on more than one row. A parser that keyed by path, or
+        // deduped "for tidiness", would drop the guard and report a surface smaller than the one that
+        // exists, which is the direction a security reading must never round in.
+        long uploadRows = routes.stream().filter(r -> r.path().equals("/rest/audio/upload")).count();
+        check("both registration sites survive parsing: " + uploadRows, uploadRows == 2);
+        check("and they are told apart by what they do, not by their path",
+              routes.stream().filter(r -> r.path().equals("/rest/audio/upload"))
+                        .filter(HttpRoutes.Route::writes).count() == 1);
+
+        section("The catalogue bundled with this tool loads and reads as routes");
+        // NO PATH AND NO WORKING DIRECTORY. Until 2026-12-14 this walked up from the working directory
+        // for a document in the aggregate, which worked from a checkout and nowhere else. It is a
+        // resource of kbs-cli-application now, so what is asserted is that the build carries it.
+        List<HttpRoutes.Route> live = null;
+        try {
+            live = HttpRoutes.catalogue();
+        } catch (Exception missing) {
+            check("the resource is on the classpath: " + missing.getMessage(), false);
         }
-        check("and a directory with no checkout above it answers null, rather than guessing",
-              HttpRoutes.find(Path.of(System.getProperty("java.io.tmpdir")).getRoot()) == null);
+        if (live != null) {
+            check("it holds routes: " + live.size(), live.size() > 20);
+            // NOT EVERY ROW IS A PATH, which this check first assumed and the file disproved: seven
+            // rows read (global) or (regex .*), because a handler installed on every request and a
+            // pattern route are part of the surface and have no literal path. The assertion is what is
+            // actually true of a row -- it names something, and somebody has said what it does.
+            boolean shaped = true;
+            for (HttpRoutes.Route route : live)
+                shaped &= !route.path().isEmpty() && !route.kind().isEmpty();
+            check("every row names something and says what it does", shaped);
+            // REPORTED, NOT ASSERTED: both numbers are meant to move as routes go onto the bus and
+            // behind tickets, and a check that pinned them would fail on that work landing.
+            long open = live.stream().filter(HttpRoutes.Route::openWrite).count();
+            long distinctPaths = live.stream().map(HttpRoutes.Route::path).distinct().count();
+            System.out.println("  --   " + open + " of " + live.size()
+                               + " are unauthenticated writes, as the catalogue stands today");
+            System.out.println("  --   " + live.size() + " registration sites over " + distinctPaths
+                               + " distinct paths");
+        }
 
         System.out.println();
         System.out.println("HttpRoutesCheck: " + pass + " passed, " + fail + " failed");

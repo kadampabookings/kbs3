@@ -438,7 +438,6 @@ public final class KbsCliUiApplication extends Application {
      * with no way to tell.
      */
     private List<HttpRoutes.Route> routes = List.of();
-    private java.nio.file.Path routesFrom;
     private String routesProblem;
 
     /** The Endpoints panel's parts: the catalogue, who a run would go out as, and what it found. */
@@ -5308,27 +5307,38 @@ public final class KbsCliUiApplication extends Application {
      * look identical in a table and mean opposite things -- the first would be a server with nothing
      * on it, the second is this tool running somewhere that is not a checkout.
      */
+    /**
+     * The bundled catalogue, or the reason there is none to draw.
+     *
+     * <p>No path and no working directory: it is a resource of kbs-cli-application, so the tool reads
+     * its own copy and a window started from anywhere reads the same rows. What it cannot do is notice
+     * an edit -- see the note where this is called.
+     */
     private void readRoutes() {
-        java.nio.file.Path here = java.nio.file.Path.of("");
-        routesFrom = HttpRoutes.find(here);
-        if (routesFrom == null) {
-            routes = List.of();
-            routesProblem = "No " + HttpRoutes.CATALOGUE + " in " + here.toAbsolutePath()
-                            + " or above it. The catalogue is a document in the aggregate checkout,"
-                            + " not a resource in this tool's jar, so the window finds it only when it"
-                            + " is run from one.";
-            return;
-        }
         try {
-            routes = HttpRoutes.read(routesFrom);
-            routesProblem = routes.isEmpty() ? routesFrom + " holds no rows." : null;
+            routes = HttpRoutes.catalogue();
+            routesProblem = routes.isEmpty()
+                            ? HttpRoutes.CATALOGUE + " is bundled with this tool but holds no rows."
+                            : null;
         } catch (Exception unreadable) {
             routes = List.of();
-            routesProblem = routesFrom + " could not be read: " + unreadable;
+            routesProblem = problemWords(unreadable);
         }
     }
 
-    /** The rows the filter and the checkbox leave, and a count line that accounts for them. */
+    /**
+     * Why there is nothing to draw, in words that are never empty.
+     *
+     * <p>A MESSAGE IS NOT GUARANTEED: {@code getMessage()} is null on plenty of exceptions, and a null
+     * stored here reads as "no problem" by the time the list is drawn -- an empty table captioned
+     * "0 routes declared", which is the one outcome this whole branch exists to prevent. A class name
+     * is a poor sentence and a far better one than silence.
+     */
+    private String problemWords(Exception unreadable) {
+        String said = unreadable.getMessage();
+        return said == null || said.isBlank() ? unreadable.toString() : said;
+    }
+
     private void showRouteList() {
         if (routeList == null)
             return;
@@ -5360,16 +5370,17 @@ public final class KbsCliUiApplication extends Application {
                 said.append(". ");
             }
             said.append(routes.size()).append(" routes declared; ").append(open)
-                .append(" are reachable by anybody AND change stored data. Read from ")
-                .append(routesFrom.getFileName())
-                .append(", not from a server: this is what the catalogue SAYS, which is why nothing")
-                .append(" here is proof.");
+                .append(" are reachable by anybody AND change stored data. Read from the copy of ")
+                .append(HttpRoutes.CATALOGUE).append(" built into this tool, not from a server:")
+                .append(" this is what the catalogue SAYS, which is why nothing here is proof.");
         }
         routesCount.setText(said.toString());
-        // THE WHOLE PATH IS STILL REACHABLE, just not spent on three lines of a status line: which
-        // checkout answered matters exactly once, when somebody doubts the table.
-        routesCount.setTooltip(routesFrom == null ? null
-                               : new Tooltip(routesFrom.toAbsolutePath().toString()));
+        // WHERE TO GO TO CHANGE IT, and the one thing a built-in copy cannot promise. Spent on a
+        // tooltip rather than three lines of a status line, but spent: a reader who assumed this was
+        // today's file would be wrong in exactly the case that matters, a catalogue edited this morning.
+        routesCount.setTooltip(new Tooltip(
+            "Bundled with this tool, so these rows are as old as this build: an edit shows here once"
+            + " kbs-cli-application is rebuilt.\nEdited at " + HttpRoutes.SOURCE));
     }
 
     /**
@@ -10000,9 +10011,13 @@ public final class KbsCliUiApplication extends Application {
             return savedPanel;
         }
         if (PANEL_ROUTES.equals(tool)) {
-            // RE-READ ON EVERY OPEN, for the reason the field says: the catalogue is a document
-            // somebody edits, and a stale copy of it would be indistinguishable from a true one.
-            readRoutes();
+            // READ ONCE, not on every press. Until 2026-12-14 this re-read on each open, because the
+            // catalogue was a document in the checkout and could change under a window left open for
+            // an afternoon. It is a resource of this module now: the bytes are fixed when the tool is
+            // built, so reading them again would be ceremony implying a freshness the tool does not
+            // have. What replaces it is saying so on screen, not pretending otherwise.
+            if (routes.isEmpty() && routesProblem == null)
+                readRoutes();
             showRouteList();
             return routesPanel;
         }
