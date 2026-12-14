@@ -628,6 +628,19 @@ final class Icons {
         return icon(size, false, ink, BAN);
     }
 
+    /**
+     * The question mark in a circle: an explanation, not a verdict.
+     *
+     * <p>The same glyph {@link #undeclared} draws, and deliberately NOT the same method. That one takes
+     * an ink because its colour is the information — it says a row carries no judgement, in the verdict
+     * colour of the panel it sits on. This one is a tab's own marker and follows {@link Theme#INK} like
+     * every other chrome icon here, so it survives a theme flip; given a colour it would keep the light
+     * theme's ink on a dark tab strip.
+     */
+    static Node help(double size) {
+        return icon(size, false, CIRCLE_HELP);
+    }
+
     /** No row in the declaration at all. */
     static Node undeclared(double size, Color ink) {
         return icon(size, false, ink, CIRCLE_HELP);
