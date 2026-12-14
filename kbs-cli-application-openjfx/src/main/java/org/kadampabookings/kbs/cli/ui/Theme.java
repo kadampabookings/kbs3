@@ -6,6 +6,7 @@ import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.property.SimpleObjectProperty;
 import javafx.scene.Scene;
 import javafx.scene.paint.Color;
+import org.kadampabookings.kbs.cli.config.ServerEnvironment;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
@@ -66,20 +67,64 @@ final class Theme {
     record Syntax(Color keyword, Color entity, Color field, Color parameter, Color comment) {
     }
 
-    // On white: measured at 4.9:1 and better, as they were when they went in. The comment is the one
-    // meant to RECEDE — it is the only span here saying nothing about the query — so it is the quietest
-    // thing that still clears 4.5:1, rather than a fifth hue competing with the four.
+    // WHAT DECIDES THESE, learned on 2026-12-11 by getting it wrong three times in one afternoon.
+    //
+    // First: two roles may not share a hue. Classes were asked to be purple and the parameters
+    // already were -- 263° against 262° in this theme, a ONE DEGREE gap. Both legible, both well
+    // clear of 4.5:1, and the pane would have had two roles wearing one colour.
+    //
+    // Then, twice: hue alone does not separate small text, and LIGHTNESS is what the eye reads
+    // first at 12px. Purple classes (75%) against orange fields (67%) washed together at 112° of
+    // hue. Moving the keywords to that purple put 65% against the field's 67% and did it again.
+    // Both were reported from the real window; neither was caught by any ratio.
+    //
+    // So the keywords are blue and the parameters purple, which is where they began. The two that
+    // sit side by side in the model panel -- a field name and the class its foreign key points at
+    // -- are separated three ways: cool against warm, 134° of hue, and 55% lightness against 67%.
+    //
+    // The comment is the one meant to RECEDE -- the only span saying nothing about the query -- so
+    // it is the quietest thing that still clears 4.5:1, and grey here rather than a sixth hue.
     private static final Syntax LIGHT = new Syntax(
         Color.web("#0033B3"), Color.web("#008060"), Color.web("#9C5100"), Color.web("#6D28D9"),
         Color.web("#6A737D"));
 
-    // On the dark editor's #2b2b2b: the same ROLES, re-picked for the background rather than lightened
-    // mechanically — #0033B3 on #2b2b2b is 1.3:1, which is not a colour, it is a smudge. The comment is
-    // green here and grey there deliberately: each is what a reader of THAT theme already reads as a
-    // comment, and matching the convention beats matching the other theme's hue.
+    // On the dark editor's #2b2b2b: the same ROLES in the same hues as above, re-picked for this
+    // background rather than lightened mechanically -- #0033B3 on #2b2b2b is 1.3:1, which is not a
+    // colour, it is a smudge. The two themes agree about which role owns which hue, because a
+    // reader who learns the convention in one should not have to learn it again in the other.
+    //
+    // Measured here: keyword 4.80:1, class 6.95:1, field 7.31:1, parameter 6.93:1, comment 4.64:1.
+    //
+    // THE PARAMETER IS PINK HERE AND VIOLET IN THE LIGHT THEME, which is the one place the two
+    // disagree about a hue, and it is not an oversight. Asked for as "lighter"; on #2b2b2b lighter
+    // means more contrast (#C586C0 at 65% lightness and 5.09:1 became #FF92D0 at 79% and 6.93:1),
+    // and on white it means less. The light theme's equivalent of this move would be a deep rose,
+    // which is not lighter at all, so it keeps the violet it can actually read. It stays 62° from
+    // the field orange and 12 points of lightness above it, the other way round from the classes.
+    //
+    // THE EDITOR DOES NOT PAINT A THIN STROKE AT FULL STRENGTH, and a measurement of a colour is
+    // not a measurement of what lands on screen. Sampled from a screenshot of the real window while
+    // the class names were still regular weight: the teal painted #4CC7AE in the domain panel
+    // (6.80:1, 7% of its pixels reaching the exact hex) and #46AC98 in the editor (5.13:1, one pixel
+    // in two thousand), while the bold keywords in the same line landed on #C586C0 exactly. Every
+    // coloured span is bold now for that reason -- see DqlSyntaxDecorator -- so these ratios are
+    // roughly what the editor delivers. They would not be again for anything drawn at regular
+    // weight, which is worth remembering before the next span is added.
+    //
+    // THE COMMENT IS GREY HERE TOO, as of 2026-12-12. It was green -- the convention's #6A9955, then
+    // #71A05C once that was measured on this background rather than the convention's #1E1E1E and
+    // found at 4.25:1. Green was never the point: the LIGHT theme has always said what the comment is
+    // for in its own note above -- "the quietest thing that still clears 4.5:1, and grey here rather
+    // than a sixth hue" -- and the dark theme was quietly keeping a sixth hue for the one span that
+    // says nothing about the query. Asked about by Bruno, who had the light theme's grey on screen
+    // beside this green.
+    //
+    // #949494 is the QUIETEST grey that matches the green it replaces: 4.67:1 against the green's
+    // 4.64:1, so nothing became louder in the swap. The two themes now agree about the comment as
+    // they agree about every other role.
     private static final Syntax NIGHT = new Syntax(
-        Color.web("#569CD6"), Color.web("#4EC9B0"), Color.web("#DCB67A"), Color.web("#C586C0"),
-        Color.web("#6A9955"));
+        Color.web("#569CD6"), Color.web("#4EC9B0"), Color.web("#FFA657"), Color.web("#FF92D0"),
+        Color.web("#949494"));
 
     private Theme() {
     }
@@ -94,7 +139,18 @@ final class Theme {
      * what made it look like a font problem rather than a missing default.
      */
     static Color plain() {
-        return DARK.get() ? Color.web("#BBBBBB") : Color.web("#1F1F1F");
+        // WHITE, because this is the only span left that cannot buy contrast with weight. Every
+        // coloured one is bold now, which is what lets a thin stroke reach its own colour; the
+        // uncoloured text is regular by design -- it is what a comma, a bracket, a number and an
+        // identifier the model does not know are drawn in -- so what it loses to antialiasing it
+        // has to be given up front.
+        //
+        // The ladder this climbed, each step measured and each one still too dim in the window:
+        // #BBBBBB at 7.38:1 painted `count(1)` in #898989 to #A3A3A3, the faintest thing on screen;
+        // #DCDCDC at 10.33:1; #F0F0F0 at 12.42:1. #FFFFFF is 14.16:1 and leaves nothing above it,
+        // which is the right way round -- a default that cannot be emphasised should not be
+        // competing with one that can.
+        return DARK.get() ? Color.WHITE : Color.web("#1F1F1F");
     }
 
     static Syntax syntax() {
@@ -162,6 +218,19 @@ final class Theme {
      * <p>Not {@link #problemBackground}, which is a badge fill meant to carry white. These sit on the
      * table's own background — white, or #2b2b2b in the dark — so they are picked against that instead,
      * and clear 6:1 on each.
+     *
+     * <h3>It sits close to the field amber, and that was left alone deliberately</h3>
+     *
+     * <p>Measured: #F87171 is 168° of hue and 16 points of lightness from the class teal, which is why
+     * a refused CLASS name reads instantly — but only 28° and 3.7 points from the field amber #FFA657,
+     * the closest pair in the palette and the one now side by side in the field table and the
+     * statement pane. Moving the red is not available: the parameter pink is 34° the other way, so
+     * opening one gap closes the other.
+     *
+     * <p>A strike-through on refused names was built for exactly this and REMOVED on 2026-12-11:
+     * Bruno tried it in the window and found it less readable, not more. The colour alone is the
+     * decision, taken with the measurement in front of us. Do not re-propose the line through the
+     * word; if the pair ever does prove too close to read, the thing to reach for is something else.
      */
     static Color badMark() {
         return DARK.get() ? Color.web("#F87171") : Color.web("#B3261E");
@@ -224,6 +293,36 @@ final class Theme {
         return Color.web(muted());
     }
 
+    /**
+     * The fill behind a cell holding a change nobody has sent yet.
+     *
+     * <p>A WASH for {@link #problemRow}'s reason — it sits under ink the cell already has, which here
+     * carries its own meaning (teal for an identity, plain for a value), so the colour of a changed
+     * cell must not be the colour of what is in it.
+     *
+     * <p>AMBER rather than red or green, because waiting is neither. Red would say the edit is wrong
+     * and green would say it is done, and the one thing this state means is that the server has not
+     * been told. It is the same hue the field headers take, which is the window's colour for "this is
+     * a field", and a pending cell is a field about to be written.
+     */
+    static String pendingCell() {
+        return DARK.get() ? "#453613" : "#FBEFCB";
+    }
+
+    /**
+     * A colour as CSS writes it, for the inline styles this window is built from.
+     *
+     * <p>Every style here is a string assembled at paint time, and the colours are {@link Color}
+     * objects; without this each caller writes the hex twice, once as a Color and once as a literal,
+     * and the two drift.
+     */
+    static String css(Color colour) {
+        return String.format("#%02X%02X%02X",
+            Math.round(colour.getRed() * 255),
+            Math.round(colour.getGreen() * 255),
+            Math.round(colour.getBlue() * 255));
+    }
+
     /** The hairline above the result bar and down the side of the tool bar. */
     static String hairline() {
         return DARK.get() ? "#282828" : "#d0d0d0";
@@ -244,6 +343,23 @@ final class Theme {
      */
     static String toolSelected() {
         return DARK.get() ? "#4A6B8A" : "#C3D9F0";
+    }
+
+    /**
+     * Ink on {@link #toolSelected}, stated rather than inherited.
+     *
+     * <p>The tool bar can leave this alone: its buttons carry GLYPHS, and a shape on a tinted square
+     * reads at a contrast a word does not. These are words. Dark mode's ordinary #BBBBBB on the
+     * #4A6B8A of a pressed toggle measures 2.91:1 — under the 4.5:1 WCAG AA asks of body text, and
+     * "Pinned" is text the operator reads rather than a shape they recognise. White on that same tint
+     * is 5.58:1; #333333 on the light theme's #C3D9F0 is 8.73:1.
+     *
+     * <p>Which is also why the pressed state is painted at all here: Modena derives it from
+     * {@code -fx-base} and lands within a few percent of the bar behind it, so three toggles side by
+     * side said nothing about which of them was on. The same failure as the tool bar's, with words.
+     */
+    static String toolSelectedInk() {
+        return DARK.get() ? "#FFFFFF" : "#333333";
     }
 
     /**
@@ -272,6 +388,115 @@ final class Theme {
      */
     static String muted() {
         return DARK.get() ? "#a6acb2" : "#555555";
+    }
+
+    /**
+     * The frame around the pad, saying which kind of server a statement would be sent to.
+     *
+     * <h3>Chosen so the two states differ WITHOUT their hue</h3>
+     *
+     * <p>The obvious pair — the app's own success green and problem red — measured 1.27:1 apart in
+     * light and <b>1.00:1 in dark</b>: identical luminance, so stripped of hue the two frames are the
+     * same picture. Red and green is already the worst available axis, a red-green deficiency being
+     * the common one and carried by roughly one man in twelve. A pair that also matched in brightness
+     * would have left nothing at all.
+     *
+     * <p>These are 1.98:1 apart in light and 2.10:1 in dark, each still 3.30:1 or better against the
+     * pad it surrounds, where 3:1 is the bar for something that is not text. Production also draws
+     * THICKER — see {@link #serverFrameWidth} — which is a channel that survives any colour vision at
+     * all, and the server label says the word, which survives a monochrome screen.
+     *
+     * <p>Three channels for one fact is not belt and braces here. The fact is which database a write
+     * lands in.
+     */
+    static String serverFrame(ServerEnvironment environment) {
+        return switch (environment) {
+            case PRODUCTION -> DARK.get() ? "#E53935" : "#B3261E";
+            case STAGING -> DARK.get() ? "#81C784" : "#43A047";
+            case LOCAL -> DARK.get() ? "#7AA7E0" : "#1D4ED8";
+            case UNKNOWN -> hairline();
+        };
+    }
+
+    /**
+     * The wash over the whole pad -- the caller row, the editor's surround and the Run/Analyze row --
+     * so the environment is ambient rather than a detail at one edge.
+     *
+     * <h3>Twelve per cent, and the ceiling is text</h3>
+     *
+     * <p>Derived from {@link #serverFrame} rather than stated, so the wash and the band cannot drift
+     * into two different reds. Expressed with an alpha so it composites over whatever the theme puts
+     * behind it, instead of assuming a panel colour that a later theme change would falsify silently.
+     *
+     * <p>The alpha is set by the dimmest text standing on it. The dark panel's muted ink measures
+     * 4.63:1 on #3c3f41 -- already within a tenth of the 4.5:1 WCAG asks of body text -- so a wash
+     * strong enough to be obvious takes it under: at 12% the caret line would read 4.36:1 in the
+     * production wash and 3.73:1 in the staging one. That is why {@link #mutedOnServerPanel} exists,
+     * and the pair is measured together: 12% with that lifted ink is 4.55:1 at worst.
+     *
+     * <h3>What this channel does NOT carry</h3>
+     *
+     * <p>A wash is a HUE shift at nearly equal luminance -- 1.06:1 for production against the bare
+     * panel -- so to a reader who cannot separate the hues it is not there at all. That is deliberate
+     * and it is why it was added to the band and the word rather than instead of them. Making it
+     * carry its own weight would mean a luminance step big enough to drag every control on the pad
+     * with it.
+     */
+    static String serverPanel(ServerEnvironment environment) {
+        if (environment == ServerEnvironment.UNKNOWN)
+            return "transparent";
+        Color c = Color.web(serverFrame(environment));
+        return String.format("rgba(%d, %d, %d, 0.12)",
+            Math.round(c.getRed() * 255), Math.round(c.getGreen() * 255), Math.round(c.getBlue() * 255));
+    }
+
+    /**
+     * The muted ink for text standing on a washed pad -- in practice the caret line.
+     *
+     * <p>Lifted in the dark theme only, where {@link #muted}'s #a6acb2 is 4.63:1 on the bare panel and
+     * falls to 3.73:1 under the staging wash. #B8BEC4 holds 4.55:1 across all three washes AND on the
+     * bare panel, so one value serves whether the pad is washed or not and nothing flickers as the
+     * server changes. The light theme needs no lift: #555555 is 5.58:1 at worst under a wash.
+     */
+    static String mutedOnServerPanel() {
+        return DARK.get() ? "#B8BEC4" : muted();
+    }
+
+    /** Production draws thicker, so the difference survives a reader who cannot see the colour. */
+    /**
+     * The FILL of a button that commits to this server, as opposed to the hairline that frames it.
+     *
+     * <p>A frame colour and a fill colour cannot be the same value. A frame is seen against the
+     * window's own background and is tuned for that; a fill has white text on it and must carry that
+     * text. {@link #serverFrame}'s staging green is {@code #81C784} in the dark theme and
+     * {@code #43A047} in the light one — measured against a panel, where they are right, and 2.1:1
+     * and 3.3:1 against white, where they are not. So this is a separate scale, measured for the job
+     * it does: every value here carries {@link #serverFillInk} at 4.5:1 or better.
+     *
+     * <p>It does not change with the theme, and that is deliberate rather than an omission. The
+     * contrast that matters is between the fill and the word printed on it, and both travel together;
+     * swinging the fill lighter in dark mode, as the frame does, would only put the pair back under
+     * the ratio this exists to hold.
+     *
+     * <p>Null for a server nobody has named — an unstyled button, since there is nothing to say.
+     */
+    static String serverFill(ServerEnvironment environment) {
+        return switch (environment) {
+            // The ratios are the ones CellEditingCheck measures, not ones estimated here.
+            case PRODUCTION -> "#B3261E"; // 6.54:1 on white
+            case STAGING -> "#2E7D32";    // 5.13:1 — NOT #43A047, which measures 3.30:1 and fails
+            case LOCAL -> "#1D4ED8";      // 6.70:1
+            case UNKNOWN -> null;
+        };
+    }
+
+    /** What is written ON that fill. Stated, never inherited: see {@link #serverFill}. */
+    static String serverFillInk() {
+        return "#FFFFFF";
+    }
+
+    static double serverFrameWidth(ServerEnvironment environment) {
+        return environment.dangerous() ? 3 : environment == ServerEnvironment.UNKNOWN ? 1 : 1.5;
     }
 
     /**

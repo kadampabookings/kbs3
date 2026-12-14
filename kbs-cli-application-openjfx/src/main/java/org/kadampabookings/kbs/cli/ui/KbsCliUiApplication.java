@@ -1,5 +1,9 @@
 package org.kadampabookings.kbs.cli.ui;
 
+import org.kadampabookings.kbs.cli.writescope.WriteSweep;
+import org.kadampabookings.kbs.cli.writescope.RollbackProof;
+import org.kadampabookings.kbs.cli.writescope.WriteProbe;
+import org.kadampabookings.kbs.cli.writescope.WriteProbeFactory;
 import org.kadampabookings.kbs.cli.writescope.WriteSweepRunner;
 import org.kadampabookings.kbs.cli.writescope.CallerOwnPerson;
 import org.kadampabookings.kbs.cli.writescope.WriteShapes;
@@ -17,7 +21,6 @@ import dev.webfx.stack.db.query.cli.DqlSubmitRunner;
 import dev.webfx.stack.db.query.cli.QueryParameters;
 import dev.webfx.stack.db.query.cli.ResultOrigin;
 import dev.webfx.stack.db.query.cli.ResultRules;
-import dev.webfx.stack.db.query.cli.ResultPrinter;
 import dev.webfx.stack.db.query.cli.Scratchpad;
 import dev.webfx.stack.db.query.cli.ServerEndpoint;
 import dev.webfx.stack.db.query.cli.ServerHistory;
@@ -31,6 +34,10 @@ import dev.webfx.stack.db.query.cli.DomainModelDescription;
 import dev.webfx.stack.orm.domainmodel.DomainClass;
 import dev.webfx.stack.orm.domainmodel.DomainField;
 import org.kadampabookings.kbs.cli.analyze.DqlAnalyze;
+import dev.webfx.stack.db.query.cli.BusCallRunner;
+import org.kadampabookings.kbs.cli.readscope.ColumnRules;
+import org.kadampabookings.kbs.cli.readscope.Endpoints;
+import org.kadampabookings.kbs.cli.writescope.WriteColumnRules;
 import org.kadampabookings.kbs.cli.readscope.Invariant;
 import org.kadampabookings.kbs.cli.readscope.Probe;
 import org.kadampabookings.kbs.cli.readscope.Probes;
@@ -44,6 +51,8 @@ import org.kadampabookings.kbs.cli.readscope.FieldSweepRunner;
 import org.kadampabookings.kbs.cli.readscope.SweepCensus;
 import org.kadampabookings.kbs.cli.readscope.VisibilityDeclaration;
 import org.kadampabookings.kbs.cli.config.KbsDataSource;
+import org.kadampabookings.kbs.cli.config.ServerEnvironment;
+import org.kadampabookings.kbs.cli.config.StatementHistory;
 import javafx.animation.Animation;
 import javafx.animation.Interpolator;
 import javafx.animation.PauseTransition;
@@ -75,11 +84,16 @@ import javafx.scene.control.Tooltip;
 import javafx.scene.control.SplitPane;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.Region;
+import javafx.scene.layout.StackPane;
 import javafx.scene.layout.FlowPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
 import javafx.scene.control.SelectionMode;
+import javafx.scene.control.TreeItem;
+import javafx.scene.control.TreeTableCell;
+import javafx.scene.control.TreeTableColumn;
+import javafx.scene.control.TreeTableView;
 import javafx.scene.input.Clipboard;
 import javafx.scene.input.ClipboardContent;
 import javafx.stage.Stage;
@@ -87,6 +101,8 @@ import javafx.util.Duration;
 import javafx.util.StringConverter;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 
 /**
@@ -158,6 +174,89 @@ public final class KbsCliUiApplication extends Application {
 
     /** Whether the next statement is asked with NO session at all. Volatile for the query thread. */
     private volatile boolean anonymousCaller;
+
+    /**
+     * The band around the pad, carrying the colour of the server a statement would be sent to.
+     *
+     * <p>A container rather than a border on the editor, for the reason given where it is built: a
+     * tight saturated frame on a text input reads as "invalid input", which is a meaning this window
+     * already spends red on.
+     */
+    private StackPane serverBand;
+
+    /** The pad itself -- caller row, editor, buttons -- which takes the wash of the server's kind. */
+    private VBox serverPanel;
+
+    /**
+     * What has been run, kept on disk.
+     *
+     * <p>It holds the values bound to those statements, which are real people's ids and emails --
+     * see {@link StatementHistory} for the decision that put them there and what pays for it.
+     */
+    private final StatementHistory statementHistory = new StatementHistory(Path.of("conf"));
+
+    /**
+     * The statements kept on purpose, in a file of their own.
+     *
+     * <p>A separate file rather than a flag on a history row, because the two have opposite
+     * lifetimes: the history forgets at a cap and is cleared wholesale, and a favourite has to
+     * survive both or it is not kept at all. It is the same class over the same format -- a second
+     * implementation of a file holding people's ids would be a second chance to get owner-only
+     * permissions, atomic publishing and the version guard wrong.
+     */
+    private final StatementHistory savedStatements =
+        new StatementHistory(Path.of("conf"), "saved-statements.tsv");
+
+    private final ListView<StatementHistory.Entry> historyList = new ListView<>();
+    private final ListView<StatementHistory.Entry> savedList = new ListView<>();
+
+    private final Label historyNote = new Label();
+    private final Label savedNote = new Label();
+    private final TextField historyFilter = new TextField();
+    private final TextField savedFilter = new TextField();
+    private final ToggleButton historyReads = new ToggleButton("Reads");
+    private final ToggleButton historyWrites = new ToggleButton("Writes");
+    private final ToggleButton savedReads = new ToggleButton("Reads");
+    private final ToggleButton savedWrites = new ToggleButton("Writes");
+    private Rows historyRows;
+    private Rows savedRows;
+
+    /**
+     * What the Favourites hold, as {@link StatementHistory.Entry#askKey} keys.
+     *
+     * <p>So a History row can draw its star without reading a file. updateItem runs on every scroll
+     * tick, and a load() per row per tick would make the panel's smoothness depend on how many
+     * statements somebody had kept.
+     */
+    private final java.util.Set<String> savedKeys = new java.util.HashSet<>();
+
+    /**
+     * Which statements this panel calls reads, memoised by their text.
+     *
+     * <p>Parsed, not matched by keyword — {@link StatementShape} runs the server's own compiler. Kept
+     * because the filter re-reads the whole list on every keystroke, and a thousand parses per
+     * character typed is a different panel from the one this is meant to be. The text is the key
+     * because the text is all the verb depends on.
+     */
+    private final java.util.Map<String, Boolean> historyReadness = new java.util.HashMap<>();
+
+    private final ListView<StatementHistory.Entry> classHistoryList = new ListView<>();
+    private final ListView<StatementHistory.Entry> classSavedList = new ListView<>();
+    private final Label classHistoryNote = new Label();
+    private final Label classSavedNote = new Label();
+    private Rows classHistoryRows, classSavedRows;
+    private javafx.scene.control.Tab classSavedTab, classHistoryTab;
+    private javafx.scene.Node classSavedPanel, classHistoryPanel;
+    private javafx.scene.Node historyPanel;
+    private javafx.scene.Node savedPanel;
+
+    /**
+     * Says which KIND of server everything here would be sent to -- the word beside the server box.
+     *
+     * <p>A field rather than a local because the word changes: it is the part of the server mark that
+     * does not depend on seeing a colour, so it is the part that has to be kept current.
+     */
+    private Label serverLabel;
 
     private final DqlEditor statementBox = new DqlEditor(KbsDataSource.ID,
         "select name,country.name from Organization order by name limit 20");
@@ -246,9 +345,37 @@ public final class KbsCliUiApplication extends Application {
 
     /** The fourth view: the sweep, its diff and the census behind both. */
     private final ToggleButton sweepTool = new ToggleButton();
+    /** The rail's Endpoints tool: the calls this tool may make that are not statements. */
+    private final ToggleButton endpointsTool = new ToggleButton();
+
+    /** The History tool: what has been run, by whom, against which server. */
+    private final ToggleButton historyTool = new ToggleButton();
+    private final ToggleButton savedTool = new ToggleButton();
 
     /** The write panel's own controls. The census is not here yet; the shapes are. */
-    private final ToggleButton writeTool = new ToggleButton();
+    /**
+     * Read and write scope, in one view with a tab each.
+     *
+     * <p>They were two tools on the rail, which said they were two kinds of thing. They are one kind
+     * asked twice -- curated cases, each carrying the same {@code Coverage} and each judged against a
+     * declared expectation -- and the rail said so by putting a flask next to a magnifying glass.
+     *
+     * <p>The remembered panel name doubles as the remembered tab: a layout saved as "write" opens this
+     * view on the Write tab, so nothing had to be added to the saved layout and nothing saved by an
+     * older build opens on the wrong thing.
+     */
+    private javafx.scene.control.TabPane scopeTabs;
+
+    /**
+     * The two sweeps, in one view with a tab each — the same arrangement as {@link #scopeTabs} and for
+     * the same reason: one question asked of reads and of writes.
+     *
+     * <p>The write half did not exist in this window until 2026-12-11. Everything it does was in the
+     * command line's {@code write-sweep}, where it was reachable only by someone who already knew the
+     * flags, and the rollback demonstration that licenses it now runs from shared code rather than
+     * from a copy living next to the command.
+     */
+    private javafx.scene.control.TabPane sweepTabs;
     private final ComboBox<String> writeCaller = new ComboBox<>();
     private final TextField writeOtherPerson = new TextField();
     private final TextField writeOtherAttendance = new TextField();
@@ -260,6 +387,17 @@ public final class KbsCliUiApplication extends Application {
     private final Label writeProgress = new Label();
     private final ListView<String> writeResults = new ListView<>();
 
+    // The write sweep's own controls. It shares the shapes' caller machinery and nothing else: the
+    // shapes ask ten named questions, this asks every class in the model the same one.
+    private final ComboBox<String> writeSweepCaller = new ComboBox<>();
+    private final Button writeSweepRun = new Button();
+    private final Label writeSweepPlan = new Label();
+    private final Label writeSweepRefusal = new Label();
+    private final Label writeSweepProgress = new Label();
+    private final javafx.scene.control.ProgressBar writeSweepBar =
+        new javafx.scene.control.ProgressBar(0);
+    private final ListView<String> writeSweepResults = new ListView<>();
+
     /** The panel's own way out, in its top bar. The tool button is how it comes back. */
     private final Button hideBrowser = new Button();
 
@@ -268,6 +406,10 @@ public final class KbsCliUiApplication extends Application {
 
     /** What the Domain panel calls itself once the model is loaded and the classes counted. */
     private String domainTitle = "Domain";
+    /** The class filter's two inputs and the full list, so a repaint elsewhere can re-apply them. */
+    private TextField classFilter;
+    private javafx.scene.control.CheckBox onlyReadable;
+    private List<DomainClass> allClasses = List.of();
 
     /** The panel's header, which names whichever tool is open. */
     private final Label panelTitle = new Label();
@@ -276,7 +418,17 @@ public final class KbsCliUiApplication extends Application {
     private final BorderPane panelHolder = new BorderPane();
 
     /** The two views, built once each and swapped in and out of the holder. */
-    private javafx.scene.Node domainPanel, settingsPanel, probesPanel, sweepPanel, writePanel;
+    private javafx.scene.Node domainPanel, settingsPanel, probesPanel, sweepPanel, writePanel,
+                              writeSweepPanel, endpointsPanel;
+
+    /** The Endpoints panel's parts: the allow-list, who a run would go out as, and what it found. */
+    private ListView<Endpoints.Declared> endpointList;
+    private final javafx.scene.control.CheckBox endpointsAll = new javafx.scene.control.CheckBox();
+    private Label endpointsCount;
+    private ListView<String[]> endpointChecks;
+    private Label endpointsCaller, endpointsProgress, endpointsNote;
+    private final Button endpointsRun = new Button("Run checks");
+    private final Button endpointsCall = new Button("Call…");
 
     /** Read once, written at several different moments — see {@link WindowLayout#saveDarkMode}. */
     private final WindowLayout layout = new WindowLayout(Path.of("conf"));
@@ -484,6 +636,142 @@ public final class KbsCliUiApplication extends Application {
      * answers is either interesting today or it is not.
      */
     private final ToggleButton showStatement = new ToggleButton("Statement");
+
+    /** Which shape an answer is being drawn in. */
+    private enum ResultShape { TREE, TABLE }
+
+    /**
+     * One answer, three shapes: the graph, the table a client draws from the rows, and the columns the
+     * server actually sent.
+     *
+     * <p>TWO TOGGLES BECAME THREE SEGMENTS, because two toggles could not name the third state. Tree
+     * and Raw were independent switches over a mode that is not independent — an answer is drawn as
+     * exactly one of these at a time — so the pair said so by going dead: Raw disabled itself whenever
+     * the tree was up, there being no grid underneath for it to re-read. That left "the table a client
+     * draws", the ordinary state this window spends its life in, as the thing you reached by switching
+     * Tree OFF rather than something with a name you could point at. Here all three are named, the one
+     * you are in is lit, and graph to raw columns is one click instead of two.
+     *
+     * <p>Raw is worth its segment for the reason it was built: two answers to two questions — what the
+     * server SENT, and what a client MAKES of it — and the gap between them is where a mapping bug
+     * lives. One was reachable only when the other failed, until a disagreement about which compilation
+     * to map against drew blanks for every expression field reaching through a foreign key. Comparing
+     * the two is how that was found; this is that comparison, on demand, from rows already in hand.
+     *
+     * <p>RAW IS NOT A SEGMENT, which is the second thing this control learnt. It went in as a third
+     * one, and that made it look like a third shape. It is not. Shape — graph or grid — always
+     * applies; "which grid" can only be asked OF a grid, and the entities are identical on both
+     * readings, so under the tree the question has no meaning at all. It is also the rarest control
+     * in this bar by some distance. It now lives on the table it re-reads: see {@link
+     * #rawReadingItem}, which also says what that costs.
+     *
+     * <p>Which segment is offered is per tab, because it describes the answer and not the operator:
+     * an answer with no entities behind it cannot be walked, and Tree says so by going dead. The glyph
+     * is in {@link Icons#table}.
+     */
+    private final ToggleButton treeShape = new ToggleButton("Tree");
+
+    private final ToggleButton tableShape = new ToggleButton("Table");
+
+    /**
+     * Raw reading, on the table it re-reads rather than on the bar.
+     *
+     * <p>IT ASKS A DIFFERENT QUESTION FROM THE SEGMENTS. They choose a shape — graph or grid — and that
+     * choice always applies. This chooses WHICH GRID, which is a question only a grid can be asked: the
+     * entities are identical on both readings, so under the tree it means nothing at all. As a third
+     * segment it had to sit there looking available while being about something else, and it is the
+     * rarest thing in the bar by some distance.
+     *
+     * <p>A CheckMenuItem rather than a plain one, because this is a state and not a command: the tick
+     * says which reading is on screen, the same job the pressed segment does for shape.
+     *
+     * <p>The cost is discoverability, and it is a real cost: a right-click menu is invisible until you
+     * try it. Two things carry it. The bar's note already names the reading on screen in words ("as a
+     * client draws them" / "raw result set"), so the state is never hidden even when its control is;
+     * and the Table segment's tooltip says where to find it.
+     */
+    private final javafx.scene.control.CheckMenuItem rawReadingItem =
+        new javafx.scene.control.CheckMenuItem("Raw reading");
+
+    /**
+     * The menu every result table carries. ONE instance, shared by every tab.
+     *
+     * <p>Shared because only one tab is on screen at a time and the tick describes whatever is in
+     * front: a menu per tab would be N copies of one piece of state, and syncShapes would have to find
+     * the right copy instead of setting the only one.
+     */
+    private final javafx.scene.control.ContextMenu tableMenu =
+        new javafx.scene.control.ContextMenu(rawReadingItem);
+
+    /**
+     * The ink each segment's glyph is drawn in — one property per segment, because they differ.
+     *
+     * <p>A glyph bound to {@link Theme#INK} like every other icon in this window would be the wrong
+     * colour on exactly one segment: the chosen one, whose words switch to {@code toolSelectedInk} for
+     * contrast against the fill. Two inks inside one button is the kind of thing nobody reports and
+     * everybody sees.
+     */
+    private final javafx.beans.property.ObjectProperty<javafx.scene.paint.Color> treeInk =
+        new javafx.beans.property.SimpleObjectProperty<>(javafx.scene.paint.Color.BLACK);
+
+    private final javafx.beans.property.ObjectProperty<javafx.scene.paint.Color> tableInk =
+        new javafx.beans.property.SimpleObjectProperty<>(javafx.scene.paint.Color.BLACK);
+
+    /** The three segments joined into one control, built by {@link #buildShapeChoice}. */
+    private HBox shapeChoice;
+
+    /**
+     * Whether a new answer opens as the tree, remembered across answers and across restarts.
+     *
+     * <p>Somebody walking a graph is not walking one row of one answer: they run a statement, open
+     * what it returned, change the statement and run it again. Dropping back to the grid each time
+     * would make the tree something you re-open rather than something you are IN -- the same argument
+     * the raw reading's preference is written down for, and the same place it is written.
+     */
+    private boolean preferExplorer;
+
+    /**
+     * Whether the operator's statement claims a DQL runtime, which changes what the SERVER does.
+     *
+     * <p>The other half of the Raw toggle's question, and not the same half. Raw chooses how rows
+     * already fetched are read; this chooses what is asked for. Off — the default and the truth about
+     * this tool — the server compiles an expression field into the SQL. On, it sends back the terminals
+     * the field is made of and expects the client to assemble them, which is what a Java client with a
+     * live domain model does and what a React client does not.
+     *
+     * <p>It sits on the caller row rather than the result bar because it belongs to the question, like
+     * the caller does: both change what is sent, and both make the answer a different answer rather
+     * than the same answer shown differently.
+     */
+    private final ToggleButton dqlRuntime = new ToggleButton("DQL runtime");
+
+    /**
+     * {@link #dqlRuntime}'s value, where a run can read it.
+     *
+     * <p>Volatile and a plain field rather than the button's property: a run reads this from a
+     * background thread, and a JavaFX property is not safe to read there. Read ONCE per run, into a
+     * local, so that the runner and the table built from its rows cannot be handed different answers
+     * by an operator who pressed the button while the statement was in flight — which is the exact
+     * disagreement DqlRunner's javadoc warns this flag can cause.
+     */
+    private volatile boolean useDqlRuntime;
+
+    /**
+     * Which reading a NEW answer opens with — remembered across runs and across restarts.
+     *
+     * <p>So the control is two things, and they are not in conflict. Which reading is on screen is a
+     * fact about a TAB: an aggregate has no drawn reading at all, and a window-wide flag claiming
+     * otherwise would be a flag that lies about half the tabs. Which reading a new answer opens with is
+     * a fact about the OPERATOR, and it survives the tab, the run and the window — because somebody
+     * comparing what the server sent against what a client makes of it is not asking that of one
+     * statement, and having to press Raw again on every result would make the comparison cost more than
+     * the bug it finds.
+     *
+     * <p>Set only by the toggle, never by an answer arriving. An aggregate comes back as the raw
+     * reading because it has no other; letting that write the preference would mean one count(1) turned
+     * the whole window raw.
+     */
+    private boolean preferRawReading;
     private final Button analyze = new Button("Analyze");
 
     /**
@@ -525,6 +813,35 @@ public final class KbsCliUiApplication extends Application {
         final javafx.scene.control.TextArea planView = new javafx.scene.control.TextArea();
 
         /**
+         * The entities the rows were drawn from, or null for an answer with none.
+         *
+         * <p>Held by the TAB and not by the window: a second tab is a second answer, with its own store
+         * behind it, and an explorer reading whichever store ran last would show one answer's objects
+         * under another's rows.
+         */
+        java.util.List<dev.webfx.stack.db.query.cli.DqlEntityTree.Node> entities;
+
+        /** The same objects as a graph, built lazily as the operator opens it. */
+        final TreeTableView<dev.webfx.stack.db.query.cli.DqlEntityTree.Node> explorer = new TreeTableView<>();
+
+        /**
+         * Send the pending changes, and drop them — <b>shown only while there are some</b>.
+         *
+         * <p>A bar that was always there would be two controls permanently offering to do nothing, and
+         * this window's grids are read far more often than they are written to. Appearing is how the
+         * tool says a change is being held: the state and its controls arrive together, so there is no
+         * moment where something is waiting and nothing on screen says so.
+         *
+         * <p>BELOW THE CENTRE, so it belongs to the grid and the graph equally. A change made in
+         * either is the same change to the same object, and a strip inside one of them would have
+         * claimed otherwise.
+         */
+        final javafx.scene.control.Button saveEdits = new javafx.scene.control.Button("Save…");
+        final javafx.scene.control.Button cancelEdits = new javafx.scene.control.Button("Cancel");
+        final Label editNote = new Label();
+        private final javafx.scene.layout.HBox editStrip = new javafx.scene.layout.HBox(10);
+
+        /**
          * The SQL, in an area of its own — <b>wrapped</b>, unlike the plan below it.
          *
          * <p>They are different kinds of text and want opposite treatment. A plan's indentation IS its
@@ -550,6 +867,36 @@ public final class KbsCliUiApplication extends Application {
          */
         final javafx.scene.control.TextArea statementView = new javafx.scene.control.TextArea();
 
+        /**
+         * The identity line, kept OUT of the coloured statement.
+         *
+         * <p>"anonymous — a signed-out visitor · wss://…" is prose, and prose fed to a DQL decorator is
+         * lexed as DQL: a host name becomes a path of identifiers, "no session" becomes two unknown
+         * words. Worse, this is the line the whole window is arranged around — a result read as
+         * somebody else's is the failure it exists to prevent — and it should not be made to look like
+         * part of the query it labels.
+         */
+        final Label statementWho = new Label();
+
+        /**
+         * The statement itself, in the same control as the pad and the probe preview.
+         *
+         * <p>What a result came from IS DQL, and the class and field names in it are the thing being
+         * read — which class, which hop, which column. Plain text was the one place left in this window
+         * where a statement was shown without the colours that make it legible.
+         *
+         * <p><b>No refusal red here, deliberately.</b> The editor's red is a PREDICTION: this caller
+         * will be refused that name. A result tab has the answer underneath it, so red over a statement
+         * that returned eighteen hundred rows would contradict the rows. The decorator's refusal
+         * predicates are therefore left at their default of "never", which is what makes this syntax
+         * colouring and not a verdict.
+         */
+        final DqlEditor statementCode = new DqlEditor(KbsDataSource.ID, "");
+
+        /** The identity over the statement, whichever form the statement takes. */
+        private final javafx.scene.layout.VBox statementStrip =
+            new javafx.scene.layout.VBox(statementWho);
+
         private final BorderPane planPane;
         private final BorderPane holder = new BorderPane();
 
@@ -559,8 +906,29 @@ public final class KbsCliUiApplication extends Application {
         /** The rows on screen, kept so that Copy sends exactly what is being looked at. */
         Result shown;
 
+        /**
+         * The same rows rendered the other way, or null when there is only one way to render them.
+         *
+         * <p>Per tab and not window-wide, unlike Statement and Pin: those answer a question about how
+         * the operator wants to work, and this one is a property of the answer being looked at. A tab
+         * holding an aggregate has no second reading at all, so a window-wide flag would claim one.
+         */
+        Result alternate;
+
+        /**
+         * What the status bar puts after the note -- the statement's index and its bound values.
+         *
+         * <p>Kept because the toggle rewrites the note and must not drop the rest: a bar reading "10
+         * rows, raw result set" where it used to echo $1=1963 would quietly stop saying what produced
+         * the rows, which is the one thing this window exists to keep saying.
+         */
+        String noteSuffix = "";
+
         /** Whether this tab is showing a plan rather than rows, which decides what Copy means. */
         boolean planShown;
+
+        /** Whether the graph is on screen in place of the grid. */
+        boolean treeShown;
 
         /** What the status bar says while this tab is the one in front. */
         String message = "";
@@ -731,6 +1099,28 @@ public final class KbsCliUiApplication extends Application {
             // content needs and the policy scales them together to fill the width.
             table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_ALL_COLUMNS);
             table.getSelectionModel().setSelectionMode(SelectionMode.MULTIPLE);
+            // SAVE READS "Save…", because it opens a dialog rather than sending. The ellipsis is the
+            // one piece of punctuation in this window carrying a promise: nothing leaves on this click.
+            saveEdits.setDefaultButton(false);
+            javafx.scene.layout.Region editGap = new javafx.scene.layout.Region();
+            javafx.scene.layout.HBox.setHgrow(editGap, javafx.scene.layout.Priority.ALWAYS);
+            // PICTURES FOR THE TWO DIRECTIONS, in the set the rest of the window wears: a disk for
+            // "send what I typed", an undo arrow for "put it back". Not a tick and a cross -- Cancel
+            // here restores the cells rather than dismissing anything, and a cross would have said the
+            // opposite of what the button does.
+            saveEdits.setGraphic(Icons.save(16));
+            cancelEdits.setGraphic(Icons.undo(16));
+            // THE BUTTONS NEVER SHRINK. An HBox takes space off whatever will give it, and a Button
+            // gives: with the note grown by the server's name the pair came out reading "Can..." and
+            // "Sav..." — the two controls that decide whether a write happens, each too short to say
+            // which one it is. The note gives instead, which is what a note is for.
+            saveEdits.setMinWidth(Region.USE_PREF_SIZE);
+            cancelEdits.setMinWidth(Region.USE_PREF_SIZE);
+            editNote.setMinWidth(0);
+            editStrip.getChildren().setAll(editNote, editGap, cancelEdits, saveEdits);
+            editStrip.setAlignment(Pos.CENTER_LEFT);
+            editStrip.setPadding(new Insets(6, 8, 6, 8));
+            editNote.setWrapText(true);
             planView.setEditable(false);
             planView.setStyle("-fx-font-family: monospace");
             sqlView.setEditable(false);
@@ -748,6 +1138,22 @@ public final class KbsCliUiApplication extends Application {
             planPane = new BorderPane(capturePane);
             planPane.setTop(captureHeader);
             statementView.setEditable(false);
+            // The probe preview's recipe, for the same reason it has one: a statement to READ, in the
+            // editor's own colours, that cannot be typed into and does not take focus from the grid.
+            statementCode.setEditable(false);
+            statementCode.setHighlightCurrentParagraph(false);
+            statementCode.setFocusTraversable(false);
+            // WRAPPED, AND AS TALL AS WHAT IT HOLDS. It was not wrapped, on the reasoning that a
+            // statement's lines are its own and a wrapped line is a lie about where the line ended.
+            // That traded a small lie for a bigger one: a horizontal scrollbar on a strip you only
+            // READ is a control you must operate to read, and a statement scrolled out of sight is a
+            // label that has stopped labelling -- the column a result turns on is as likely to sit at
+            // character 200 as at character 20. useContentHeight is the control measuring itself,
+            // which also retires a lines × font-height sum that could only ever approximate it.
+            statementCode.setWrapText(true);
+            statementCode.setUseContentHeight(true);
+            statementWho.setWrapText(true);
+            statementWho.setPadding(new Insets(4, 8, 2, 8));
             // Re-measured when the strip's width changes, because how many lines WRAPPED prose takes is
             // a fact about the window, not about the text. A statement is not re-measured: its lines are
             // its own and no width changes them.
@@ -758,6 +1164,29 @@ public final class KbsCliUiApplication extends Application {
             holder.setCenter(table);
             tab.setContent(holder);
             tab.setUserData(this);
+        }
+
+        /**
+         * Whether the statement above this result marks the names its caller may not read.
+         *
+         * <h3>Red only where the answer AGREES with it</h3>
+         *
+         * <p>The strip deliberately had no refusal red: the editor's red is a PREDICTION -- this
+         * caller will be refused that name -- and a tab has the answer underneath it, so red over a
+         * statement that returned 1825 rows would contradict the rows.
+         *
+         * <p>That reasoning holds only while the statement SUCCEEDED. When it was refused the
+         * prediction and the outcome agree, and the red stops being a guess: it is the explanation,
+         * pointing at the name the server would not serve. A refusal reading "this query reads data a
+         * client may not" beside an uncoloured statement leaves the operator to find which name it
+         * meant, while the pad above has been saying so all along.
+         */
+        void markRefusals(java.util.function.Predicate<String> refusedClass,
+                          java.util.function.BiPredicate<String, String> refusedField) {
+            statementCode.setRefusedClass(refusedClass);
+            statementCode.setRefusedField(refusedField);
+            if (statementIsExecutable && !statementCode.getText().isEmpty())
+                statementCode.refreshColours();
         }
 
         /**
@@ -774,14 +1203,25 @@ public final class KbsCliUiApplication extends Application {
             // window is arranged to prevent, so the identity is the first line and the statement is
             // under it.
             String who = origin.describe();
-            String text = who.isEmpty() ? statement : who + "\n" + statement;
-            statementView.setText(text);
-            // Monospace is for a statement, where column alignment carries meaning and a wrapped line is
-            // a lie about where the line ended. Prose wants neither.
-            statementView.setWrapText(!statementIsExecutable);
-            statementView.setStyle(statementIsExecutable ? "-fx-font-family: monospace" : "");
-            sizeStatement();
-            holder.setTop(showing && !text.isBlank() ? statementView : null);
+            statementWho.setText(who);
+            statementWho.setManaged(!who.isEmpty());
+            statementWho.setVisible(!who.isEmpty());
+            // TWO FORMS, AND ONLY ONE OF THEM IS DQL. A write run puts prose here -- "write-sweep --
+            // every class in the model asked what fo may write" -- and prose lexed as DQL is a line of
+            // arbitrary words in field amber. Executable statements get the editor; prose keeps the
+            // wrapped text area it always had.
+            if (statementIsExecutable) {
+                statementCode.setText(statement);
+                statementStrip.getChildren().setAll(statementWho, statementCode);
+            } else {
+                statementView.setText(statement);
+                statementView.setWrapText(true);
+                statementView.setStyle("");
+                sizeStatement();
+                statementStrip.getChildren().setAll(statementWho, statementView);
+            }
+            boolean blank = who.isBlank() && statement.isBlank();
+            holder.setTop(showing && !blank ? statementStrip : null);
         }
 
         /**
@@ -800,9 +1240,53 @@ public final class KbsCliUiApplication extends Application {
             statementView.setPrefRowCount(Math.min(5, Math.max(1, lines)));
         }
 
+        /** Re-paints the statement after a theme flip, as every other coloured thing here is. */
+        void refreshStatementColours() {
+            if (statementIsExecutable && !statementCode.getText().isEmpty())
+                statementCode.refreshColours();
+        }
+
+        /** The font size follows the spinner, as the pad and the probe preview do. */
+        void setStatementFontSize(int points) {
+            statementCode.setFontSize(points);
+        }
+
+        /**
+         * Puts the strip up with that note, or takes it away when there is nothing waiting.
+         *
+         * <p>One call does both, so "is anything waiting" is asked in one place and the answer cannot
+         * be on screen while the controls are not.
+         */
+        void showEditStrip(String note) {
+            editNote.setText(note == null ? "" : note);
+            holder.setBottom(note == null ? null : editStrip);
+        }
+
+        /**
+         * Paints the strip in the colour of the server these changes would land in.
+         *
+         * <p><b>The same three channels as the pad's own band</b>, and for a stronger reason than the
+         * pad has: this strip is where a write is authorised, so it is the last thing a reader looks
+         * at before changing rows in a real database. Colour, THICKNESS (production draws thicker,
+         * which survives any colour vision at all) and the word in the note, which survives a
+         * monochrome screen. Red and green alone would be the worst available axis for the one fact
+         * that matters most here — see {@link Theme#serverFrame}.
+         */
+        void paintEditStrip(String wash, String frame, double width) {
+            editStrip.setStyle("-fx-background-color: " + wash + ";"
+                + " -fx-border-color: " + frame + ";"
+                + " -fx-border-width: " + width + " 0 0 0;");
+        }
+
         void showRows() {
             holder.setCenter(table);
             planShown = false;
+            treeShown = false;
+        }
+
+        void showTree() {
+            holder.setCenter(explorer);
+            treeShown = true;
         }
 
         void showPlan() {
@@ -899,6 +1383,18 @@ public final class KbsCliUiApplication extends Application {
         // renders what it is showing with a button cell of its own, so a cell factory alone would put
         // icons in the list and leave the thing you actually look at text-only.
         slotPicker.setCellFactory(list -> callerCell());
+        // BOTH EDITORS, because the preview shows a statement that will be run the same way.
+        statementBox.setRefusedClass(this::refusedToTheRunningCaller);
+        probePreview.setRefusedClass(this::refusedToTheRunningCaller);
+        statementBox.setRefusedField(this::refusedColumnToTheRunningCaller);
+        probePreview.setRefusedField(this::refusedColumnToTheRunningCaller);
+        // A DECORATOR IS ONLY ASKED ABOUT A PARAGRAPH THAT CHANGED, so text already on screen keeps
+        // the colours of the caller it was drawn for until a keystroke touches it. Signing in as
+        // somebody else has to repaint it, or the pane would be answering for whoever was there
+        // before -- which is worse than not answering at all. On the VALUE rather than at the two
+        // places that set it: one of those is the startup restore, which runs before a picker's
+        // action handler would be listening.
+        slotPicker.valueProperty().addListener((o, was, is) -> repaintStatementColours());
         slotPicker.setButtonCell(callerCell());
         // Re-read as the list DROPS DOWN, not once at startup: the terminal beside this window signs in and
         // out while it is open, and a picker that offers a session which expired twenty minutes ago is worse
@@ -958,7 +1454,7 @@ public final class KbsCliUiApplication extends Application {
         serverBox.valueProperty().addListener((o, was, is) -> showCaller());
         serverBox.getEditor().textProperty().addListener((o, was, is) -> showCaller());
 
-        Label serverLabel = new Label("server", Icons.server(15));
+        serverLabel = new Label("server", Icons.server(15));
         serverLabel.setGraphicTextGap(6);
         Label asLabel = new Label("as");
         signOut.setGraphic(Icons.signOut(15));
@@ -971,8 +1467,20 @@ public final class KbsCliUiApplication extends Application {
             fixed.setMinWidth(javafx.scene.layout.Region.USE_PREF_SIZE);
         Region callerSlack = new Region();
         HBox.setHgrow(callerSlack, Priority.ALWAYS);
+        dqlRuntime.setSelected(layout.dqlRuntime());
+        useDqlRuntime = dqlRuntime.isSelected();
+        dqlRuntime.setTooltip(new Tooltip("Claim a DQL runtime: the server sends back the terminals an"
+                                          + " expression field is made of, instead of compiling the field"
+                                          + " into the SQL. Changes what is asked, so it needs a re-run."));
+        dqlRuntime.setOnAction(e -> {
+            useDqlRuntime = dqlRuntime.isSelected();
+            layout.saveDqlRuntime(useDqlRuntime);
+            styleResultToggles();
+        });
+        // After the slack, so it reads as a modifier on the row rather than as part of the identity
+        // group it would otherwise join.
         HBox callerRow = new HBox(8, serverLabel, serverBox, asLabel, slotPicker,
-                                  signOut, callerSlack);
+                                  signOut, callerSlack, dqlRuntime);
         callerRow.setAlignment(Pos.CENTER_LEFT);
 
         // The same treatment as the caller row, for the same reason: a long refusal in the status line
@@ -983,7 +1491,7 @@ public final class KbsCliUiApplication extends Application {
         // which is long, and is exactly when you want to press one of them -- squeezed the three of them
         // to "...", "<> ..." and a pin with no word. A new control in these rows belongs here too.
         for (javafx.scene.control.Labeled fixed : new javafx.scene.control.Labeled[]{
-                run, analyze, copy, rerun, showStatement, pin})
+                run, analyze, copy, rerun, treeShape, tableShape, showStatement, pin, dqlRuntime})
             fixed.setMinWidth(javafx.scene.layout.Region.USE_PREF_SIZE);
         status.setMinWidth(0);
         // The same shapes the React back office uses, so the two tools read as one: /monitor's Analyze
@@ -1010,11 +1518,23 @@ public final class KbsCliUiApplication extends Application {
         // An HBox aligns TOP_LEFT by default, which left the result note floating above the buttons
         // rather than reading as their answer.
         runRow.setAlignment(Pos.CENTER_LEFT);
-        VBox top = new VBox(6, callerRow, statementBox, runRow);
+        // THE BAND, not a border on the editor. A saturated frame drawn tight around a text input is
+        // the universal idiom for "this input is invalid" -- and in this window red already has that
+        // job, marking a class or column the caller may not read and a refusal in the status bar. A
+        // band in the chrome says environment instead, which is where environment belongs, and it adds
+        // presence without putting one pixel of colour behind the text the editor's measured contrast
+        // ratios depend on.
+        serverBand = new StackPane(statementBox);
+        // THE WHOLE PAD takes the wash: the caller row, the editor's surround and the Run/Analyze row.
+        // Asked for on 2026-12-12 after a band round the editor alone proved too easy to not notice.
+        serverPanel = new VBox(6, callerRow, serverBand, runRow);
+        VBox top = serverPanel;
         top.setPadding(new Insets(10));
         // The editor takes whatever the bar gives the top half; the caller row and the buttons keep their
-        // own height, so dragging down grows the place you type rather than the space around it.
-        VBox.setVgrow(statementBox, Priority.ALWAYS);
+        // own height, so dragging down grows the place you type rather than the space around it. On the
+        // BAND now, because the band is what the VBox lays out -- left on the editor it would have grown
+        // a child whose parent kept its own height, and the pad would have stopped filling the pane.
+        VBox.setVgrow(serverBand, Priority.ALWAYS);
         // Two lines' worth. The bar can be dragged to the top, and an editor shrunk to nothing would have
         // no handle of its own to come back from -- unlike the browser, which has its own button.
         statementBox.setMinHeight(40);
@@ -1051,7 +1571,29 @@ public final class KbsCliUiApplication extends Application {
         HBox.setHgrow(resultSlack, Priority.ALWAYS);
         // The two ACTIONS together on the left, the two toggles on the right, with the message between
         // them: Copy and Rerun do something, Statement and Pin say how things are.
-        resultBar = new HBox(8, copy, rerun, status, resultSlack, showStatement, pin);
+        treeShape.setTooltip(new Tooltip("Tree: the entities this answer was drawn from, as a graph."
+                                         + " Shows only what the query loaded — a field it never fetched"
+                                         + " is absent, not blank. Nothing is read from the server."));
+        tableShape.setTooltip(new Tooltip("Table: the answer as a client draws it — the columns a"
+                                          + " client asked for, in the order it asked for them."
+                                          + " Right-click the table for the raw reading."));
+        rawReadingItem.setOnAction(e -> toggleRawReading());
+        preferRawReading = layout.rawReading();
+        preferExplorer = layout.explorerTree();
+        treeShape.setOnAction(e -> chooseShape(ResultShape.TREE));
+        tableShape.setOnAction(e -> chooseShape(ResultShape.TABLE));
+        shapeChoice = buildShapeChoice();
+        resultBar = new HBox(8, copy, rerun, status, resultSlack, shapeChoice, showStatement,
+                             pin);
+        // Listened for rather than called from each place the state changes: selection is set from
+        // syncPin, syncRawReading, applyShowStatement and the buttons themselves, and a repaint threaded
+        // through all of them is one someone adds a fifth path and forgets. Focus is here for the reason
+        // styleResultToggles gives — a stated background takes Modena's ring away.
+        for (ToggleButton toggle : new ToggleButton[]{treeShape, tableShape, showStatement,
+                                                      pin, dqlRuntime}) {
+            toggle.selectedProperty().addListener((o, was, is) -> styleResultToggles());
+            toggle.focusedProperty().addListener((o, was, is) -> styleResultToggles());
+        }
         resultBar.setAlignment(Pos.CENTER_LEFT);
         resultBar.setPadding(new Insets(6, 10, 6, 10));
         // NO Hgrow, which it used to have. A label that grows to fill the bar paints its background
@@ -1132,15 +1674,28 @@ public final class KbsCliUiApplication extends Application {
 
         // Both views are built once; the holder swaps which one is in it, so the SplitPane's item never
         // changes and the bar between panel and work never moves because a tool was chosen.
+        // THE STATEMENT PANELS FIRST, because the domain browser puts two of their lists in its own
+        // tabs and would otherwise be handed nothing to put there.
+        //
+        // NOT scrollable: the list scrolls itself, and a scroll pane round a ListView gives the panel
+        // two scrollbars that fight over one wheel.
+        buildStatementPanels();
         domainPanel = buildModelBrowser();
         settingsPanel = scrollable(buildSettingsPanel());
+        // The favourites first: it fills savedKeys, which is what the History's stars are drawn from.
+        refreshSaved();
+        refreshHistory();
         probesPanel = scrollable(buildProbesPanel());
         // NOT wrapped in a scroller, unlike the two above: this panel's diff is a ListView,
         // and a ListView inside a ScrollPane is given unbounded height -- it then grows to fit
         // every row and scrolls nothing, which on a run with a hundred quiet lines is a panel
         // that cannot be read at all. The list scrolls itself; the rest of the view is short.
         sweepPanel = buildSweepPanel();
+        endpointsPanel = buildEndpointsPanel();
         writePanel = scrollable(buildWritePanel());
+        writeSweepPanel = scrollable(buildWriteSweepPanel());
+        scopeTabs = buildScopeTabs();
+        sweepTabs = buildSweepTabs();
         hideBrowser.setGraphic(Icons.hidePanel(16));
         hideBrowser.setTooltip(new Tooltip("Hide the panel (the tool buttons on the left bring it back)"));
         // Flat: a full button here would read as an action on the content rather than on the furniture.
@@ -1192,8 +1747,18 @@ public final class KbsCliUiApplication extends Application {
             // would be hardest to see. refresh() re-runs updateItem for every visible cell, which is the
             // only thing that re-asks Theme.
             for (javafx.scene.control.Tab each : results.getTabs())
-                if (each.getUserData() instanceof ResultView view)
+                if (each.getUserData() instanceof ResultView view) {
                     view.table.refresh();
+                    // A HEADER IS NOT A CELL: it is painted once and refresh() does not re-ask Theme
+                    // for it, so without this the field colours above the rows stay in the palette the
+                    // window just left.
+                    paintHeaders(view);
+                    // Same reason, same fix: the tree paints a field's name from Theme at render time.
+                    view.explorer.refresh();
+                    // And the statement above it, which is painted from Theme exactly as the pad is.
+                    // Left out, a pinned tab keeps the other theme's palette over the new background.
+                    view.refreshStatementColours();
+                }
         });
         stage.setScene(scene);
         stage.show();
@@ -1338,6 +1903,16 @@ public final class KbsCliUiApplication extends Application {
     private javafx.scene.Node buildModelBrowser() {
         TextField filter = new TextField();
         filter.setPromptText("filter classes…");
+        classFilter = filter;
+        onlyReadable = new javafx.scene.control.CheckBox("Only readable");
+        onlyReadable.setSelected(layout.onlyReadable());
+        onlyReadable.setTooltip(new Tooltip(
+            "Shows only the classes the caller in the selector below is DECLARED to read.\n\n"
+            + "The declaration, not a measurement: 545 answers were recorded for 96 of 109 classes,"
+            + " so a measured filter would have nothing to say about the rest.\n\n"
+            + "A row that DISAGREES with the declaration is never hidden, nor is one no declaration"
+            + " judges at all. Those are the findings this panel exists to show, and a filter that"
+            + " swallowed them would make the list lie by omission."));
         classes.setPlaceholder(new Label("The domain model is not loaded."));
 
         // Three of the four columns the terminal's `describe` prints, spelled by the same code, so the
@@ -1358,6 +1933,85 @@ public final class KbsCliUiApplication extends Application {
                 DomainModelDescription.describe(f.getValue())[index]));
             cell.setPrefWidth(widths[c]);
             cell.setMinWidth(40);
+            // THE SAME TWO COLOURS THE EDITOR USES two inches away. A field name is a field name and
+            // the class a foreign key points at is a class, and a panel that spelled them in a
+            // different colour from the statement pane would be teaching two vocabularies for one
+            // model. The type column is left alone: a type is not a name in the schema.
+            //
+            // Read at render time rather than captured, so the refresh that already follows a theme
+            // flip repaints them.
+            if (index == 0 || index == 3)
+                cell.setCellFactory(column -> new TableCell<>() {
+                    @Override
+                    protected void updateItem(String value, boolean empty) {
+                        super.updateItem(value, empty);
+                        setText(empty ? null : value);
+                        // THE ARROW IS A WAY THROUGH. The column already names the class a foreign key
+                        // points at; following it by hand means reading the name, typing it into the
+                        // box above and discovering a tick is hiding it.
+                        //
+                        // Only when the model HOLDS that class: a name no class answers to would be
+                        // a link to nowhere, and a cursor that changes over a word promises something.
+                        //
+                        // classNamed, NOT markOfClassNamed: the latter is null for a class no rule
+                        // judges, and that is a fact about the declaration rather than about whether
+                        // the class exists. Asking it here would have left the arrow dead on exactly
+                        // the classes nothing has been declared about -- the ones worth looking at.
+                        boolean leadsSomewhere = index == 3 && !empty && classNamed(value) != null;
+                        setCursor(leadsSomewhere ? javafx.scene.Cursor.HAND : null);
+                        setOnMouseClicked(!leadsSomewhere ? null : e -> {
+                            String said = showClassNamed(getItem());
+                            if (said != null)
+                                status.setText(said);
+                            // CONSUMED, or the table's own double-click handler fires too and puts
+                            // this field's NAME in the pad on the way past -- one click doing two
+                            // unrelated things, one of which edits the operator's working text.
+                            e.consume();
+                        });
+                        paint();
+                    }
+
+                    // Selection does not go through updateItem, and it is what decides the colour
+                    // below, so the cell has to hear about it separately.
+                    @Override
+                    public void updateSelected(boolean selected) {
+                        super.updateSelected(selected);
+                        paint();
+                    }
+
+                    private void paint() {
+                        // UNDERLINED, because colour alone does not say "clickable" -- and this column
+                        // is already coloured for a different reason, so the colour is spoken for.
+                        setUnderline(getCursor() == javafx.scene.Cursor.HAND);
+                        // A SELECTED ROW KEEPS ITS OWN INK. These colours are picked against the
+                        // list's background; measured on the selection bar they are 1.68:1 to 2.48:1,
+                        // which is legible as a shape and not as text. Clearing the style rather than
+                        // naming a colour for that case leaves exactly what the row showed before any
+                        // of this, instead of guessing at Modena's ladder.
+                        setStyle(isEmpty() || isSelected() ? "" : "-fx-text-fill: " + cssOf(ink()) + ";");
+                    }
+
+                    /**
+                     * What kind of name it is, unless the caller cannot READ it, which outranks that.
+                     *
+                     * <p>The same red as the padlock two columns left, because one colour should keep
+                     * one meaning: a reader who learns it on a glyph should not have to learn it again
+                     * on a word. It is the mark's own ink, not a red picked to match it.
+                     */
+                    private javafx.scene.paint.Color ink() {
+                        if (index == 0) {
+                            DomainField field = getTableRow() == null ? null : getTableRow().getItem();
+                            return field != null && fieldMark(field).access() == VisibilityMark.Access.SHUT
+                                   ? Theme.badMark() : Theme.syntax().field();
+                        }
+                        // The ARROW column names another class, so it answers the question that class
+                        // would answer in the list above: a foreign key pointing somewhere unreadable
+                        // is exactly what somebody planning a statement needs to see before writing it.
+                        VisibilityMark.Mark target = markOfClassNamed(getItem());
+                        return target != null && target.access() == VisibilityMark.Access.SHUT
+                               ? Theme.badMark() : Theme.syntax().entity();
+                    }
+                });
             built.add(cell);
         }
         // In one go, like the result table's: a constrained policy runs on every change to the column
@@ -1365,12 +2019,29 @@ public final class KbsCliUiApplication extends Application {
         // rest. This loop escapes that today only because the policy is set on the next line rather than
         // before it — which is not a thing to leave resting on the order of two statements.
         fields.getColumns().add(fieldLockColumn());
+        fields.getColumns().add(fieldWriteColumn());
         fields.getColumns().addAll(built);
         // BY NAME, and as a real sort order rather than a sorted copy of the list: the header carries
         // the arrow, so the order is visible and somebody who wants the model's own order can take it
         // back by clicking. A class holds its fields in the order KBS2's script declares them, which
         // is neither alphabetical nor stable across a regeneration -- fine for `describe`, where you
         // read the whole thing, and wrong for 67 fields you are hunting one name in.
+        // THE KEY FIRST, then everything else as before. The id is what every other row hangs off --
+        // it is what a foreign key elsewhere points AT, and the first thing somebody writing a
+        // statement reaches for -- and alphabetically it lands in the middle of the f-to-l names,
+        // which is the one place nobody looks for it.
+        //
+        // A COMPARATOR rather than a second sort column, so one click on the header still reverses
+        // the whole table. Reversed, the key goes last: that is what reversing an order means, and a
+        // row pinned through a reversal would be a table that disobeys its own arrow.
+        built.get(0).setComparator((left, right) -> {
+            String key = idFieldOfBrowsedClass();
+            if (key != null && key.equals(left) != key.equals(right))
+                return key.equals(left) ? -1 : 1;
+            // DELEGATED, not re-implemented: everything that is not the key must sort exactly as it
+            // did, and the column's own comparator is what "as it did" means.
+            return TableColumn.DEFAULT_COMPARATOR.compare(left, right);
+        });
         fields.getSortOrder().add(built.get(0));
         // Divided among the four rather than left at their preferred widths: this pane is a third of the
         // window, the four together want more than that, and a SplitPane CLIPS what does not fit rather
@@ -1390,13 +2061,18 @@ public final class KbsCliUiApplication extends Application {
             // the model's order -- which is the worst of the two, since the column header goes on
             // claiming a sort that is no longer there.
             fields.sort();
+            refreshBrowsedClass();
         });
         // Double-click writes a statement rather than running one: the operator reads it before it goes to
         // a server, which is the habit this tool wants — especially the one pointed at production.
+        //
+        // APPENDED, not substituted. It replaced the box wholesale until 2026-12-11, so a second
+        // double-click destroyed the statement you had just written — and the box is a scratchpad
+        // people build several statements in, which is why they are blank-line separated at all.
         classes.setOnMouseClicked(event -> {
             DomainClass selected = classes.getSelectionModel().getSelectedItem();
             if (event.getClickCount() == 2 && selected != null)
-                statementBox.setText("select id from " + selected.getName() + " limit 20");
+                statementBox.appendStatement(selectStatementFor(selected));
         });
         fields.setOnMouseClicked(event -> {
             DomainField selected = fields.getSelectionModel().getSelectedItem();
@@ -1408,6 +2084,12 @@ public final class KbsCliUiApplication extends Application {
         // panel that promises to need no server may hold this. The cell is the only place the two facts
         // meet: the model says the class exists, the census says what it answered a visitor.
         classes.setCellFactory(list -> new ListCell<>() {
+            // The name label of the row this cell is showing, kept because its colour depends on the
+            // SELECTION as well as on the item, and a selection change does not call updateItem.
+            private Label painted;
+            private boolean paintedPlain;
+            private javafx.scene.paint.Color paintedInk;
+
             @Override
             protected void updateItem(DomainClass item, boolean empty) {
                 super.updateItem(item, empty);
@@ -1418,12 +2100,13 @@ public final class KbsCliUiApplication extends Application {
                     // CLEARED, not left: a ListCell is recycled down the whole list as it scrolls, so a
                     // background set on one row would otherwise follow the cell onto every later one.
                     setStyle(null);
+                    painted = null;
                     return;
                 }
-                String caller = chosenCaller();
-                SweepCensus.Answer answer = census.get(keyFor(item.getName(), caller));
-                VisibilityMark.Mark mark = VisibilityMark.of(
-                    declaration, item.getName(), caller, censusArmFor(caller, answer), answer);
+                // The ANSWER is this cell's own business — it prints it beside the name — while the
+                // MARK comes from the one computation the filter reads too.
+                SweepCensus.Answer answer = census.get(keyFor(item.getName(), chosenCaller()));
+                VisibilityMark.Mark mark = classMark(item);
                 // THE PADLOCK HAS ALREADY SAID IT. "refused: guest tier" beside a shut padlock, on a
                 // panel whose selector says `g · guest` two inches above, is the same fact written three
                 // times -- and it was written on half the rows at once, which is what made the column
@@ -1443,12 +2126,17 @@ public final class KbsCliUiApplication extends Application {
                 // Theme.problemRow says the rest.
                 if (mark.disagrees()) {
                     setStyle("-fx-background-color: " + Theme.problemRow() + ";");
-                    name.setStyle("-fx-font-weight: bold;");
+                    paintName(name, true, null);
                     // The number is EVIDENCE on this row rather than background detail, so it is not
                     // greyed here: "49,667" is what the finding consists of.
                     recorded.setStyle(null);
                 } else {
                     setStyle(null);
+                    // RED WHEN THE CALLER CANNOT READ IT, in the padlock's own ink. The glyph beside
+                    // it already says so, and said it alone until now -- which is a 13px shape doing
+                    // the work on a list of 109 rows that is mostly scanned, not read.
+                    paintName(name, false, mark.access() == VisibilityMark.Access.SHUT
+                                           ? Theme.badMark() : Theme.syntax().entity());
                     // STILL MUTED, and the change from "never coloured" is worth stating rather than
                     // just making. The number is a RECORD: 49,667 beside Person is what somebody read
                     // last time they looked, and painting IT red would assert the measurement is wrong.
@@ -1473,22 +2161,86 @@ public final class KbsCliUiApplication extends Application {
                 // 49,667" -- and leading with the lock is how every file browser states the same
                 // thing; what the panel is a list of is roots, not answers. The answer still lines up
                 // on its own, right-aligned against the cell's edge by the spacer.
-                HBox row = new HBox(4, mark.glyph(), name, gap, recorded);
+                // THE WRITE BAN, from the DECLARATION and not computed. A class is marked when
+                // ClientWriteSecrets.denyTable names its table — the same sentence its field rows
+                // carry — rather than when every column of it happens to be denied. The two pick out
+                // the same eleven classes today (nothing reaches "all columns denied" by accumulation;
+                // FrontendAccount comes closest at 14 of 17), but they are different claims: a class
+                // that became fully denied column by column would light up as though its TABLE were
+                // denied, and the next column added to it would be writable with the mark still on.
+                // That is the whole-table trap the anonymiser classification warns about, drawn in a
+                // list.
+                //
+                // A SLOT of fixed width, not a glyph added only when there is one: the names have to
+                // line up down 109 rows, and a child present on eleven of them would shift every name
+                // beside it — undoing exactly what the padlock's position note above is about.
+                StackPane writeSlot = new StackPane();
+                writeSlot.setMinWidth(13);
+                writeSlot.setPrefWidth(13);
+                writeSlot.setMaxWidth(13);
+                if (item.getSqlTableName() != null
+                    && WriteColumnRules.deniedTables().contains(item.getSqlTableName())) {
+                    writeSlot.getChildren().add(Icons.writeDenied(13, Theme.badMark()));
+                    // ON THE SLOT, not on the row: the row's tooltip is about reading, and merging the
+                    // two would make one paragraph answer two different questions.
+                    Tooltip.install(writeSlot, new Tooltip(
+                        "No client may write the " + item.getSqlTableName() + " table at all — the"
+                        + " server writes it, through the flows that prove who is asking.\n\nAn"
+                        + " unmarked class is NOT thereby writable: whose row a client may write is"
+                        + " decided per row and per session, and only a write sweep measures that."));
+                }
+                HBox row = new HBox(4, mark.glyph(), writeSlot, name, gap, recorded);
                 row.setAlignment(Pos.CENTER_LEFT);
                 setText(null);
                 setGraphic(row);
                 setTooltip(tooltipFor(item.getName(), mark));
             }
+
+            // Selection does not go through updateItem, and it is one of the two things that decide
+            // the name's colour, so the cell has to hear about it separately.
+            @Override
+            public void updateSelected(boolean selected) {
+                super.updateSelected(selected);
+                if (painted != null)
+                    paintName(painted, paintedPlain, paintedInk);
+            }
+
+            /**
+             * The class name in the colour a class name has in the STATEMENT PANE two inches away.
+             *
+             * <p>Two rows keep their own ink instead. A SELECTED row, because the syntax colours are
+             * picked against the list's background and measure 1.99:1 on the selection bar — legible
+             * as a shape, not as text. And a row that DISAGREES, whose background is the finding: the
+             * purple measures 4.34:1 on the light theme's problem row, just under the 4.5:1 the rest
+             * of this palette holds to, and that row has something more urgent to say than what kind
+             * of name it is carrying.
+             *
+             * <p>In both cases the style is CLEARED rather than given a colour of its own, so the row
+             * shows exactly what it showed before any of this, rather than a guess at Modena's ladder.
+             */
+            private void paintName(Label name, boolean plain, javafx.scene.paint.Color ink) {
+                painted = name;
+                paintedPlain = plain;
+                paintedInk = ink;
+                String weight = plain ? "-fx-font-weight: bold;" : "";
+                name.setStyle(plain || isSelected() || ink == null ? weight
+                    : weight + "-fx-text-fill: " + cssOf(ink) + ";");
+            }
         });
 
         List<DomainClass> all = DomainModelDescription.classes(KbsDataSource.ID);
-        filter.textProperty().addListener((o, was, is) -> {
-            String wanted = is == null ? "" : is.trim().toLowerCase();
-            classes.getItems().setAll(all.stream()
-                .filter(c -> wanted.isEmpty() || c.getName().toLowerCase().contains(wanted))
-                .toList());
+        allClasses = all;
+        filter.textProperty().addListener((o, was, is) -> applyClassFilter());
+        onlyReadable.selectedProperty().addListener((o, was, is) -> {
+            layout.saveOnlyReadable(is);
+            applyClassFilter();
         });
         classes.getItems().setAll(all);
+        // A RESTORED TICK HAS TO TAKE EFFECT. The box is set before these listeners exist -- so that the
+        // panel never shows itself unticked while remembering otherwise -- which means nothing has run
+        // the filter, and the line above has just put all 109 classes in the list. Without this the
+        // window would open ticked and unfiltered, each half contradicting the other.
+        applyClassFilter();
 
         caveat = new Label("The MODEL, not the database: a table with no entity is absent here, and a"
                                  + " column missing from the snapshot does not resolve in DQL. For the"
@@ -1502,7 +2254,28 @@ public final class KbsCliUiApplication extends Application {
         // pane has no handle of its own to recover a half that was dragged away.
         classes.setMinHeight(60);
         fields.setMinHeight(60);
-        browserSplit = new SplitPane(classes, fields);
+        // THE DRILL-DOWN IS THREE ANSWERS TO ONE QUESTION. What this class HAS is the model's answer,
+        // and it was the only one here; what has been ASKED of it, and what somebody KEPT about it,
+        // are the two the operator brings. They belong behind the same selection rather than in a
+        // panel you leave this one to reach, because all three are about the row above.
+        javafx.scene.control.Tab fieldsTab = new javafx.scene.control.Tab("Fields", fields);
+        classSavedTab = new javafx.scene.control.Tab("Favourites", classSavedPanel);
+        classHistoryTab = new javafx.scene.control.Tab("History", classHistoryPanel);
+        // THE RAIL'S OWN GLYPHS for the two that have one, so the star on a tab is the star on the
+        // tool is the star on a row: one mark, one meaning, wherever it is drawn. At 13 rather than
+        // the rail's 18 -- a tab's label is text height, and a glyph drawn larger than the word
+        // beside it reads as a button that has landed in the tab strip.
+        fieldsTab.setGraphic(Icons.list(13));
+        classSavedTab.setGraphic(Icons.star(13));
+        classHistoryTab.setGraphic(Icons.history(13));
+        javafx.scene.control.TabPane drill = new javafx.scene.control.TabPane(
+            fieldsTab, classSavedTab, classHistoryTab);
+        // UNCLOSABLE, all three: they are views of one selection, not documents. A tab closed by
+        // accident has no way back short of restarting the window.
+        drill.setTabClosingPolicy(javafx.scene.control.TabPane.TabClosingPolicy.UNAVAILABLE);
+        drill.setMinHeight(60);
+        drill.setMinWidth(0);
+        browserSplit = new SplitPane(classes, drill);
         browserSplit.setOrientation(javafx.geometry.Orientation.VERTICAL);
         // The header belongs to the PANEL and not to this view: one bar, naming whichever tool is open,
         // with one way out. Two views each carrying their own header would be two headers to keep in step
@@ -1557,6 +2330,14 @@ public final class KbsCliUiApplication extends Application {
             if (!censusCallerSetByCode)
                 censusCallerWanted = null;
             sayCensusLegend();
+            // RE-FILTERED, but only while the box is ticked — which is the only time the membership
+            // depends on the caller at all. A refresh redraws the padlocks on the rows ALREADY THERE,
+            // so without this the previous caller's list would stay on screen wearing the new caller's
+            // marks: a half-true list, worse than no filter, and the same hazard the note below raises
+            // for the fields. Unticked, the name filter is the whole predicate and nothing here can
+            // change what belongs, so the plain repaint is both right and cheaper.
+            if (onlyReadable != null && onlyReadable.isSelected())
+                applyClassFilter();
             classes.refresh();
             // AND THE FIELDS, whose padlocks are their class's: the caller changed under them too, and
             // a half-repainted panel is worse than one that does not repaint at all -- Person's fields
@@ -1564,7 +2345,10 @@ public final class KbsCliUiApplication extends Application {
             fields.refresh();
         });
 
-        VBox box = new VBox(6, filter, browserSplit, callerRow, censusLegend, censusNote, caveat,
+        HBox.setHgrow(filter, Priority.ALWAYS);
+        HBox filterRow = new HBox(6, filter, onlyReadable);
+        filterRow.setAlignment(Pos.CENTER_LEFT);
+        VBox box = new VBox(6, filterRow, browserSplit, callerRow, censusLegend, censusNote, caveat,
                             copyRow);
         box.setPadding(new Insets(10));
         // Without this the box is as wide as its widest child wants to be, the divider clips it, and the
@@ -1627,6 +2411,75 @@ public final class KbsCliUiApplication extends Application {
     }
 
     /**
+     * The field table's ban: a column NO client may write, whatever session it has.
+     *
+     * <h3>Why it is not the padlock's second colour</h3>
+     *
+     * <p>The padlock beside it answers "may this caller READ the column", and it answers for the caller
+     * in the selector. This answers "may any client WRITE it", and it has no caller in it at all — the
+     * client write deny list is absolute, registered at boot, the same for a visitor and for a verified
+     * back office. Two questions that differ in both the verb and the subject do not belong in one glyph,
+     * so this is a ban in its own column rather than a second ink on the lock.
+     *
+     * <h3>Marked when denied, BLANK otherwise — which is the whole design</h3>
+     *
+     * <p>A column with no mark is not a column the caller may write. Whose row a client may write is
+     * decided per row and per session by the application's write rules, and the sweep is what measures
+     * that. Drawing an open mark here would turn "no absolute rule names this column" into "writable",
+     * and somebody would read a green row as permission. Blank says only what it knows: nothing
+     * unconditional refuses this one.
+     *
+     * <p>Narrow, pinned and unsortable for the reasons {@link #fieldLockColumn} gives, and second so the
+     * two glyph columns sit together rather than with a text column between them.
+     */
+    private TableColumn<DomainField, DomainField> fieldWriteColumn() {
+        TableColumn<DomainField, DomainField> ban = new TableColumn<>("");
+        ban.setCellValueFactory(f -> new SimpleObjectProperty<>(f.getValue()));
+        ban.setSortable(false);
+        ban.setResizable(false);
+        ban.setMinWidth(24);
+        ban.setPrefWidth(24);
+        ban.setMaxWidth(24);
+        ban.setCellFactory(column -> new TableCell<>() {
+            @Override
+            protected void updateItem(DomainField item, boolean empty) {
+                super.updateItem(item, empty);
+                if (empty || item == null) {
+                    setGraphic(null);
+                    setTooltip(null);
+                    return;
+                }
+                WriteColumnRules.Verdict verdict = WriteColumnRules.of(
+                    item.getDomainClass().getSqlTableName(), item.getSqlColumnName());
+                if (!verdict.marked()) {
+                    setGraphic(null);
+                    setTooltip(null);
+                    return;
+                }
+                if (verdict.rule() == WriteColumnRules.Rule.NO_COLUMN) {
+                    // A DASH, not a muted glyph. Muted in the padlock column beside this one means
+                    // "nobody swept it" — unknown — and a computed field is the most certain cell in
+                    // the table. A dash already means "not applicable" and borrows no other meaning.
+                    Label dash = new Label("—");
+                    dash.setTextFill(Theme.mutedMark());
+                    setGraphic(dash);
+                    setTooltip(new Tooltip(verdict.sentence()
+                        + "\n\nShown rather than left blank because blank means 'no absolute rule names"
+                        + " this column', and that is weaker than the truth here: an expression field is"
+                        + " writable by nobody, on any row, in any session."));
+                    return;
+                }
+                setGraphic(Icons.writeDenied(13, Theme.badMark()));
+                setTooltip(new Tooltip(verdict.sentence()
+                    + "\n\nThis is the client write deny list, which is absolute: no session lifts it."
+                    + " A field with no mark is not thereby writable — the row rules decide that, and"
+                    + " only a write sweep measures them."));
+            }
+        });
+        return ban;
+    }
+
+    /**
      * One field as the chosen caller, built from its OWN class rather than from the selection.
      *
      * <p>The two are the same thing today — the table holds the selected class's fields — and asking
@@ -1638,6 +2491,175 @@ public final class KbsCliUiApplication extends Application {
      * the widest class in the model, and a cache here would be a second copy of the census to keep in
      * step with the server box, the caller box and the sweep that rewrites the file underneath.
      */
+    /**
+     * The statement a double-click writes for a class: the fields this caller may read, not just the id.
+     *
+     * <p>Built from the SAME per-field verdict the padlocks are drawn from, because a select that
+     * named a field the row beside it shows shut would be the window contradicting itself in two
+     * places at once.
+     *
+     * <p>A foreign key is written {@code name.id}, never bare. A bare FK does not fetch a key: it
+     * fetches the target's whole display group, which on this schema is how a query asking for a
+     * booking quietly returns somebody's special needs. The operator can still type the bare name --
+     * and should, to see that -- but a statement this window WRITES will not reach for personal data
+     * nobody named.
+     *
+     * <p>A class with nothing readable falls back to the id alone rather than to an empty select,
+     * since a refusal is the very thing somebody double-clicking a shut class is probably after.
+     */
+    private String selectStatementFor(DomainClass owner) {
+        List<String> names = readableSelectFields(owner);
+        int all = owner.getFields().size();
+        if (names.isEmpty()) {
+            status.setText("No field of " + owner.getName() + " is readable as " + callerWord()
+                           + ", so the id alone is written — run it to see the refusal.");
+            return "select id from " + owner.getName() + tailFor(owner);
+        }
+        if (names.size() < all)
+            status.setText(names.size() + " of " + all + " fields of " + owner.getName()
+                           + " are readable as " + callerWord() + "; the rest are left out.");
+        else
+            status.setText("All " + all + " fields of " + owner.getName() + " are readable as "
+                           + callerWord() + ".");
+        return "select " + wrappedFieldList(names) + "\n  from " + owner.getName() + tailFor(owner);
+    }
+
+    /**
+     * What follows the table name: the newest rows first, and never more than twenty of them.
+     *
+     * <p>Newest first because a bounded look at a table somebody is testing wants the rows most likely
+     * to have been touched, and the first twenty by insertion order are the oldest rows in the system.
+     *
+     * <p>Guarded on the class actually having an id rather than assumed, because every class in this
+     * model having one is a fact about today's model, not a rule — and ordering by a field that is not
+     * there would turn a convenience into a statement that cannot run.
+     */
+    private static String tailFor(DomainClass owner) {
+        for (DomainField field : owner.getFields())
+            if ("id".equals(field.getName()))
+                return " order by id desc limit 20";
+        return " limit 20";
+    }
+
+    /** The caller as a sentence says it, so a status line reads as English and not as a slot name. */
+    private String callerWord() {
+        String caller = chosenCaller();
+        return caller == null ? "a caller with no session" : caller;
+    }
+
+    /** Every field of the class this caller may read, written as a select names them. */
+    private List<String> readableSelectFields(DomainClass owner) {
+        String caller = chosenCaller();
+        SweepCensus.Answer answer = census.get(keyFor(owner.getName(), caller));
+        VisibilityDeclaration.Arm arm = censusArmFor(caller, answer);
+        VisibilityMark.Mark classMark = VisibilityMark.of(
+            declaration, owner.getName(), caller, arm, answer);
+        boolean staff = arm == VisibilityDeclaration.Arm.BACK_OFFICE;
+        List<String> names = new ArrayList<>();
+        for (DomainField field : owner.getFields())
+            if (readableInSelect(field, classMark, staff))
+                names.add(field.getForeignClass() != null ? field.getName() + ".id" : field.getName());
+        // THE ID FIRST, then alphabetical. The model hands its fields over in its own order, which is
+        // neither the order they were declared in nor one a reader can predict, so a long select came
+        // out looking shuffled and there was no way to tell at a glance whether a field was in it. The
+        // id leads because it is the row's name: every other field is an attribute of whatever it
+        // identifies. Case-insensitive, so a capitalised field would sort where somebody looks for it
+        // rather than ahead of the whole lowercase alphabet.
+        names.sort(Comparator.comparing((String name) -> name.equals("id") ? 0 : 1)
+                       .thenComparing(String.CASE_INSENSITIVE_ORDER));
+        return names;
+    }
+
+    /**
+     * Whether a select this window writes may name the field.
+     *
+     * <p>The column deny is asked FIRST and separately, and that is the whole subtlety here. A denied
+     * column is marked SHUT with a standing of NOT_JUDGED — rightly, since nothing measured it and the
+     * row must not go red — and "unknown counts as readable", which is what keeps an unswept caller
+     * from being told it can read nothing, would otherwise wave every denied column straight through.
+     * Unknown and refused both wear NOT_JUDGED; only one of them is an absence of knowledge.
+     */
+    private static boolean readableInSelect(DomainField field, VisibilityMark.Mark classMark,
+                                            boolean staff) {
+        if (ColumnRules.of(field.getDomainClass().getSqlTableName(), field.getSqlColumnName())
+                .refuses(staff))
+            return false;
+        if (classMark.access() == VisibilityMark.Access.OPEN)
+            return true;
+        // Nothing has judged this root for this caller, so it is not known to be shut, and a statement
+        // that silently dropped every field on that basis would be answering a question nobody asked.
+        return classMark.standing() == VisibilityMark.Standing.NOT_JUDGED;
+    }
+
+    /** The field list across as many lines as it takes, aligned under the one the select starts. */
+    private static String wrappedFieldList(List<String> names) {
+        StringBuilder all = new StringBuilder();
+        int lineLength = "select ".length();
+        for (int i = 0; i < names.size(); i++) {
+            String piece = names.get(i) + (i == names.size() - 1 ? "" : ",");
+            if (lineLength + piece.length() > 96 && i > 0) {
+                all.append("\n       ");
+                lineLength = 7;
+            } else if (i > 0) {
+                all.append(' ');
+                lineLength++;
+            }
+            all.append(piece);
+            lineLength += piece.length();
+        }
+        return all.toString();
+    }
+
+    /**
+     * The mark of a class named by another class's foreign key, or null where the model has no such
+     * class -- which the arrow column can hold, since it prints what the field declares.
+     *
+     * <p>A scan of 109 rather than a map: it runs once per drawn cell on a table of a few dozen, and
+     * a map would be a second thing to keep in step with {@code allClasses} for no measurable gain.
+     */
+    private VisibilityMark.Mark markOfClassNamed(String name) {
+        DomainClass found = classNamed(name);
+        return found == null ? null : classMark(found);
+    }
+
+    private DomainClass classNamed(String name) {
+        if (name == null || name.isEmpty() || allClasses == null)
+            return null;
+        for (DomainClass candidate : allClasses)
+            if (name.equals(candidate.getName()))
+                return candidate;
+        return null;
+    }
+
+    /**
+     * Whether a column is refused to the running caller BY ITS OWN RULE, with the class around it
+     * readable — what paints a field name red in the editor.
+     *
+     * <p>The narrow question on purpose, and not {@code fieldMark}'s. A field's mark inherits its
+     * class's, so "refused" there covers two situations that look alike and are not: a column denied
+     * on a class the caller reads (bunnyApiKey on Organization — nothing else on the line says so),
+     * and every field of a class the caller cannot read at all (whose name is already red beside
+     * them). Painting both would bury the rare signal in the common one, so only the first is red.
+     *
+     * <p>Staff is the back-office arm and nothing else, as {@code fieldMark} has it: the server tests
+     * the staff-only columns with isVerifiedBackoffice. The arm is read for the class the field
+     * actually belongs to, which after a hop is not the statement's root.
+     */
+    private boolean refusedColumnToTheRunningCaller(String className, String fieldName) {
+        return refusedColumnToCaller(className, fieldName, runningCallerName());
+    }
+
+    /** The same, about a named caller — see {@link #refusedToCaller} for why that is a distinct ask. */
+    private boolean refusedColumnToCaller(String className, String fieldName, String caller) {
+        DomainClass owner = classNamed(className);
+        DomainField field = owner == null ? null : owner.getFieldSilently(fieldName);
+        if (field == null || owner.getSqlTableName() == null || field.getSqlColumnName() == null)
+            return false;
+        SweepCensus.Answer answer = census.get(keyFor(className, caller));
+        boolean staff = censusArmFor(caller, answer) == VisibilityDeclaration.Arm.BACK_OFFICE;
+        return ColumnRules.of(owner.getSqlTableName(), field.getSqlColumnName()).refuses(staff);
+    }
+
     private VisibilityMark.Mark fieldMark(DomainField field) {
         DomainClass owner = field.getDomainClass();
         String caller = chosenCaller();
@@ -2033,13 +3055,42 @@ public final class KbsCliUiApplication extends Application {
         // census cannot honour has to be corrected first, or one repaint draws every row against a
         // caller this host was never swept as.
         syncCensusCallers();
-        // The cells are built from the map, so a reload has to make them redraw. refresh() rather than
-        // repopulating the items: the filter owns what is IN the list, and clobbering it here would
-        // undo whatever somebody had typed in the box above.
+        // The cells are built from the map, so a reload has to make them redraw — and when "only
+        // readable" is ticked the map also decides WHICH rows belong, because a mark reads the census
+        // for its arm and its standing. So the filter is re-applied and not merely repainted.
+        //
+        // This was a bare refresh(), on the reasoning that the filter owns what is in the list and
+        // repopulating here would undo what somebody had typed. That reasoning survives: the call
+        // below re-reads the box, so the text is safe, but repopulating ALSO drops the selection and
+        // with it the field table — which is why it is guarded rather than unconditional.
+        //
+        // Unticked, a census cannot change what belongs: the name filter is the whole predicate. It is
+        // only with the box ticked that a reload can move a class across the readable line, and then
+        // leaving it on screen, or missing, with fresh ink either way, is the thing to avoid.
+        if (onlyReadable != null && onlyReadable.isSelected())
+            applyClassFilter();
         classes.refresh();
         // The field padlocks read the same census through the same class, so they go stale on the same
         // events: switching host is the one that matters, since it replaces every recorded answer.
         fields.refresh();
+        // The statement pane reads the same census, and it is the one place that would otherwise go
+        // on showing the answers of whatever was loaded when its text was last touched.
+        repaintStatementColours();
+    }
+
+    /**
+     * Re-draws both editors in the colours of the caller now connected.
+     *
+     * <p>Guarded on the text being non-empty: refreshColours hands the document back to the model,
+     * which costs a caret position, and doing that to an empty preview on every census reload is
+     * churn for nothing.
+     */
+    private void repaintStatementColours() {
+        for (DqlEditor editor : new DqlEditor[]{statementBox, probePreview}) {
+            String text = editor.getText();
+            if (text != null && !text.isEmpty())
+                editor.refreshColours();
+        }
     }
 
     /**
@@ -2072,6 +3123,9 @@ public final class KbsCliUiApplication extends Application {
         // Which view the panel opens on, before it is shown, so it never appears holding the wrong one.
         openPanel = layout.panel();
         panelHolder.setCenter(panelFor(openPanel));
+        // After the restore, never before: selecting a tab IS a change of panel here.
+        followScopeTab();
+        followSweepTab();
         double rememberedEditorHeight = layout.editorHeight();
         double rememberedClassesHeight = layout.classesHeight();
         showBrowser(root, browser, layout.browserShowing());
@@ -2088,9 +3142,15 @@ public final class KbsCliUiApplication extends Application {
         // Two ways in and one way out, both ending in the same call: the tool button switches the panel,
         // and the panel's own button only ever closes it.
         domainTool.setOnAction(event -> chooseTool(root, answerSplit, "domain"));
-        probesTool.setOnAction(event -> chooseTool(root, answerSplit, PANEL_PROBES));
-        sweepTool.setOnAction(event -> chooseTool(root, answerSplit, PANEL_SWEEP));
-        writeTool.setOnAction(event -> chooseTool(root, answerSplit, PANEL_WRITE));
+        // ONE button for two tabs, and it must carry the tab that is open -- not PANEL_PROBES. The
+        // click is a toggle: chooseTool closes the panel when the name it is given is already showing,
+        // so a hard-coded "probes" would switch the Write tab away instead of closing, and the button
+        // would never close the view it was pointing at.
+        probesTool.setOnAction(event -> chooseTool(root, answerSplit, openScopeTab));
+        sweepTool.setOnAction(event -> chooseTool(root, answerSplit, openSweepTab));
+        historyTool.setOnAction(event -> chooseTool(root, answerSplit, PANEL_HISTORY));
+        savedTool.setOnAction(event -> chooseTool(root, answerSplit, PANEL_SAVED));
+        endpointsTool.setOnAction(event -> chooseTool(root, answerSplit, PANEL_ENDPOINTS));
         settingsTool.setOnAction(event -> chooseTool(root, answerSplit, PANEL_SETTINGS));
         hideBrowser.setOnAction(event ->
             setBrowserShowing(root, browser, answerSplit, layout, false));
@@ -2339,6 +3399,17 @@ public final class KbsCliUiApplication extends Application {
         font.valueProperty().addListener((o, was, points) -> {
             statementBox.setFontSize(points);
             probePreview.setFontSize(points);
+            // Every result tab's statement too: they are the same control, and a strip left at the old
+            // size next to a resized pad is the kind of thing nobody reports and everybody squints at.
+            for (javafx.scene.control.Tab each : results.getTabs())
+                if (each.getUserData() instanceof ResultView view)
+                    view.setStatementFontSize(points);
+            // And the history rows, which are the same control again. refresh() is what re-enters
+            // updateItem: a setAll of value-equal records would not, records being equal by value.
+            historyList.refresh();
+            savedList.refresh();
+            classHistoryList.refresh();
+            classSavedList.refresh();
             layout.saveEditorFontSize(points);
         });
 
@@ -2350,12 +3421,25 @@ public final class KbsCliUiApplication extends Application {
             layout.saveStatementTimeoutSeconds(seconds);
         });
 
+        Spinner<Integer> historyKept = new Spinner<>(WindowLayout.MIN_HISTORY_LIMIT,
+            WindowLayout.MAX_HISTORY_LIMIT, layout.statementHistoryLimit());
+        historyKept.setPrefWidth(80);
+        historyKept.valueProperty().addListener((o, was, entries) -> {
+            layout.saveStatementHistoryLimit(entries);
+            // TRIMMED NOW, not at the next run. Lowering the limit is how somebody says "keep less of
+            // this", and the values in the rows past the new limit are the whole reason they would.
+            if (was != null && entries < was)
+                statementHistory.trim(entries);
+            refreshHistory();
+        });
+
         settingsNote = new Label("Applies at once, and is remembered for the next time this window opens.");
         settingsNote.setWrapText(true);
         settingsNote.setMinHeight(Region.USE_PREF_SIZE);
 
         VBox box = new VBox(10, dark, labelled("Editor font size", font),
-            labelled("Statement timeout (s)", timeout), settingsNote,
+            labelled("Statement timeout (s)", timeout),
+            labelled("Statements kept in History", historyKept), settingsNote,
             new javafx.scene.control.Separator(), buildAnonymousRowsSetting(),
             new javafx.scene.control.Separator(), buildRememberedSetting(),
             new javafx.scene.control.Separator(), buildRerunSetting());
@@ -2807,6 +3891,8 @@ public final class KbsCliUiApplication extends Application {
         // CallerSession.restore on one connection, which is the identity leak this mutex exists to
         // prevent, and a write answered as the other run's caller is worse than a count.
         syncWritePanel();
+        // And the write SWEEP, which is the heaviest writer of the three.
+        syncWriteSweepPanel();
     }
 
     private void syncScenarioTrigger() {
@@ -3230,7 +4316,18 @@ public final class KbsCliUiApplication extends Application {
 
     /** The sessions a run would be made as, in picker order. Empty when none is held. */
     private List<SessionCache.Entry> writeCallersToRun() {
-        String chosen = writeCaller.getValue();
+        return writeCallersToRun(writeCaller.getValue());
+    }
+
+    /**
+     * The same, for a slot named rather than read off the shapes' picker.
+     *
+     * <p>Two write panels now choose a caller — the shapes and the sweep — and a helper that reads one
+     * picker directly would have answered the sweep's question about the shapes' caller. That is the
+     * failure this window has already had once, in the picker that showed one caller and returned
+     * another: what these name is who the writes are attributed to.
+     */
+    private List<SessionCache.Entry> writeCallersToRun(String chosen) {
         List<SessionCache.Entry> entries = new java.util.ArrayList<>();
         try {
             SessionCache cache = new SessionCache(Path.of("conf"));
@@ -3252,6 +4349,35 @@ public final class KbsCliUiApplication extends Application {
 
     /** The slots holding a live session, which are the only callers a write run can be made as. */
     private void refreshWriteCallers() {
+        refreshWriteCallers(null);
+    }
+
+    /**
+     * The same, after a sign-in, which is the one event that knows better than the picker does.
+     *
+     * <h3>Why a sign-in moves it and nothing else does</h3>
+     *
+     * <p>Signing in sets {@code selectedSlot} and says so in the status bar: "'bo' is now this window's
+     * caller". Until 2026-12-12 this list did not hear it. Sign in a second user and the bar named one
+     * caller while Run as went on naming the first -- and what Run as names is who the writes are
+     * attributed to. The same disease as the button cell below, from the other end: two controls
+     * disagreeing about whose session a run will use.
+     *
+     * <p>EVERY OTHER REFRESH STILL PRESERVES THE CHOICE. Opening a panel learns nothing about who the
+     * caller should be, and neither does a sign-out; only a sign-in carries that. So the preference is
+     * passed in rather than read from {@code selectedSlot}, which would let an unrelated refresh drag
+     * the picker along behind a slot chosen elsewhere.
+     *
+     * <h3>Not to "every signed-in caller"</h3>
+     *
+     * <p>That entry exists in the list only BECAUSE a second slot appeared, so selecting it would mean
+     * the event that created the option also chose it, landing the operator in a mode nobody picked.
+     * And it multiplies what the next press sends -- the sweep is 367 steps and 734 statements per
+     * caller. For a tool that writes, the broadest setting is the one that must always be deliberate.
+     *
+     * @param prefer the slot that has just signed in, or null to keep the current choice
+     */
+    private void refreshWriteCallers(String prefer) {
         String chosen = writeCaller.getValue();
         List<String> live = new java.util.ArrayList<>();
         try {
@@ -3268,7 +4394,8 @@ public final class KbsCliUiApplication extends Application {
         // does the same thing.
         if (live.size() > 1)
             live.add(0, EVERY_CALLER);
-        String target = chosen != null && live.contains(chosen) ? chosen
+        String target = prefer != null && live.contains(prefer) ? prefer
+                      : chosen != null && live.contains(chosen) ? chosen
                       : live.isEmpty() ? null : live.get(0);
         // THROUGH THE SELECTION MODEL, and cleared first. Replacing the items under a ComboBox leaves
         // its button cell rendering a ROW while the value is still the old object -- so inserting
@@ -3282,6 +4409,17 @@ public final class KbsCliUiApplication extends Application {
         writeCaller.getItems().setAll(live);
         if (target != null)
             writeCaller.getSelectionModel().select(target);
+        // THE SWEEP'S PICKER IS FILLED FROM THE SAME SLOTS, through the same selection model and for
+        // the same reason. One live-slot list, read once: two refreshes could show one panel a
+        // caller the other had stopped offering.
+        String sweepChosen = writeSweepCaller.getValue();
+        String sweepTarget = prefer != null && live.contains(prefer) ? prefer
+                           : sweepChosen != null && live.contains(sweepChosen) ? sweepChosen : target;
+        writeSweepCaller.getSelectionModel().clearSelection();
+        writeSweepCaller.setValue(null);
+        writeSweepCaller.getItems().setAll(live);
+        if (sweepTarget != null)
+            writeSweepCaller.getSelectionModel().select(sweepTarget);
         syncWritePanel();
     }
 
@@ -3465,7 +4603,11 @@ public final class KbsCliUiApplication extends Application {
 
     /** Why a run as these callers must not be offered, or null. */
     private String writeRefusalFor(List<SessionCache.Entry> callers) {
-        String chosen = writeCaller.getValue();
+        return writeRefusalFor(writeCaller.getValue(), callers);
+    }
+
+    /** The same, about a named slot — see {@link #writeCallersToRun(String)}. */
+    private String writeRefusalFor(String chosen, List<SessionCache.Entry> callers) {
         SessionCache.Entry first = callers.isEmpty() ? null : callers.get(0);
         String refusal = WriteRunConfirmation.refusal(chosen,
             first == null ? null : first.username(), writeServer(first));
@@ -3671,7 +4813,7 @@ public final class KbsCliUiApplication extends Application {
                     long startedAt = System.nanoTime();
                     WriteVerdict answer = runner.ask(shape.probe());
                     long tookMillis = (System.nanoTime() - startedAt) / 1_000_000L;
-                    boolean ok = shape.matched(answer);
+                    boolean ok = writeRowIsClean(shape, answer);
                     if (!memberCaller)
                         matched++;              // counted as asked, judged as neither
                     else if (ok)
@@ -3794,11 +4936,57 @@ public final class KbsCliUiApplication extends Application {
         if (!memberCaller)
             return UNJUDGED_MARK + " " + (answer.allowed() ? "allowed" : "refused")
                  + " — not a verdict: this shape declares what a MEMBER may write";
-        if (shape.matched(answer))
+        // A KNOWN GAP THAT IS STILL OPEN IS NOT A PASS. It agreed with the declaration, which is all
+        // `matched` can mean; what it agreed to is that the write is permitted and should not be.
+        // Marking that green is how a gap stops being counted -- so the row asks the same question the
+        // tally does, through writeRowIsClean, rather than asking `matched` and re-deciding here.
+        if (writeRowIsClean(shape, answer))
             return SUCCESS_MARK + " " + (shape.expectAllowed() ? "allowed" : "refused")
                  + ", as the rule says: " + shape.why();
-        return PROBLEM_MARK + " expected " + (shape.expectAllowed() ? "allowed" : "refused")
-             + ", because " + shape.why();
+        if (shape.matched(answer))
+            return PROBLEM_MARK + " " + (shape.expectAllowed() ? "allowed" : "refused")
+                 + ", and still should not be — " + shape.why();
+        // THE TWO DISAGREEMENTS ARE NOT THE SAME EVENT, which is what the coverage was added to say.
+        // Both used to read "expected allowed/refused"; a reader had to know the shape to know whether
+        // they were looking at a hole or at a feature that stopped working.
+        return PROBLEM_MARK + " " + writeMismatchKind(shape) + " — expected "
+             + (shape.expectAllowed() ? "allowed" : "refused") + ", because " + shape.why();
+    }
+
+    /**
+     * Whether a shape's answer is one nobody needs to look at — the ONE source the tally, the findings
+     * list and the row's own mark all read.
+     *
+     * <p>Three readings of "fine" would be three chances to disagree, and the disagreement this exists
+     * to prevent has a shape: {@code matched} asks only whether the server agreed with the
+     * declaration, and a KNOWN GAP that is still open agrees with it perfectly. Counted through
+     * {@code matched} alone, the bar would go green while the row beside it wore the problem mark —
+     * each half right on its own, which is the kind of contradiction nobody catches by looking.
+     */
+    static boolean writeRowIsClean(WriteShapes.Shape shape, WriteVerdict answer) {
+        if (answer == null || answer.outcome() == WriteVerdict.Outcome.COMMITTED)
+            return false;
+        return shape.matched(answer) && shape.coverage() != Probe.Coverage.KNOWN_GAP;
+    }
+
+    /**
+     * What a shape disagreeing with the server MEANS, in the words the finding leads with.
+     *
+     * <p>Four events wear one word without this. A control that let a write through is a hole and the
+     * reason this tool exists. A control that refused a write it is supposed to admit is a feature
+     * broken, worth fixing and not worth alarm. A deliberate permission that has gone is a decision
+     * somebody reversed without saying. And a known gap that has CLOSED is good news arriving as a
+     * mismatch, which is the one case where the right response is to update the declaration rather
+     * than the server.
+     */
+    static String writeMismatchKind(WriteShapes.Shape shape) {
+        if (shape.coverage() == Probe.Coverage.KNOWN_GAP)
+            return "a KNOWN GAP HAS CLOSED: the declaration is out of date, in the good direction";
+        if (shape.expectAllowed())
+            return shape.coverage() == Probe.Coverage.BY_DESIGN
+                   ? "A DELIBERATE PERMISSION IS GONE: a write allowed on purpose is now refused"
+                   : "A LEGITIMATE WRITE IS REFUSED: the rule no longer admits what it is for";
+        return "A CONTROL LET THIS THROUGH: a write that must be refused was authorized";
     }
 
     /**
@@ -3832,6 +5020,529 @@ public final class KbsCliUiApplication extends Application {
         }
         cache.put(entity, id);
         return id;
+    }
+
+    /** True while a run of the endpoint checks is in flight — one at a time, as the sweeps are. */
+    private boolean endpointsRunning;
+
+    /**
+     * Calls every check that has something to say about this caller, and judges each answer.
+     *
+     * <p>ON ONE CONNECTION, inside {@link #asCaller}, as the sweeps are: each check signs in on the
+     * connection it is given, and two runs at once would let one check be answered as the other run's
+     * caller — a wrong verdict in a tool whose whole output is "what does THIS caller get".
+     *
+     * <p>The run holds the kind it started with. The picker above can move while the calls are in
+     * flight, and a verdict judged against the expectation for a caller the window has since stopped
+     * being is worse than no verdict: it reads as an answer to a question nobody asked.
+     */
+    private void runEndpointChecks() {
+        if (endpointsRunning || sweepRunning || scenarioRunning) {
+            endpointsProgress.setText("✖ Another run is in flight. One at a time: they share a"
+                                      + " connection, and a call answered as the other run's caller"
+                                      + " would be judged against the wrong expectation.");
+            return;
+        }
+        Endpoints.CallerKind kind;
+        try {
+            kind = callerKind();
+        } catch (RuntimeException | java.io.IOException noSession) {
+            endpointsProgress.setText("✖ " + noSession.getMessage());
+            return;
+        }
+        List<Endpoints.EndpointCheck> asking = new ArrayList<>();
+        for (Endpoints.EndpointCheck check : Endpoints.checks())
+            if (check.expectationFor(kind) != null)
+                asking.add(check);
+        if (asking.isEmpty()) {
+            endpointsProgress.setText("✖ No check declares anything for that caller.");
+            return;
+        }
+        endpointsRunning = true;
+        endpointsRun.setDisable(true);
+        endpointChecks.getItems().clear();
+        endpointsProgress.setText(callingAs(kind) + ": " + asking.size() + " checks…");
+        long timeout = timeoutMillis;
+        Thread worker = new Thread(() -> {
+            List<String[]> rows = new ArrayList<>();
+            int[] tally = {0, 0};      // held, violated
+            String failure = null;
+            try {
+                asCaller(() -> {
+                    BusCallRunner runner = new BusCallRunner(timeout);
+                    for (Endpoints.EndpointCheck check : asking) {
+                        Endpoints.Expect expect = check.expectationFor(kind);
+                        BusCallRunner.Outcome outcome =
+                            runner.call(check.endpoint().address(), check.argument().get());
+                        String problem = expect.judge(outcome);
+                        if (problem == null) {
+                            tally[0]++;
+                            rows.add(new String[]{"✓", check.name(), expect.description()});
+                        } else {
+                            tally[1]++;
+                            rows.add(new String[]{"✗", check.name(),
+                                                  "expected " + expect.description() + "; " + problem});
+                        }
+                    }
+                    return null;
+                });
+            } catch (Exception broke) {
+                failure = broke.getMessage() == null ? broke.toString() : broke.getMessage();
+            }
+            String couldNotRun = failure;
+            javafx.application.Platform.runLater(() -> {
+                endpointChecks.getItems().setAll(rows);
+                endpointsRunning = false;
+                endpointsRun.setDisable(false);
+                if (couldNotRun != null)
+                    // THE ROWS STAY. A run that broke half way has still answered the checks it got
+                    // through, and throwing them away would hide a violation behind a failure.
+                    endpointsProgress.setText("✖ " + couldNotRun
+                        + (rows.isEmpty() ? "" : " (" + rows.size() + " asked before it stopped)"));
+                else
+                    endpointsProgress.setText(tally[1] == 0
+                        ? tally[0] + " held — " + callingAs(kind).toLowerCase(java.util.Locale.ROOT)
+                        : "✖ " + tally[1] + " VIOLATED, " + tally[0] + " held — "
+                          + callingAs(kind).toLowerCase(java.util.Locale.ROOT));
+            });
+        }, "endpoint-checks");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    /**
+     * The endpoints this tool may call, what each must answer, and a run that asks.
+     *
+     * <h3>Why a panel of its own</h3>
+     *
+     * <p>Every other measuring tool on the rail asks what a client STATEMENT may do: the probes, the
+     * sweep, the write sweep. These four are not statements. They run as the SERVER behind their own
+     * guards -- a guest's read-back of the cart it has just submitted, a member's claimable recordings,
+     * a device's push row, a livestream's support counts -- so no probe can see them, and what they
+     * answer to whom was until now only askable from the terminal.
+     *
+     * <h3>The list is an allow-list, and that is the point</h3>
+     *
+     * <p>A bus address is an operation and the next one along may write, so {@code Endpoints.ENDPOINTS}
+     * is the whole set this tool will call. The panel draws that list rather than offering a box to type
+     * an address into: a window that called whatever it was given would turn a read-scope tool into a
+     * way to run any operation as a signed-in caller.
+     *
+     * <h3>What a check expects depends on who is asking</h3>
+     *
+     * <p>Each check declares an expectation PER KIND of caller -- member, guest, nobody -- and a kind it
+     * says nothing about is not run as that kind. So the panel names the kind the window currently is,
+     * above the button: without it a reader would see nine checks and a run of six and have no way to
+     * tell which six, or why.
+     */
+    private javafx.scene.Node buildEndpointsPanel() {
+        Label title = new Label("The server's operations: which this tool may call, and what each must answer");
+        title.setWrapText(true);
+        // AND ITS OWN HEIGHT. A wrapped Label in a VBox short of room shrinks towards its minimum,
+        // which is one ellipsised line -- the trap the sweep panel's progress bar documents, in its
+        // other form. The note below already carried this line; the title did not, and showed "…".
+        title.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
+        title.setStyle("-fx-font-weight: bold;");
+
+        endpointsNote = new Label("Endpoints run AS THE SERVER behind their own guards, which is why no"
+            + " probe sees them: the probes ask what a client statement may read, and an endpoint is not"
+            + " a statement.\n\nFour of them are an allow-list this tool may send — on purpose, because a"
+            + " bus address is an operation and the next one along may write. The rest are shown so the"
+            + " surface can be seen, and Call does not reach them.\n\nA check asserts either the server's"
+            + " exact refusal sentence or a reply of the declared SHAPE: the keys it may carry and nothing"
+            + " else, which is how \"no amounts\", \"no persons\" and \"no e-mail\" are held.");
+        endpointsNote.setWrapText(true);
+        endpointsNote.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
+
+        endpointList = new ListView<>();
+        showEndpointList();
+        endpointList.setCellFactory(list -> new ListCell<>() {
+            @Override
+            protected void updateItem(Endpoints.Declared row, boolean empty) {
+                super.updateItem(row, empty);
+                if (empty || row == null) {
+                    setText(null);
+                    setGraphic(null);
+                    return;
+                }
+                Endpoints.Endpoint endpoint = row.endpoint();
+                // THE NAME IS OURS, AND ONLY THE FOUR HAVE ONE. A catalogue row is an operation this
+                // tool does not send, so it is drawn by its address and in the quiet ink: the reader
+                // should be able to see at a glance which of these the Call button could ever reach.
+                Label name = new Label(endpoint != null ? endpoint.name()
+                                       : row.address().substring(row.address().lastIndexOf('/') + 1));
+                name.setStyle("-fx-font-weight: bold; -fx-text-fill: "
+                              + (endpoint != null ? Theme.css(Theme.syntax().entity()) : Theme.muted())
+                              + ";");
+                Label address = new Label(row.address()
+                                          + (row.classified() ? "   " + row.audience() + " / " + row.kind()
+                                                              : "   not yet classified"));
+                address.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+                // WRAPPED, because the part that matters is at the END. An address plus its declared
+                // audience is longer than the panel, and a Label that ellipsises drops the audience --
+                // leaving the reader the one thing they could have worked out from the row's own name.
+                address.setWrapText(true);
+                Label says = new Label(endpoint != null ? endpoint.summary() : row.summary());
+                says.setWrapText(true);
+                says.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+                // WRAPPED TO THE LIST, not to a number. A fixed width is wrong the moment the panel is
+                // dragged wider, and a cell with no width at all lays its label out on one line and
+                // scrolls the rest of the sentence off the side -- which is what the first version did.
+                says.maxWidthProperty().bind(endpointList.widthProperty().subtract(34));
+                address.maxWidthProperty().bind(endpointList.widthProperty().subtract(34));
+                VBox lines = new VBox(1, name, address, says);
+                lines.setPadding(new Insets(3, 0, 3, 0));
+                setText(null);
+                setGraphic(lines);
+            }
+        });
+        // FOUR ROWS OF THREE LINES. The list is the allow-list, and an allow-list a reader has to
+        // scroll to see the end of is one they can believe has more in it than it has.
+        endpointList.setPrefHeight(310);
+        endpointList.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
+        endpointList.setPlaceholder(new Label("No endpoints."));
+
+        endpointsCaller = new Label();
+        endpointsCaller.setWrapText(true);
+        endpointsCaller.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
+
+        endpointsAll.setText("Show every operation the server declares");
+        endpointsAll.setStyle("-fx-mark-color: " + Theme.css(Theme.plain()) + ";"
+                              + "-fx-mark-highlight-color: transparent;");
+        endpointsAll.setOnAction(event -> showEndpointList());
+        endpointsAll.setTooltip(new Tooltip("The declared catalogue — every bus operation, not only the"
+            + " four this tool may send. Call stays fenced to those four."));
+        endpointsCount = new Label();
+        endpointsCount.setWrapText(true);
+        endpointsCount.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
+
+        endpointsRun.setOnAction(event -> runEndpointChecks());
+        endpointsCall.setOnAction(event -> callEndpoint(endpointList.getSelectionModel().getSelectedItem()));
+        endpointsCall.setTooltip(new Tooltip("Call the selected endpoint with values you give, as the"
+            + " caller in the header, and show what comes back."));
+        // NOTHING SELECTED, NOTHING TO CALL. The button says which endpoint it would call by being
+        // reachable only from a chosen row: there is no name box, because the list IS the allow-list.
+        // AND NOTHING OUTSIDE THE FOUR, whatever the list is showing. The catalogue names 97
+        // operations, most of which write; drawing them is how an operator sees the surface, and being
+        // able to press Call on one would be precisely what the allow-list exists to prevent. The fence
+        // is this binding and the null check in callEndpoint, not the contents of the list.
+        endpointsCall.disableProperty().bind(javafx.beans.binding.Bindings.createBooleanBinding(
+            () -> {
+                Endpoints.Declared chosen = endpointList.getSelectionModel().getSelectedItem();
+                return chosen == null || !chosen.callable();
+            },
+            endpointList.getSelectionModel().selectedItemProperty()));
+        endpointList.setOnMouseClicked(clicked -> {
+            if (clicked.getClickCount() == 2)
+                callEndpoint(endpointList.getSelectionModel().getSelectedItem());
+        });
+        endpointsRun.setTooltip(new Tooltip("Call each endpoint as the caller in the header, and judge"
+            + " the answer against what the check declares for that kind of caller."));
+        endpointsProgress = new Label();
+        endpointsProgress.setWrapText(true);
+        endpointsProgress.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
+
+        endpointChecks = new ListView<>();
+        endpointChecks.setCellFactory(list -> new ListCell<>() {
+            @Override
+            protected void updateItem(String[] row, boolean empty) {
+                super.updateItem(row, empty);
+                if (empty || row == null) {
+                    setText(null);
+                    setGraphic(null);
+                    return;
+                }
+                javafx.scene.text.Text mark = new javafx.scene.text.Text(row[0] + " ");
+                mark.setFill("✓".equals(row[0]) ? Theme.goodMark()
+                             : "✗".equals(row[0]) ? Theme.badMark() : Theme.mutedMark());
+                mark.setStyle("-fx-font-weight: bold;");
+                javafx.scene.text.Text named = new javafx.scene.text.Text(row[1]);
+                named.setFill(Theme.plain());
+                named.setStyle("-fx-font-weight: bold;");
+                javafx.scene.text.TextFlow top = new javafx.scene.text.TextFlow(mark, named);
+                Label said = new Label(row[2]);
+                said.setWrapText(true);
+                said.maxWidthProperty().bind(endpointChecks.widthProperty().subtract(34));
+                said.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+                VBox lines = new VBox(2, top, said);
+                lines.setPadding(new Insets(3, 0, 3, 0));
+                setText(null);
+                setGraphic(lines);
+            }
+        });
+        endpointChecks.setPlaceholder(new Label("Nothing run yet."));
+        VBox.setVgrow(endpointChecks, javafx.scene.layout.Priority.ALWAYS);
+
+        VBox body = new VBox(8, title, endpointsNote, endpointList, endpointsAll, endpointsCount,
+                             endpointsCaller,
+                             new HBox(6, endpointsRun, endpointsCall), endpointsProgress, endpointChecks);
+        body.setPadding(new Insets(10));
+        showEndpointCaller();
+        return body;
+    }
+
+    /**
+     * Which kind of caller the endpoints' guards will see this window as.
+     *
+     * <p>The same three-way the terminal makes, and deliberately the same order: a window with no
+     * session is nobody, the cart-link slot is a guest, and anything else holds an account. Asked afresh
+     * every time rather than kept, because the picker in the header moves.
+     */
+    private Endpoints.CallerKind callerKind() throws java.io.IOException {
+        if (anonymousCaller)
+            return Endpoints.CallerKind.ANONYMOUS;
+        return VisibilityDeclaration.Arm.GUEST_USERNAME.equals(callerEntry().username())
+             ? Endpoints.CallerKind.GUEST : Endpoints.CallerKind.MEMBER;
+    }
+
+    /**
+     * Calls one endpoint with values the operator gives, and shows what the server answers.
+     *
+     * <h3>Why a dialog that stays open</h3>
+     *
+     * <p>Because the question is never asked once. "What does this caller get for scope=video" is
+     * followed by audio, and by the same call as somebody else — and a dialog that shut on every answer
+     * would make the operator retype the argument to ask the obvious next question. Call leaves it up,
+     * with the last reply underneath.
+     *
+     * <h3>The cart uuid is not a parameter</h3>
+     *
+     * <p>It is the whole of a guest's claim to those bookings: whoever holds it reads them. The command
+     * line asks for it at a prompt rather than as a word, to keep it out of shell history; this asks for
+     * it in a password field and clears it when the dialog closes. It is not saved with the call, does
+     * not reach the history file or a favourite, and is never echoed into the reply pane.
+     *
+     * <p>Nor is the REPLY saved. cartPendingBookings answers with bookings, claimableBookings with a
+     * person's documents: real answers about real people, which is the point of asking. They stay on
+     * screen for as long as the dialog is open and go no further.
+     */
+    private void callEndpoint(Endpoints.Declared chosen) {
+        Endpoints.Endpoint endpoint = sendable(chosen);
+        if (endpoint == null)
+            return;
+        Endpoints.CallerKind kind;
+        try {
+            kind = callerKind();
+        } catch (RuntimeException | java.io.IOException noCaller) {
+            // NO CALLER, NO CALL. callerEntry throws when the chosen slot holds no usable session, and
+            // reading it is an IO operation; either way the answer is the same and it is said where the
+            // run would have been reported, not in a second dialog on top of the one being opened.
+            endpointsProgress.setText("✖ " + noCaller.getMessage());
+            return;
+        }
+        callDialog(endpoint, kind).showAndWait();
+    }
+
+    /**
+     * The dialog {@link #callEndpoint} shows: built apart from the showing, so what it asks for can be
+     * read by a check without a modal window nobody is there to close.
+     */
+    private Alert callDialog(Endpoints.Endpoint endpoint, Endpoints.CallerKind kind) {
+        Alert ask = themedAlert(Alert.AlertType.INFORMATION);
+        ask.initOwner(stage);
+        ask.setTitle("Call " + endpoint.name());
+        ask.setHeaderText(endpoint.name() + " — " + callingAs(kind).toLowerCase(java.util.Locale.ROOT));
+        Label address = new Label(endpoint.address());
+        address.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+        javafx.scene.layout.GridPane grid = new javafx.scene.layout.GridPane();
+        grid.setHgap(8);
+        grid.setVgap(6);
+        // THE SECOND COLUMN TAKES THE SLACK. Without it the fields keep their preferred width and run
+        // off the side of a dialog sized to its labels: an endpoint URL is longer than any column count.
+        javafx.scene.layout.ColumnConstraints labels = new javafx.scene.layout.ColumnConstraints();
+        javafx.scene.layout.ColumnConstraints fields = new javafx.scene.layout.ColumnConstraints();
+        fields.setHgrow(Priority.ALWAYS);
+        fields.setFillWidth(true);
+        grid.getColumnConstraints().setAll(labels, fields);
+        java.util.List<Endpoints.Argument> wanted = Endpoints.argumentsOf(endpoint);
+        java.util.List<java.util.function.Supplier<String>> reads = new ArrayList<>();
+        java.util.List<javafx.scene.control.TextInputControl> typed = new ArrayList<>();
+        int row = 0;
+        for (Endpoints.Argument argument : wanted) {
+            Label name = new Label(argument.label());
+            javafx.scene.Node control;
+            switch (argument.kind()) {
+                case SECRET -> {
+                    javafx.scene.control.PasswordField secret = new javafx.scene.control.PasswordField();
+                    secret.setMaxWidth(Double.MAX_VALUE);
+                    typed.add(secret);
+                    reads.add(secret::getText);
+                    control = secret;
+                }
+                case FLAG -> {
+                    javafx.scene.control.CheckBox flag = new javafx.scene.control.CheckBox();
+                    flag.setStyle("-fx-mark-color: " + Theme.css(Theme.plain()) + ";"
+                                  + "-fx-mark-highlight-color: transparent;");
+                    reads.add(() -> String.valueOf(flag.isSelected()));
+                    control = flag;
+                }
+                default -> {
+                    TextField text = new TextField();
+                    text.setMaxWidth(Double.MAX_VALUE);
+                    typed.add(text);
+                    reads.add(text::getText);
+                    control = text;
+                }
+            }
+            Label hint = new Label(argument.hint());
+            hint.setStyle("-fx-text-fill: " + Theme.muted() + "; -fx-font-size: 11px;");
+            grid.add(name, 0, row);
+            grid.add(control, 1, row);
+            grid.add(hint, 1, row + 1);
+            row += 2;
+        }
+        javafx.scene.control.TextArea answered = new javafx.scene.control.TextArea();
+        answered.setEditable(false);
+        answered.setWrapText(true);
+        answered.setPrefRowCount(10);
+        answered.setPromptText("The reply appears here. It is not saved anywhere.");
+        // AND THE PROMPT IN THE THEME'S QUIET INK. Modena's own prompt colour is derived from the
+        // control's background for a LIGHT control; on this one it comes out barely above the panel.
+        answered.setStyle("-fx-font-family: monospace; -fx-font-size: 12px;"
+                          + "-fx-prompt-text-fill: " + Theme.muted() + ";");
+        Label state = new Label();
+        VBox body = new VBox(8, address, grid, state, answered);
+        body.setPadding(new Insets(4, 6, 0, 0));
+        ask.getDialogPane().setContent(body);
+        ask.getDialogPane().setPrefWidth(520);
+        ask.setResizable(true);
+        ButtonType call = new ButtonType("Call", javafx.scene.control.ButtonBar.ButtonData.APPLY);
+        ask.getButtonTypes().setAll(call, ButtonType.CLOSE);
+        Button caller = (Button) ask.getDialogPane().lookupButton(call);
+        caller.setDefaultButton(true);
+        // THE DIALOG STAYS. A DialogPane button closes the dialog unless the action is consumed, and
+        // this one is here to be pressed again with the next value.
+        caller.addEventFilter(javafx.event.ActionEvent.ACTION, pressed -> {
+            pressed.consume();
+            java.util.List<String> values = new ArrayList<>();
+            for (java.util.function.Supplier<String> each : reads)
+                values.add(each.get() == null ? "" : each.get());
+            caller.setDisable(true);
+            state.setText("Calling…");
+            state.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+            long timeout = timeoutMillis;
+            Thread worker = new Thread(() -> {
+                String mark, said;
+                try {
+                    Object argument = Endpoints.argumentFor(endpoint, values);
+                    BusCallRunner.Outcome outcome =
+                        asCaller(() -> new BusCallRunner(timeout).call(endpoint.address(), argument));
+                    mark = outcome.refused() ? "refused" : "answered";
+                    said = outcome.refused() ? outcome.refusal() : Endpoints.render(outcome.reply());
+                } catch (Exception failed) {
+                    mark = "failed";
+                    said = String.valueOf(failed.getMessage());
+                }
+                String markSaid = mark, text = said;
+                Platform.runLater(() -> {
+                    state.setText(markSaid.equals("answered") ? "answered" : markSaid);
+                    state.setStyle("-fx-text-fill: " + Theme.css(markSaid.equals("answered")
+                        ? Theme.goodMark() : Theme.badMark()) + ";");
+                    answered.setText(text);
+                    caller.setDisable(false);
+                });
+            }, "endpoint-call");
+            worker.setDaemon(true);
+            worker.start();
+        });
+        // THE CREDENTIAL DOES NOT OUTLIVE THE DIALOG, and neither does the answer. Nothing here is
+        // written to the history store or a favourite; clearing the fields is what is left to do, and
+        // it hangs off the dialog rather than off the line after showAndWait, so it still happens when
+        // the window is closed by the escape key or by the title bar.
+        ask.setOnHidden(gone -> {
+            for (javafx.scene.control.TextInputControl field : typed)
+                field.clear();
+            answered.clear();
+        });
+        return ask;
+    }
+
+    /**
+     * The endpoint a chosen row would send, or null when this tool may not send it.
+     *
+     * <p>THE SECOND HALF OF THE FENCE, and a method of its own so it can be asserted without opening
+     * anything. The button is disabled for a row outside the allow-list, but a double-click arrives at
+     * {@link #callEndpoint} whatever is under it, so the question is asked again here -- where it cannot
+     * be got round by a gesture nobody thought about. A check that had to invoke the whole of
+     * callEndpoint to test this would enter the dialog's nested event loop and hang rather than fail,
+     * which is how the first version of it behaved under mutation.
+     *
+     * <p><b>The two conditions are not two fences.</b> {@code callable()} is set from
+     * {@code Endpoints.ENDPOINTS} when the row is built and {@code endpoint()} searches that same list,
+     * so they cannot disagree, and dropping either leaves the behaviour unchanged -- a mutation proved
+     * exactly that. What protects this is that ENDPOINTS is a literal list of four, not that it is
+     * consulted twice. The second condition is here to say so at the point of use, not to catch a case
+     * the first would miss.
+     */
+    private static Endpoints.Endpoint sendable(Endpoints.Declared chosen) {
+        return chosen == null || !chosen.callable() ? null : chosen.endpoint();
+    }
+
+    /**
+     * Fills the list with the four this tool may call, or with everything the catalogue declares.
+     *
+     * <p>Both are {@code Declared} rows, so the cell and the Call fence do not change with the toggle --
+     * what changes is how many rows there are. The count line beneath says which of the two is on screen
+     * and how much of the catalogue nobody has classified, because a reader looking at 97 rows of
+     * addresses is owed the fact that 93 of them carry no judgement yet.
+     */
+    private void showEndpointList() {
+        java.util.List<Endpoints.Declared> rows = Endpoints.catalogue();
+        boolean all = endpointsAll.isSelected();
+        java.util.List<Endpoints.Declared> shown = new ArrayList<>();
+        for (Endpoints.Declared row : rows)
+            if (all || row.callable())
+                shown.add(row);
+        endpointList.getItems().setAll(shown);
+        if (endpointsCount != null) {
+            long unclassified = rows.stream().filter(row -> !row.classified()).count();
+            // DECLARED, not registered. Nothing here asked a server what it runs: the catalogue is a
+            // file, and the word is the difference between "the server has these" and "these are
+            // written down". A running server's own list is BusCallModuleBooter's, and no endpoint
+            // serves it yet.
+            endpointsCount.setText(rows.size() + " operations declared, " + Endpoints.ENDPOINTS.size()
+                + " of them callable from here" + (unclassified == 0 ? "."
+                : "; " + unclassified + " carry no audience yet.")
+                + " From the declaration, not from a server.");
+            endpointsCount.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+        }
+    }
+
+    /**
+     * How a caller kind reads in a sentence.
+     *
+     * <p>{@code CallerKind.label()} is a word for a column -- "member", "guest", "anonymous" -- and a
+     * window that writes "as a anonymous" is a window somebody stops reading carefully.
+     */
+    private static String callingAs(Endpoints.CallerKind kind) {
+        return switch (kind) {
+            case MEMBER -> "Calling as a member";
+            case GUEST -> "Calling as a guest";
+            case ANONYMOUS -> "Calling with no session at all";
+        };
+    }
+
+    /** Says who the run would go out as, and how many of the checks have anything to say about them. */
+    private void showEndpointCaller() {
+        if (endpointsCaller == null)
+            return;
+        Endpoints.CallerKind kind;
+        try {
+            kind = callerKind();
+        } catch (RuntimeException | java.io.IOException noSession) {
+            endpointsCaller.setText("No caller: " + noSession.getMessage());
+            endpointsCaller.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+            endpointsRun.setDisable(true);
+            return;
+        }
+        int says = 0;
+        for (Endpoints.EndpointCheck check : Endpoints.checks())
+            if (check.expectationFor(kind) != null)
+                says++;
+        endpointsCaller.setText(callingAs(kind) + " — " + says + " of "
+            + Endpoints.checks().size() + " checks declare what that caller must get.");
+        endpointsCaller.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+        endpointsRun.setDisable(false);
     }
 
     private javafx.scene.Node buildSweepPanel() {
@@ -5740,12 +7451,948 @@ public final class KbsCliUiApplication extends Application {
                 }
                 // Re-decided per cell rather than cached: a theme flip rebuilds nothing here, and a
                 // verdict left in the other theme's red is the one thing on screen that would be
-                // hardest to see. Untouched for every other column, so ordinary results keep the text
-                // colour the theme gives them.
+                // hardest to see.
                 if (coloured)
                     setTextFill(empty || value == null ? Theme.plain() : markColour(value));
+                // ONE WEIGHT ACROSS THE GRID. Every other column of a result is drawn by valueCell,
+                // which is bold, so a verdict left at regular would be the one lighter column in the
+                // table -- the lightest thing on screen would be the one saying refused. Theme records
+                // that a coloured span in this window needs the weight to reach its colour.
+                setStyle("-fx-font-weight: bold;");
             }
         };
+    }
+
+    /**
+     * One cell of a result grid: bold, and coloured by WHAT IT HOLDS.
+     *
+     * <p>Two kinds, and the colour is the whole of the difference. An identity is named --
+     * {@code Organization 242} -- in the entity colour, as the explorer names it. Everything else is
+     * a value, in {@link Theme#plain}: the same two-way split the statement above the table already
+     * draws, where the names of things are coloured and the literals are not.
+     *
+     * <p>THE GRID USED TO TAKE WHITE AS THE CONTROL GAVE IT, which is not the window's white. A table
+     * cell left alone is drawn in the stylesheet's text colour -- a grey derived from the control
+     * base -- so values sat a shade under the statement quoting them, in a window where every other
+     * white is Theme's. They are the window's colour now, at the weight this window gives text it
+     * means you to read.
+     *
+     * <p>A VERDICT IS NEITHER, and keeps {@link #readableCell}: its red and green are a measurement,
+     * saying the answer disagreed with the declaration, which is a different kind of statement from
+     * the two this cell's colours make. It is bold like the rest, so the grid has one weight.
+     *
+     * <p>DRAWN AS THE EXPLORER DRAWS IT, in the entity colour and the same weight, because it is the
+     * same fact about the same object: the grid saying {@code ID[Organization:242]} while the graph
+     * beside it said {@code Organization 242} was one window with two spellings for one thing. The
+     * text now comes from {@link dev.webfx.stack.db.query.cli.DqlEntityTable#name} for both.
+     *
+     * <p>Per ROW and not per column, because that is how it is recorded: a column of identities with
+     * one null in it has a blank cell that names nothing, and a cell that names nothing is not
+     * painted as though it did. Cells are recycled, so the fill is set on every pass -- a recycled
+     * one that kept the last row's green would be the colour claiming an identity that is not there.
+     *
+     * <p>Re-asked from Theme at render time, like every other painted cell here, so a flip repaints.
+     */
+    /**
+     * Makes a drawn identity open the graph at the object it names.
+     *
+     * <p>The grid says {@code Country 77} and the explorer says {@code Country 77}, so the one is
+     * plainly the other written in a different place; this is the step from the one to the other that
+     * a reader would otherwise take by hand — press Tree, open the right row, read down it.
+     *
+     * <p>The hand and the underline are the whole of the affordance. A coloured word in a grid is not
+     * obviously a thing to press, and this window has coloured words that are not.
+     */
+    private void opensOnto(javafx.scene.Node node, ResultView view, int row, String target) {
+        node.setCursor(javafx.scene.Cursor.HAND);
+        node.setOnMouseClicked(click -> {
+            if (click.getButton() == javafx.scene.input.MouseButton.PRIMARY
+                && click.getClickCount() == 1)
+                reveal(view, row, target);
+        });
+        node.setOnMouseEntered(entered -> underline(node, true));
+        node.setOnMouseExited(exited -> underline(node, false));
+    }
+
+    /** The same node, saying nothing: what a recycled cell must be left as. */
+    private static void notALink(javafx.scene.Node node) {
+        node.setCursor(null);
+        node.setOnMouseClicked(null);
+        node.setOnMouseEntered(null);
+        node.setOnMouseExited(null);
+        underline(node, false);
+    }
+
+    /** Text and Labeled both underline, and share no type that says so. */
+    private static void underline(javafx.scene.Node node, boolean on) {
+        if (node instanceof javafx.scene.text.Text text)
+            text.setUnderline(on);
+        else if (node instanceof javafx.scene.control.Labeled labeled)
+            labeled.setUnderline(on);
+    }
+
+    /**
+     * Opens the graph on one object, named as the grid named it.
+     *
+     * <p>The row is opened whatever happens, because the row is where the reader was: clicking a name
+     * in row 7 and landing anywhere but row 7 would be the window losing their place. The object is
+     * then looked for UNDER THAT ROW, so the answer is the one in front of them and not the same
+     * entity reached through somebody else's row.
+     *
+     * <p>Found or not found, the row ends up open and selected. Not finding it is possible — the graph
+     * is only what the query loaded — and leaving the reader on a closed tree would tell them nothing
+     * about why.
+     */
+    private void reveal(ResultView view, int row, String target) {
+        showExplorer(view);
+        TreeItem<dev.webfx.stack.db.query.cli.DqlEntityTree.Node> root = view.explorer.getRoot();
+        if (root == null || row < 0 || row >= root.getChildren().size())
+            return;
+        TreeItem<dev.webfx.stack.db.query.cli.DqlEntityTree.Node> rowItem = root.getChildren().get(row);
+        rowItem.setExpanded(true);
+        // THE ROW ITSELF IS AN ANSWER. The id column names the row's own entity, so the thing clicked
+        // is sometimes the line the search would start under rather than anything beneath it.
+        TreeItem<dev.webfx.stack.db.query.cli.DqlEntityTree.Node> found =
+            target.equals(rowItem.getValue().label()) ? rowItem : findUnder(rowItem, target);
+        if (found == null)
+            found = rowItem;
+        for (TreeItem<dev.webfx.stack.db.query.cli.DqlEntityTree.Node> above = found.getParent(); above != null; above = above.getParent())
+            above.setExpanded(true);
+        found.setExpanded(true);
+        view.explorer.getSelectionModel().select(found);
+        view.explorer.scrollTo(view.explorer.getRow(found));
+    }
+
+    /** How deep under a row an object is looked for. */
+    private static final int REVEAL_DEPTH = 4;
+
+    /**
+     * The nearest line under that row naming that object, or null.
+     *
+     * <p><b>Breadth first, bounded, and remembering where it has been — because this graph has cycles.</b>
+     * A document's person's primary document is that document, so a walk that followed every link
+     * would not finish. The depth stops a wide answer from growing half the store to find nothing, and
+     * the seen set stops a ring from being walked twice; asking for children is what BUILDS them, so
+     * both limits are limits on work and not only on time.
+     *
+     * <p>Nearest, because an object reachable two ways should be shown by the shorter one: that is the
+     * one the reader can see is the same fact.
+     */
+    private static TreeItem<dev.webfx.stack.db.query.cli.DqlEntityTree.Node> findUnder(TreeItem<dev.webfx.stack.db.query.cli.DqlEntityTree.Node> from, String target) {
+        java.util.Deque<TreeItem<dev.webfx.stack.db.query.cli.DqlEntityTree.Node>> queue = new java.util.ArrayDeque<>();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        queue.add(from);
+        for (int depth = 0; depth < REVEAL_DEPTH && !queue.isEmpty(); depth++)
+            for (int width = queue.size(); width > 0; width--) {
+                TreeItem<dev.webfx.stack.db.query.cli.DqlEntityTree.Node> at = queue.poll();
+                for (TreeItem<dev.webfx.stack.db.query.cli.DqlEntityTree.Node> child : at.getChildren()) {
+                    dev.webfx.stack.db.query.cli.DqlEntityTree.Node node = child.getValue();
+                    if (node.link() && target.equals(node.target()))
+                        return child;
+                    if (node.link() && seen.add(node.target()))
+                        queue.add(child);
+                }
+            }
+        return null;
+    }
+
+    /**
+     * A group's members, each drawn as it would be in a cell of its own.
+     *
+     * <p>FLATTENED, because the header above already says what the shape is:
+     * {@code country.(name, continent.name)} heads the column, so the cell's job is the values, not
+     * a second rendering of the structure. A nested group contributes its own members in order.
+     *
+     * <p>An absent member contributes nothing rather than an empty slot -- the separators are between
+     * what is there, so a country with no continent recorded reads as one name and not as a name
+     * followed by a dangling dot.
+     */
+    /**
+     * The box a yes or a no is drawn as.
+     *
+     * <p>ON A COLUMN THAT CAN BE WRITTEN, ONE CLICK IS THE WHOLE EDIT. Everywhere else a cell is
+     * opened by double-clicking it, and a flag that kept that gesture cost three clicks to change:
+     * two to open the editor, one to toggle the box it put there. A box nobody can click is not a
+     * checkbox, it is a picture of one.
+     *
+     * <p>The stray click that this invites costs nothing it cannot take back. A toggle is a change
+     * WAITING, washed amber and sent only when the writes are sent; and clicking it back removes it
+     * outright rather than queueing a second change, because {@code DqlEntityEdit.write} drops a
+     * value equal to the one the row already holds.
+     *
+     * <p>Where the column cannot be written the box stays a picture: mouse-transparent rather than
+     * disabled, since a disabled box is greyed, which reads as "this one cannot be set" when what is
+     * true is "this one is not set from here".
+     *
+     * @param reads   what the cell now says, pending change included, or null when it says nothing
+     * @param toggled what to do with the new value, or null where the column cannot be written
+     */
+    private static javafx.scene.Node tick(String reads, java.util.function.Consumer<Boolean> toggled) {
+        javafx.scene.control.CheckBox box = new javafx.scene.control.CheckBox();
+        box.setSelected(Boolean.parseBoolean(reads));
+        // THE TICK'S OWN COLOUR, PINNED. Modena ladders -fx-mark-color off the control's base --
+        // white where the base is dark, dark where it is light -- and hovering swaps that base for a
+        // lighter one. On the dark theme the ladder crossed its threshold under the pointer and the
+        // tick turned black against a dark box: the one moment a reader is looking hardest at a cell
+        // is the moment it went invisible. A fixed colour has no threshold to cross.
+        //
+        // The highlight goes with it: it is the pale shadow modena lays under the mark to lift it off
+        // a light box, and under a white tick on a dark one it only furs the edges.
+        box.setStyle("-fx-mark-color: " + Theme.css(Theme.plain()) + ";"
+                     + "-fx-mark-highlight-color: transparent;");
+        box.setMouseTransparent(toggled == null);
+        // NEVER A TAB STOP. A grid of flags would otherwise put one between every cell and the next,
+        // and the key that moves across a table is the arrow key.
+        box.setFocusTraversable(false);
+        if (toggled != null)
+            box.setOnAction(fired -> toggled.accept(box.isSelected()));
+        return box;
+    }
+
+    private HBox groupBox(ResultView view, int row, dev.webfx.stack.db.query.cli.DqlEntityTable.Value value) {
+        HBox flow = new HBox();
+        flow.setAlignment(Pos.CENTER_LEFT);
+        java.util.List<dev.webfx.stack.db.query.cli.DqlEntityTable.Value> members = new java.util.ArrayList<>();
+        collect(view, row, value, members);
+        for (int i = 0; i < members.size(); i++) {
+            if (i > 0)
+                flow.getChildren().add(gap(dev.webfx.stack.db.query.cli.DqlEntityTable.Value.JOIN));
+            dev.webfx.stack.db.query.cli.DqlEntityTable.Value member = members.get(i);
+            // A CHANGE WAITING ON ONE OF THESE MEMBERS IS SHOWN HERE, as the graph's folded row
+            // shows it: a group cell is several fields drawn in one place, and a field that has
+            // been changed reads the same here as it does in the column of its own. Unquoted,
+            // unlike the graph's preview -- this cell joins its members with a separator rather
+            // than writing them as `name: value`, so there is nothing for quotes to disambiguate.
+            String waiting = member.path() == null ? null : changedAt(view, row, member.path());
+            String reads = waiting != null ? waiting : member.text();
+            javafx.scene.text.Text drawn = piece(reads,
+                member.isReference() ? Theme.syntax().entity() : Theme.plain(), true);
+            // A CHANGED MEMBER IS NO LONGER WHAT IT NAMED. Re-pointing a link is not something this
+            // tool does, so a member that has been typed over is a value, and following it to the
+            // entity it used to name would open the wrong thing.
+            if (member.isReference() && waiting == null)
+                opensOnto(drawn, view, row, member.text());
+            flow.getChildren().add(drawn);
+        }
+        return flow;
+    }
+
+    /** What a change waiting on that path reads, or null when none waits. */
+    private static String changedAt(ResultView view, int row, String path) {
+        dev.webfx.stack.db.query.cli.DqlEntityEdit session = sessionOf(view.shown);
+        return session == null || row < 0 || path == null ? null : session.changedText(row, path);
+    }
+
+    /**
+     * Every member with something to show, in order, descending into nested groups.
+     *
+     * <p>A member held nothing and so was left out; now something has been typed into it, and
+     * leaving it out would make the change invisible in this cell while the column of its own
+     * showed it. So a member with a change waiting on it is shown whether or not it was empty —
+     * which also keeps the separators honest, since the thing being punctuated now exists.
+     */
+    private static void collect(ResultView view, int row,
+                                dev.webfx.stack.db.query.cli.DqlEntityTable.Value value, java.util.List<dev.webfx.stack.db.query.cli.DqlEntityTable.Value> members) {
+        if (value.kind() == dev.webfx.stack.db.query.cli.DqlEntityTable.Value.Kind.GROUP && value.parts() != null) {
+            for (dev.webfx.stack.db.query.cli.DqlEntityTable.Value part : value.parts())
+                collect(view, row, part, members);
+            return;
+        }
+        if (!value.text().isEmpty() || changedAt(view, row, value.path()) != null)
+            members.add(value);
+    }
+
+    /**
+     * The session behind whichever reading is on screen.
+     *
+     * <p>A CHANGE BELONGS TO THE TAB, not to one reading of it. Only the drawn reading can be written
+     * to — its columns are the statement's fields — but pressing Raw must not make a pending change
+     * disappear from the screen, which is precisely the state this window must never be in. So the raw
+     * reading is asked, and it points back at the drawn one it was paired with.
+     */
+    private static dev.webfx.stack.db.query.cli.DqlEntityEdit sessionOf(Result result) {
+        if (result == null)
+            return null;
+        if (result.edit() != null)
+            return result.edit();
+        return result.alternate() == null ? null : result.alternate().edit();
+    }
+
+    /**
+     * Writes what was typed into a cell of the grid, and says whether it was taken.
+     */
+    private boolean applyEdit(ResultView view, Result result, int row, int column, String typed) {
+        dev.webfx.stack.db.query.cli.DqlEntityEdit session = result.edit();
+        return session != null && row >= 0
+            && tookEdit(view, session.set(row, column, typed));
+    }
+
+    /** The same, for a dotted path from a row — how the graph names the thing being written to. */
+    private boolean applyEdit(ResultView view, Result result, int row, String path, String typed) {
+        dev.webfx.stack.db.query.cli.DqlEntityEdit session = result.edit();
+        return session != null && row >= 0
+            && tookEdit(view, session.set(row, path, typed));
+    }
+
+    /**
+     * What to do about one answer from the session.
+     *
+     * <p>A REFUSAL IS SAID OUT LOUD, in the status bar, in the session's own words. The alternative --
+     * a cell that quietly snaps back to what it held -- is indistinguishable from a mis-click, and the
+     * reader is left to guess whether the field will not take that value or whether the window missed
+     * the keystroke.
+     */
+    private boolean tookEdit(ResultView view, dev.webfx.stack.db.query.cli.DqlEntityEdit.Change change) {
+        if (!change.accepted()) {
+            // A REFUSED VALUE IS A PROBLEM, and the status line only paints one white-on-red when it
+            // is marked as one. The cell has snapped back to what it held, so the refusal is the only
+            // thing on screen that says why — it should not read like a note.
+            status.setText(PROBLEM_MARK + " " + change.problem());
+            return false;
+        }
+        syncEditStrip(view);
+        return true;
+    }
+
+    /**
+     * Puts the strip where it belongs for what this tab is holding, and redraws both views.
+     *
+     * <p>BOTH, every time, because one object shows up in both: a name changed in the grid is the same
+     * name the graph has open two rows down, and refreshing only the one in front would leave the
+     * other saying something that is no longer true the moment it is looked at.
+     */
+    private void syncEditStrip(ResultView view) {
+        dev.webfx.stack.db.query.cli.DqlEntityEdit session = sessionOf(view.shown);
+        int waiting = session == null ? 0 : session.waitingCount();
+        boolean pending = session != null && session.hasChanges() && waiting > 0;
+        // WHO AND WHERE, not just how many. This window's whole arrangement rests on never letting a
+        // reader forget which caller and which host they are working as, and that matters more at the
+        // moment of a write than at any other -- see ResultOrigin.
+        String who = view.origin.describe();
+        // THE WORD, beside the colour and the border's thickness. Three channels for the one fact
+        // that decides what a mistake costs here, because colour alone fails a red-green deficiency
+        // and a thickness alone fails a glance -- the same rule the pad's own band is built on.
+        ServerEnvironment environment = environmentOf(view);
+        String where = environment == ServerEnvironment.UNKNOWN ? "" : " · " + environment.label();
+        view.showEditStrip(pending
+            ? waiting + (waiting == 1 ? " change waiting" : " changes waiting")
+              + (who.isBlank() ? "" : " · " + who) + where
+            : null);
+        styleEditStrip(view);
+        view.table.refresh();
+        view.explorer.refresh();
+    }
+
+    /**
+     * Gives one tab's strip the colour of the server it would write to.
+     *
+     * <p>Coloured by the server the ROWS CAME FROM, not by wherever the picker points now. These
+     * changes are against those rows: moving the picker does not move them, and a strip that turned
+     * red because somebody glanced at production in another tab would be saying something untrue about
+     * the changes under it. Saving while the picker has moved is refused outright — see
+     * {@link #callerMoved} — so the strip never has to describe a write that cannot happen.
+     */
+    private void styleEditStrip(ResultView view) {
+        if (view == null)
+            return;
+        ServerEnvironment environment = environmentOf(view);
+        view.paintEditStrip(Theme.serverPanel(environment), Theme.serverFrame(environment),
+                            Theme.serverFrameWidth(environment));
+    }
+
+    /**
+     * Every open tab's strip, for when the server or the theme changes under them.
+     *
+     * <p>A strip is per tab and the server is not: switching the picker from staging to production
+     * with changes waiting in three tabs must recolour all three, not the one in front. Called from
+     * {@link #styleServerMark}, which already runs on both of those.
+     */
+    /**
+     * Which kind of server a tab's changes belong to: where its rows were READ.
+     *
+     * <p>Falls back to the picker only for a tab with no origin recorded, which is a tab nothing was
+     * read into and therefore a tab with nothing to save.
+     */
+    private ServerEnvironment environmentOf(ResultView view) {
+        String server = view == null ? null : view.origin.server();
+        if (server == null || server.isBlank())
+            server = serverBox == null ? "" : serverBox.getEditor().getText();
+        return ServerEnvironment.of(server);
+    }
+
+    private void styleEditStrips() {
+        if (results == null)
+            return;
+        for (javafx.scene.control.Tab each : results.getTabs())
+            if (each.getUserData() instanceof ResultView view)
+                styleEditStrip(view);
+    }
+
+    /** Drops everything pending. Nothing underneath was ever altered, so there is nothing to put back. */
+    private void cancelEdits(ResultView view) {
+        dev.webfx.stack.db.query.cli.DqlEntityEdit session = sessionOf(view.shown);
+        if (session == null)
+            return;
+        int dropped = session.waitingCount();
+        session.cancel();
+        syncEditStrip(view);
+        status.setText(dropped == 0 ? "There was nothing waiting."
+            : dropped + (dropped == 1 ? " change" : " changes") + " dropped — the rows read as they"
+              + " were read.");
+    }
+
+    /**
+     * Shows what would be sent, and sends it if that is confirmed.
+     *
+     * <p>THE PREVIEW IS GENERATED, NOT DESCRIBED. It comes from the same call the submit makes, so the
+     * statements on screen are the statements that go; a dialog that summarised the changes in prose
+     * would be a second account of them, and the one failure a confirmation must not have is
+     * disagreeing with what it confirms.
+     */
+    private void saveEdits(ResultView view) {
+        Result result = view.shown;
+        dev.webfx.stack.db.query.cli.DqlEntityEdit session = sessionOf(result);
+        if (session == null || !session.hasChanges()) {
+            syncEditStrip(view);
+            return;
+        }
+        // A TRANSACTION IS THE PAD'S BUFFER, AND THESE DO NOT JOIN IT. Sending them while one is open
+        // would put them in the database BEFORE writes the operator typed earlier and has not committed
+        // -- the opposite order to the one the screen shows. Refused in words rather than sent anyway,
+        // and refused rather than silently buffered, because buffering them would need the transaction
+        // and this session to agree about what has been cancelled and what has gone, and they have no
+        // way to.
+        if (writeBatch.isOpen()) {
+            status.setText(PROBLEM_MARK + " A transaction is open with " + writeBatch.describeSize()
+                + " waiting, and"
+                + " these changes would not join it — they would reach the database first. Commit the"
+                + " transaction or roll it back, then save these.");
+            return;
+        }
+        // AND THE WINDOW MUST STILL BE THE CALLER THOSE ROWS WERE READ AS. asCaller runs as whoever
+        // the PICKER names now, not as the origin -- so reading rows as one slot, switching the picker,
+        // and pressing Save would have sent the changes as somebody else, possibly at another host,
+        // while the dialog above them said "as" the caller they were read as. That is the quiet
+        // substitution this whole window is arranged to prevent, and the pad already refuses it for a
+        // transaction's buffered writes; this is the same act on the same grounds.
+        String moved = callerMoved(view);
+        if (moved != null) {
+            status.setText(PROBLEM_MARK + " " + moved);
+            return;
+        }
+        java.util.List<String> statements;
+        try {
+            statements = session.preview();
+        } catch (RuntimeException cannotShow) {
+            // NOT SENT. If this tool cannot say what it is about to do, it does not do it.
+            status.setText(PROBLEM_MARK + " These changes could not be turned into statements, so"
+                           + " nothing was sent: "
+                           + cannotShow);
+            return;
+        }
+        if (statements.isEmpty()) {
+            status.setText("There is nothing to send.");
+            syncEditStrip(view);
+            return;
+        }
+        int count = statements.size();
+        view.saveEdits.setDisable(true);
+        // A WORKER, AND THE WHOLE THING INSIDE asCaller -- the confirmation included, which is why the
+        // dialog is asked through askOnFxThread rather than shown here. The connection and the restored
+        // session live exactly as long as that call: ask first and send after it returns, and the send
+        // goes out with no session restored, as whoever the next call happens to restore. executeWrite
+        // is built this way for the same reason, and this is the same act.
+        new Thread(() -> {
+            try {
+                sendEdits(view, session, statements, count);
+            } catch (Exception refused) {
+                // THE CHANGES STAY WAITING. A refused write is usually one value the server would not
+                // take, and dropping the other nine because of it would make the operator type them
+                // all again.
+                Platform.runLater(() -> notSent(view, refused));
+            } finally {
+                Platform.runLater(() -> view.saveEdits.setDisable(false));
+            }
+        }, "kbs-cli-save").start();
+    }
+
+    /**
+     * Asks, then sends — <b>both inside the caller's own connection</b>.
+     *
+     * <p>A METHOD, for the reason {@code executeBound} gives about routing: the one thing this must not
+     * get wrong is sending as somebody other than the caller the rows were read as, and a rule inside a
+     * thread body cannot be asked a question. Here it can — a check points the window at no server at
+     * all and gets back the refusal only the WRITE door gives, which is how it knows the save went
+     * through that door rather than straight to the submit service.
+     */
+    private void sendEdits(ResultView view, dev.webfx.stack.db.query.cli.DqlEntityEdit session,
+                           java.util.List<String> statements, int count) throws Exception {
+        asCaller(() -> {
+            if (!askOnFxThread(() -> confirmEdits(view, statements))) {
+                Platform.runLater(() -> status.setText("Cancelled. Nothing was sent."));
+                return null;
+            }
+            int changed = session.submitAndWait(timeoutMillis);
+            Platform.runLater(() -> {
+                syncEditStrip(view);
+                status.setText(SUCCESS_MARK + " "
+                    + count + (count == 1 ? " statement" : " statements") + " sent, "
+                    + changed + (changed == 1 ? " row" : " rows") + " changed"
+                    + (view.origin.describe().isBlank() ? "" : ", as " + view.origin.describe()));
+            });
+            return null;
+        });
+    }
+
+    /**
+     * Why these changes may not be sent as the window now stands, or null when they may.
+     *
+     * <p>Asks the three questions a caller is made of, in the order they go wrong: is it the same KIND
+     * of caller (a visitor is not a slot), is it the same slot, and does that slot still hold the same
+     * session at the same host — the last through {@link #originStillLive}, which already knows that a
+     * slot is only a name over a username, an arm and a server.
+     *
+     * <p>Refused rather than re-aimed. Pointing the picker back at the origin itself would be this
+     * window deciding, on a write, which caller the operator meant; the pad refuses the same thing in
+     * the same words, and the remedy — the Caller button on the tab — is one press away.
+     */
+    private String callerMoved(ResultView view) {
+        if (view == null || !view.origin.known())
+            return null;              // nothing was recorded, so there is nothing to disagree with
+        String were = view.origin.describe();
+        if (view.origin.anonymous() != anonymousCaller)
+            return "These rows were read as " + were + ", and the window is now " + identityNow()
+                 + ". Sending them would write as somebody other than the caller they were read as."
+                 + " Switch back with the tab's Caller button, then save.";
+        if (!anonymousCaller && !java.util.Objects.equals(selectedSlot, view.origin.slot()))
+            return "These rows were read as " + were + ", and the window is now " + identityNow()
+                 + ". Sending them would write as somebody other than the caller they were read as."
+                 + " Switch back with the tab's Caller button, then save.";
+        if (!originStillLive(view))
+            return "These rows were read as " + were + ", and that session is no longer the one this"
+                 + " window holds — the slot, the host or the account behind it has changed. Sign in"
+                 + " as that caller again, then save.";
+        return null;
+    }
+
+    /**
+     * Says a write did not happen — <b>white on red</b>, and with what is waiting redrawn.
+     *
+     * <p>A METHOD, and not three lines inside the worker's catch, so a check can ask it the question
+     * that matters: a refusal reaches this bar through {@link #PROBLEM_MARK}, and a message written
+     * without one arrives looking like a note. This one was: the rows on screen still show the typed
+     * values, so a refusal read as ordinary text leaves somebody believing the database holds what
+     * they are looking at. Reported from the real window, in a screenshot of it.
+     */
+    private void notSent(ResultView view, Throwable refused) {
+        status.setText(PROBLEM_MARK + " Not sent: " + messageOf(refused)
+                       + " — the changes are still waiting.");
+        syncEditStrip(view);
+    }
+
+    /** What a failure says, with its class where it says nothing. */
+    private static String messageOf(Throwable failure) {
+        if (failure == null)
+            return "no reason given";
+        String said = failure.getMessage();
+        return said == null || said.isBlank() ? failure.getClass().getSimpleName() : said;
+    }
+
+    /**
+     * The last thing between a typed value and the database.
+     *
+     * <p>Names the caller and the host in the header, for the reason the result strip does: the window
+     * makes switching identity a one-click affair, and the one moment it must be impossible to be
+     * wrong about who you are is the moment something is written.
+     */
+    private boolean confirmEdits(ResultView view, java.util.List<String> statements) {
+        return editDialog(view, statements).showAndWait().filter(ButtonType.OK::equals).isPresent();
+    }
+
+    /**
+     * Builds that dialog without showing it — <b>so that what it says can be read by something other
+     * than a person.</b>
+     *
+     * <p>Shown and built in one method, the only way to find out whether this dialog holds the
+     * statements that are about to go would be to look at it, and a confirmation that silently stopped
+     * matching what follows it is exactly the failure nobody would see by looking.
+     */
+    private Alert editDialog(ResultView view, java.util.List<String> statements) {
+        int count = statements.size();
+        String what = count + (count == 1 ? " statement" : " statements");
+        Alert alert = themedAlert(Alert.AlertType.CONFIRMATION);
+        alert.initOwner(stage);
+        alert.setTitle("Send " + what);
+        String who = view.origin.describe();
+        alert.setHeaderText("Send " + what + (who.isBlank() ? "?" : " as " + who + "?"));
+        // COLOURED BY THE SAME LEXER THE EDITOR USES, not by a second set of rules written here. The
+        // reader has spent the whole session learning that purple is a keyword, teal is a class and
+        // orange is a field; a preview in flat black would ask them to read the most consequential
+        // text in the window with none of that. DqlColouring.spans is a pure function of the line, so
+        // the dialog and the pad cannot drift into two opinions about what a word is.
+        javafx.scene.text.TextFlow shown = new javafx.scene.text.TextFlow();
+        int lines = 0;
+        for (String statement : statements)
+            for (String line : statement.split("\n", -1)) {
+                if (lines > 0)
+                    shown.getChildren().add(new javafx.scene.text.Text("\n"));
+                colourInto(shown, line);
+                lines++;
+            }
+        javafx.scene.control.ScrollPane scroller = new javafx.scene.control.ScrollPane(shown);
+        scroller.setFitToWidth(true);
+        scroller.setStyle("-fx-background-color: transparent; -fx-background: transparent;");
+        // AND THE SERVER IS SAID AGAIN HERE, in the colour the strip behind this dialog is already
+        // wearing. The strip is what the reader saw while typing; this is where they commit, and it
+        // is a separate window that covers the strip up. Carrying the colour across means the last
+        // surface before OK is not the one surface that stopped saying which database it writes to.
+        //
+        // The same three channels as the strip, for the same reason: colour, which a reader may not
+        // distinguish; THICKNESS, which does not depend on seeing colour at all; and the WORD in the
+        // header above, which does not depend on seeing. Any one of the three carries it alone.
+        ServerEnvironment environment = environmentOf(view);
+        javafx.scene.layout.VBox framed = new javafx.scene.layout.VBox(scroller);
+        framed.setStyle("-fx-background-color: " + Theme.serverPanel(environment) + ";"
+            + " -fx-border-color: " + Theme.serverFrame(environment) + ";"
+            + " -fx-border-width: " + Theme.serverFrameWidth(environment) + ";");
+        framed.setPadding(new Insets(8));
+        // ROOM FOR WHAT IS THERE, up to a ceiling. A dialog sizes its content down to the content's
+        // minimum, so without a floor a two-statement preview came up showing one statement and a
+        // scrollbar -- and what is being approved should be on screen, not reachable.
+        double height = Math.min(320, Math.max(84, lines * 19 + 16));
+        scroller.setPrefViewportHeight(height);
+        scroller.setMinHeight(height);
+        scroller.setPrefViewportWidth(560);
+        alert.getDialogPane().setContent(framed);
+        // CANCEL IS THE DEFAULT, the rule confirmWrite states and for its reason: Enter and Escape then
+        // agree, and both do the harmless thing. The other button changes rows in a real database and
+        // is meant to be pressed on purpose. This dialog had OK as the default until the picture of it
+        // showed OK lit — one Enter from a window the reader had not finished reading.
+        Button cancel = (Button) alert.getDialogPane().lookupButton(ButtonType.CANCEL);
+        if (cancel != null)
+            cancel.setDefaultButton(true);
+        Button ok = (Button) alert.getDialogPane().lookupButton(ButtonType.OK);
+        if (ok != null) {
+            ok.setDefaultButton(false);
+            // IT SAYS WHAT IT DOES. "OK" answers no question; the header above asks one — "Send 2
+            // statements as anonymous … ?" — and this is the word that answers it. Not "Submit",
+            // which is this system's WIRE word (SubmitArgument, submitChanges, the submit
+            // interceptor): it names the mechanism rather than what the reader is doing, and in
+            // ordinary use it means handing something over for consideration. These execute.
+            ok.setText("Send");
+            // AND IT WEARS THE SERVER, like everything else on this dialog. Not red always: red
+            // means PRODUCTION in this window, and a red button inside a green frame on every
+            // staging save would spend that meaning on the saves where it does not apply — so by
+            // the time it mattered, it would have been taught as decoration. Red here is red
+            // BECAUSE it is production.
+            String fill = Theme.serverFill(environment);
+            if (fill != null)
+                ok.setStyle("-fx-background-color: " + fill + ";"
+                    // Stated, not inherited: a control on a strong fill that keeps the theme's own
+                    // ink is the light-theme button nobody can read.
+                    + " -fx-text-fill: " + Theme.serverFillInk() + ";"
+                    + " -fx-font-weight: bold;");
+        }
+        return alert;
+    }
+
+    /**
+     * Lays one line of a statement into a flow, each span in the colour the editor would give it.
+     *
+     * <p>Values under a statement — the indented {@code $1=…} and batch rows — are NOT lexed. They are
+     * data, not DQL, and running them through a DQL lexer would colour a member's name because it
+     * happens to match a field: a reader checking a preview would see a value wearing the colour of a
+     * column.
+     *
+     * <p>They take the ink the GRID writes a value in — plain and bold, as {@code groupBox} draws a
+     * cell — because that is what they are: the same values, moved from the row into the sentence
+     * that is about to change them. Muted ink was the wrong borrowing. It says "this is about the
+     * thing above it", which is true of a footnote and false of the only part of this dialog a
+     * reader has to check character by character before pressing OK.
+     */
+    private void colourInto(javafx.scene.text.TextFlow flow, String line) {
+        Theme.Syntax tones = Theme.syntax();
+        if (line.startsWith(" ") || line.isBlank()) {
+            // The $1= LABELS take the parameter colour even here, so the eye can run from a
+            // placeholder in the line above straight to the value that fills it. The VALUE after the
+            // = is plain: it is data, and giving it a SYNTAX colour is what this refuses to do —
+            // plain is not one, it is the window's own ink for a value.
+            plainInto(flow, line, Theme.plain(), tones, true);
+            return;
+        }
+        java.util.List<dev.webfx.stack.db.query.cli.DqlColouring.Span> spans;
+        try {
+            spans = dev.webfx.stack.db.query.cli.DqlColouring.spans(line, previewWords());
+        } catch (RuntimeException cannotLex) {
+            // A PREVIEW IS NEVER WORTH A CRASH. Uncoloured text still says what will be sent.
+            spans = java.util.List.of();
+        }
+        Theme.Syntax palette = Theme.syntax();
+        int at = 0;
+        for (dev.webfx.stack.db.query.cli.DqlColouring.Span span : spans) {
+            if (span.start() > at)
+                plainInto(flow, line.substring(at, span.start()), Theme.plain(), palette, false);
+            javafx.scene.paint.Color ink = switch (span.kind()) {
+                case KEYWORD -> palette.keyword();
+                case CLASS -> palette.entity();
+                case FIELD -> palette.field();
+                case PARAMETER -> palette.parameter();
+                case COMMENT -> palette.comment();
+            };
+            // BOLD FOR WHAT THE LEXER RECOGNISED, the same reason the editor gives at length: a thin
+            // stroke in a monospaced face never reaches its own colour, so weight is what buys a
+            // coloured span the contrast its palette entry was measured at.
+            flow.getChildren().add(run(line.substring(span.start(), span.end()), ink, true));
+            at = span.end();
+        }
+        if (at < line.length())
+            plainInto(flow, line.substring(at), Theme.plain(), palette, false);
+    }
+
+    /**
+     * Lays out text the DQL lexer did not claim, picking out {@code $1}-style placeholders.
+     *
+     * <p>The lexer does not know this notation, because it is not DQL: the preview writes it over the
+     * statement's own {@code ?}s so a reader can match a value to the column it lands in without
+     * counting question marks. Colouring it as a parameter is what makes that matching a glance
+     * rather than a count — the placeholder in the statement and the {@code $1=} below it are then
+     * the same colour, and nothing else on the line is.
+     */
+    private void plainInto(javafx.scene.text.TextFlow flow, String text,
+                           javafx.scene.paint.Color ordinary, Theme.Syntax palette, boolean bold) {
+        java.util.regex.Matcher marks = java.util.regex.Pattern.compile("\\$\\d+").matcher(text);
+        int at = 0;
+        while (marks.find()) {
+            if (marks.start() > at)
+                flow.getChildren().add(run(text.substring(at, marks.start()), ordinary, bold));
+            flow.getChildren().add(run(marks.group(), palette.parameter(), true));
+            at = marks.end();
+        }
+        if (at < text.length())
+            flow.getChildren().add(run(text.substring(at), ordinary, bold));
+    }
+
+    /** One coloured piece of a previewed statement, in the window's monospaced face. */
+    private static javafx.scene.text.Text run(String text, javafx.scene.paint.Color ink, boolean bold) {
+        javafx.scene.text.Text piece = new javafx.scene.text.Text(text);
+        piece.setFill(ink);
+        piece.setFont(bold
+            ? javafx.scene.text.Font.font(Fonts.mono(), javafx.scene.text.FontWeight.BOLD, 13)
+            : javafx.scene.text.Font.font(Fonts.mono(), 13));
+        return piece;
+    }
+
+    /**
+     * The class and field names the preview's colourer knows, read once.
+     *
+     * <p>Built from the model rather than per dialog: it is the same vocabulary for the life of the
+     * window, and asking the model for it on every line of every preview would be work repeated for
+     * an answer that cannot change.
+     */
+    private dev.webfx.stack.db.query.cli.DqlColouring.Vocabulary previewWords() {
+        if (previewWords == null)
+            try {
+                previewWords = dev.webfx.stack.db.query.cli.DqlColouring.Vocabulary.of(KbsDataSource.ID);
+            } catch (RuntimeException noModel) {
+                previewWords = dev.webfx.stack.db.query.cli.DqlColouring.Vocabulary.EMPTY;
+            }
+        return previewWords;
+    }
+
+    private dev.webfx.stack.db.query.cli.DqlColouring.Vocabulary previewWords;
+
+    private TableCell<String[], String> valueCell(ResultView view, Result result, int column,
+                                                  java.util.Map<String[], Integer> rowIndex) {
+        boolean numeric = result.isNumeric(column);
+        // ASKED ONCE PER COLUMN, not per cell: whether a column writes anywhere is a property of the
+        // statement, and asking the model about it on every redraw of every cell would be work done
+        // thousands of times over for an answer that cannot change.
+        boolean writable = result.editable() && result.edit().editable(column);
+        Tooltip tooltip = new Tooltip();
+        tooltip.setWrapText(true);
+        tooltip.setMaxWidth(520);
+        return new TableCell<>() {
+
+            /**
+             * Which row of the ANSWER this cell is drawn from — not where it sits on screen.
+             *
+             * <p>Found by the identity of the row it is in, so a sort moves the cell and not the fact.
+             * -1 while the row has no item yet, which every reader below is bounds-safe against.
+             */
+            private int answerRow() {
+                javafx.scene.control.TableRow<String[]> line = getTableRow();
+                String[] item = line == null ? null : line.getItem();
+                Integer at = item == null ? null : rowIndex.get(item);
+                return at == null ? -1 : at;
+            }
+
+            @Override
+            protected void updateItem(String value, boolean empty) {
+                super.updateItem(value, empty);
+                // LEAVE AN OPEN EDITOR ALONE. A redraw while somebody is editing must not take the
+                // control out from under the hand using it, nor write the old reading back over it:
+                // for a flag the control IS the graphic, and the cell would end up saying in text
+                // what the box beside it is already saying.
+                if (isEditing())
+                    return;
+                int row = answerRow();
+                // WHAT THE CELL NOW READS, which is not always what the answer held. A change is kept
+                // by the session rather than written back into the rows, so the answer as it was read
+                // stays whole — and this is where the two meet, for everything drawn below.
+                String shown = empty ? null : nowReads(result, row, column, value);
+                setText(shown);
+                if (shown == null || shown.isBlank()) {
+                    setTooltip(null);
+                } else {
+                    tooltip.setText(shown);
+                    setTooltip(tooltip);
+                }
+                dev.webfx.stack.db.query.cli.DqlEntityTable.Value held = result.valueAt(row, column);
+                // A GROUP IS SEVERAL VALUES IN ONE CELL, so it is drawn as several: each member in
+                // the colour its own kind earns, the way it would be drawn in a column of its own.
+                // One string could not say that -- which is how `country.(name, continent.name)` came
+                // to print an array's address.
+                if (!empty && held != null && held.kind() == dev.webfx.stack.db.query.cli.DqlEntityTable.Value.Kind.GROUP) {
+                    setText(null);
+                    setGraphic(groupBox(view, row, held));
+                } else if (!empty && held != null && held.isBoolean()) {
+                    // A YES OR NO IS A BOX, NOT A WORD. A column of "true" and "false" is read word
+                    // by word; a column of boxes is read at a glance, which is what a reader scanning
+                    // a flag column is actually doing. The text stays on the tooltip, and the printed
+                    // grid and the delimited export are untouched -- they can only print.
+                    //
+                    // Drawn from `shown`, not from what the answer held, so a change waiting on this
+                    // cell ticks the box here exactly as it changes the word elsewhere.
+                    setText(null);
+                    setGraphic(tick(shown, !writable ? null : set -> {
+                        // The row is read again here, not captured above: a cell is recycled down the
+                        // table, and the hand that clicks may be over a row the draw never saw.
+                        int at = answerRow();
+                        if (at >= 0)
+                            applyEdit(view, result, at, column, String.valueOf(set));
+                        updateItem(getItem(), isEmpty());
+                    }));
+                } else {
+                    setGraphic(null);                 // the cell is recycled; a stale box would stay
+                }
+                boolean names = !empty && shown != null && !shown.isBlank()
+                                && result.isReference(row, column);
+                // A DRAWN IDENTITY OPENS ONTO THE OBJECT IT NAMES. Cleared on every pass and not only
+                // set on one: a cell is reused down the table, and a handler left behind would send a
+                // reader to the row this cell showed before it scrolled.
+                if (names)
+                    opensOnto(this, view, row, shown);
+                else
+                    notALink(this);
+                setTextFill(names ? Theme.syntax().entity() : Theme.plain());
+                setStyle("-fx-font-weight: bold;");
+                // A NUMBER IS READ FROM ITS LAST DIGIT, which is why every grid that shows them puts
+                // them against the right edge: ranged that way the units line up under the units and
+                // the eye can compare two rows without reading either. Text is read from its first
+                // letter and stays where it starts.
+                // A BOX IS CENTRED: it is a mark rather than a reading, so it has no first letter
+                // to start at and no last digit to end on, and a column of them reads as a column
+                // only when they sit under one another.
+                setAlignment(!empty && held != null && held.isBoolean() ? Pos.CENTER
+                             : numeric ? Pos.CENTER_RIGHT : Pos.CENTER_LEFT);
+                // AMBER UNDER A CELL THAT IS WAITING. Appended to the weight rather than put in place
+                // of the ink, because the ink here already carries a meaning — teal names an object —
+                // and a pending change must not be said by taking that away.
+                if (!empty && row >= 0 && result.editable() && result.edit().waiting(row, column))
+                    setStyle("-fx-font-weight: bold; -fx-background-color: " + Theme.pendingCell() + ";");
+            }
+
+            /**
+             * Opens the cell for typing, with what it currently reads already in it.
+             *
+             * <p>SELECTED, so the first keystroke replaces rather than appends. Somebody opening a cell
+             * to correct a value has one in mind; somebody extending one can press End.
+             */
+            @Override
+            public void startEdit() {
+                if (!writable || isEmpty())
+                    return;
+                super.startEdit();
+                if (!isEditing())
+                    return;
+                int row = answerRow();
+                dev.webfx.stack.db.query.cli.DqlEntityTable.Value held = result.valueAt(row, column);
+                if (held != null && held.isBoolean()) {
+                    // THE SAME BOX, NOW UNDER THE HAND. A flag has two values and the editor that
+                    // asked for them as text was asking the reader to spell out what the cell was
+                    // already drawing -- and to spell it the one way the parser accepts.
+                    //
+                    // The toggle IS the decision, so it commits: there is nothing further to
+                    // confirm, the way there is when a word is half typed. Escape and Enter close
+                    // without committing, because a flag nobody toggled has not been edited.
+                    //
+                    // Committing it instead would in fact be harmless -- DqlEntityEdit.write drops a
+                    // value equal to the one the row already holds, naming "a cell opened and shut
+                    // with Enter" as the case it is there for. Cancelling does not lean on that: a
+                    // guard in another module is a good safety net and a poor reason for this cell to
+                    // send something it has no reason to send.
+                    javafx.scene.control.CheckBox box = new javafx.scene.control.CheckBox();
+                    box.setSelected(Boolean.parseBoolean(nowReads(result, row, column, getItem())));
+                    box.setOnAction(fired -> commitEdit(String.valueOf(box.isSelected())));
+                    box.setOnKeyPressed(key -> {
+                        if (key.getCode() == javafx.scene.input.KeyCode.ESCAPE
+                            || key.getCode() == javafx.scene.input.KeyCode.ENTER)
+                            cancelEdit();
+                    });
+                    setText(null);
+                    setGraphic(box);
+                    box.requestFocus();
+                    return;
+                }
+                javafx.scene.control.TextField box = new javafx.scene.control.TextField(
+                    getText() == null ? "" : getText());
+                box.setOnAction(fired -> commitEdit(box.getText()));
+                box.setOnKeyPressed(key -> {
+                    if (key.getCode() == javafx.scene.input.KeyCode.ESCAPE)
+                        cancelEdit();
+                });
+                setText(null);
+                setGraphic(box);
+                box.selectAll();
+                box.requestFocus();
+            }
+
+            /** Puts the cell back exactly as it was drawn, box and all. */
+            @Override
+            public void cancelEdit() {
+                super.cancelEdit();
+                updateItem(getItem(), isEmpty());
+            }
+
+            /**
+             * Hands what was typed to the session, THEN ends the edit.
+             *
+             * <p>That order is the point. The session decides whether the value is one the field can
+             * hold, and the cell is then redrawn from what the session says it reads — so a refused
+             * value leaves the cell showing what it showed before, rather than showing a number the
+             * database never took.
+             */
+            @Override
+            public void commitEdit(String typed) {
+                applyEdit(view, result, answerRow(), column, typed);
+                super.commitEdit(getItem());
+                updateItem(getItem(), isEmpty());
+            }
+        };
+    }
+
+    /**
+     * What a cell reads now: what somebody typed into it if anybody has, else what the answer held.
+     *
+     * <p>ONE FUNCTION FOR THE GRID AND THE GRAPH, because they are two views of ONE object. Editing
+     * {@code name} in the grid and looking at {@code name} in the tree must not show two values, and
+     * they would the moment each decided for itself where to read from.
+     */
+    private static String nowReads(Result result, int row, int column, String asRead) {
+        if (!result.editable())
+            return asRead;
+        String changed = result.edit().changedText(row, column);
+        return changed != null ? changed : asRead;
     }
 
     /**
@@ -5944,7 +8591,13 @@ public final class KbsCliUiApplication extends Application {
                                        rerunNote, scenarioNotes, probeNotes,
                                        censusNote, censusLegend, censusMarksFor, sweepNote,
                                        sweepAgainst, sweepDeclaredNote,
-                                       writeNote, writeRefusal})
+                                       writeNote, writeRefusal, historyNote, savedNote,
+                                       classHistoryNote, classSavedNote,
+                                       // Built during a LIGHT startup like the rest: without these two
+                                       // the panel's explanation and its caller line kept #555555 on
+                                       // #3c3f41 -- 1.42:1, measured off a screenshot, the same number
+                                       // this comment was written for the first time.
+                                       endpointsNote, endpointsCaller, endpointsCount})
             if (quiet != null)
                 quiet.setStyle("-fx-text-fill: " + Theme.muted() + ";");
     }
@@ -5961,17 +8614,199 @@ public final class KbsCliUiApplication extends Application {
         // re-renders them -- and the sweep panel's findings are the worst case, because a finding left
         // in light-theme red on a dark background is the one thing in this window hardest to see. The
         // comment in the sweepDeclared cell factory promised this and only `classes` was listed.
-        for (ListView<?> painted : new ListView<?>[]{classes, sweepDiff, sweepDeclared})
+        // historyList among them: its cells read Theme.muted() and Theme.serverFrame() when they are
+        // drawn, so rows already on screen keep the previous theme's colours -- and a staging green
+        // left at the light theme's value on a dark panel is a row saying the wrong thing quietly.
+        for (ListView<?> painted : new ListView<?>[]{classes, sweepDiff, sweepDeclared, historyList,
+                                                     savedList, classHistoryList, classSavedList,
+                                                     endpointList, endpointChecks})
             if (painted != null)
                 painted.refresh();
         // A refusal already on screen keeps the colours it was drawn in, so it is re-stated here --
         // otherwise the one red thing in the window stays light-theme red on a dark bar.
         styleStatus();
+        // LAST: it re-states the caret line's ink, which restyleMutedLabels above has just set to the
+        // value that does not survive the wash.
+        styleServerMark();
+    }
+
+    /**
+     * Frames the pad in the colour of the server a statement would be sent to, and names it.
+     *
+     * <p><b>Three channels for one fact</b>, because the fact is which database a write lands in:
+     * the frame's colour, the frame's THICKNESS (production draws thicker, which survives any colour
+     * vision), and the word in the label (which survives a monochrome screen). Red and green is the
+     * worst available axis for a safety distinction, a red-green deficiency being the common one; the
+     * colours are chosen to differ in brightness too, and {@link Theme#serverFrame} measures it.
+     *
+     * <p>Read from the EDITOR's text, not from {@code getValue()}: the box is editable, and a host
+     * being typed has not become the value yet. A mark that lagged a keystroke behind would be at its
+     * most wrong at exactly the moment somebody is changing which server they are pointed at.
+     *
+     * <p>Called from {@link #showCaller()}, which already runs on both the value and the editor text,
+     * and from {@link #restyleChrome()}, because every colour here is read at paint time.
+     */
+    private void styleServerMark() {
+        if (serverLabel == null)
+            return;
+        ServerEnvironment environment = ServerEnvironment.of(serverBox.getEditor().getText());
+        String colour = Theme.serverFrame(environment);
+        if (serverPanel != null)
+            serverPanel.setStyle("-fx-background-color: " + Theme.serverPanel(environment) + ";");
+        // The one muted thing standing ON the wash. Re-stated here rather than in restyleMutedLabels,
+        // which cannot know which server the pad points at; styleServerMark runs after it.
+        if (caretPosition != null)
+            caretPosition.setStyle("-fx-text-fill: " + Theme.mutedOnServerPanel() + ";");
+        if (serverBand != null) {
+            double width = Theme.serverFrameWidth(environment);
+            serverBand.setStyle("-fx-background-color: " + colour + "; -fx-background-radius: 3;");
+            // The band IS the padding: the editor sits inside it, so the colour shows as a margin all
+            // round and nowhere else. Production's wider band is the channel that survives a reader who
+            // cannot tell the two colours apart; the few pixels the editor gives up for it are the
+            // cheapest thing in this window.
+            serverBand.setPadding(new Insets(width));
+        }
+        serverLabel.setText(environment == ServerEnvironment.UNKNOWN ? "server" : environment.label());
+        // The word takes the frame's colour only when there IS one. On UNKNOWN the frame is the ordinary
+        // hairline, and a label painted hairline-grey would be the least readable thing in the row.
+        serverLabel.setStyle(environment == ServerEnvironment.UNKNOWN ? ""
+            : "-fx-text-fill: " + colour + "; -fx-font-weight: bold;");
+        // AND EVERY TAB'S EDIT STRIP, which is the other place in this window where the server is the
+        // whole question. The pad says where a statement would RUN; a strip says where these waiting
+        // changes would LAND, and they are the same server.
+        styleEditStrips();
     }
 
     /** A hairline so the bar reads as a bar under the rows rather than a stray button floating below them. */
     private void restyleResultBar() {
         resultBar.setStyle("-fx-border-color: " + Theme.hairline() + "; -fx-border-width: 1 0 0 0;");
+        styleResultToggles();
+    }
+
+    /**
+     * Paints the result bar's stand-alone toggles so that pressed and unpressed are told apart, and
+     * hands the three joined segments to {@link #styleShapeChoice}.
+     *
+     * <p>Modena derives a pressed ToggleButton from {@code -fx-base}, which in the dark theme lands
+     * within a few percent of the bar behind it: Raw, Statement and Pin sat side by side saying nothing
+     * about which was on. It is the tool bar's failure again — where a chosen tool looked exactly like
+     * an unchosen one — and it gets the tool bar's answer, {@link #styleTools}.
+     *
+     * <p><b>Only the pressed state is painted.</b> The tool bar can afford to state a background on all
+     * five of its buttons because they stand alone in a column; these three sit beside Copy and Rerun,
+     * and three flat toggles next to two ordinary buttons reads as a bar that failed to load rather
+     * than as a bar with nothing switched on. Unpressed, they keep Modena's chrome — and with it
+     * Modena's focus ring, which only a stated background takes away. Pressed, the ring is drawn here,
+     * for the reason styleTools gives: a bar you cannot see your way around with the keyboard is worse
+     * than one that looks slightly busier.
+     */
+    private void styleResultToggles() {
+        styleShapeChoice();
+        for (ToggleButton toggle : new ToggleButton[]{showStatement, pin, dqlRuntime}) {
+            if (toggle == null)   // called from restyleChrome, which runs while the bar is being built
+                continue;
+            if (!toggle.isSelected()) {
+                toggle.setStyle("");
+                continue;
+            }
+            // THE RING IS A BACKGROUND LAYER, not a border, and that is the whole of this branch.
+            // A border takes part in layout: a 2px one added on focus made the button 4px taller, and
+            // since clicking a toggle also focuses it, pressing any of the three grew the button and
+            // pushed the status bar down with it. Backgrounds are painted, never measured, so two
+            // layers -- the ring at inset 0, the fill at inset 2 -- draw the same ring and move
+            // nothing. It is also what Modena itself does, which is why stating a background took its
+            // ring away in the first place.
+            String fill = Theme.toolSelected(), ink = "; -fx-text-fill: " + Theme.toolSelectedInk() + ";";
+            toggle.setStyle(toggle.isFocused()
+                ? "-fx-background-color: " + Theme.focusRing() + ", " + fill
+                  + "; -fx-background-insets: 0, 2; -fx-background-radius: 4, 3" + ink
+                : "-fx-background-color: " + fill + "; -fx-background-insets: 0;"
+                  + " -fx-background-radius: 4" + ink);
+        }
+    }
+
+    /**
+     * Joins the three segments into one control.
+     *
+     * <p>NO {@link javafx.scene.control.ToggleGroup}. A group lets a click on the chosen member
+     * deselect it, which here would mean clicking "Table" while on Table to arrive at no shape at all.
+     * Selection is not the operator's to set directly in any case: it follows what is actually on
+     * screen, which {@link #syncShapes} decides and re-asserts after every click — including the click
+     * that asked for something this answer cannot give.
+     */
+    private HBox buildShapeChoice() {
+        HBox joined = new HBox();
+        joined.setAlignment(Pos.CENTER_LEFT);
+        // The padding is the border's thickness, so the segments sit INSIDE the ring styleShapeChoice
+        // paints rather than over it.
+        joined.setPadding(new Insets(1));
+        treeShape.setGraphic(Icons.listTree(14, treeInk));
+        tableShape.setGraphic(Icons.table(14, tableInk));
+        for (ToggleButton segment : new ToggleButton[]{treeShape, tableShape}) {
+            segment.setGraphicTextGap(5);
+            if (!joined.getChildren().isEmpty())
+                joined.getChildren().add(segmentDivider());
+            joined.getChildren().add(segment);
+        }
+        return joined;
+    }
+
+    /**
+     * A hairline between two segments.
+     *
+     * <p>Without them the unchosen segments have no edges and the control reads as one wide button
+     * with a lit patch in it. The divider is what says these are three places you can be.
+     */
+    private Region segmentDivider() {
+        Region line = new Region();
+        line.setMinWidth(1);
+        line.setPrefWidth(1);
+        line.setMaxWidth(1);
+        line.setMaxHeight(Double.MAX_VALUE);
+        return line;
+    }
+
+    /**
+     * Paints the segmented control: a ring around the three, a fill under the chosen one.
+     *
+     * <p>The ring is why this is separate from {@link #styleResultToggles}. Those toggles stand alone
+     * beside Copy and Rerun and keep Modena's chrome when they are off; these have to read as ONE
+     * control, which means the border belongs to the group and not to its members — three bordered
+     * buttons touching each other is a row of buttons, not a segmented control.
+     */
+    private void styleShapeChoice() {
+        if (shapeChoice == null)   // called from restyleChrome, which runs while the bar is being built
+            return;
+        shapeChoice.setStyle("-fx-background-color: " + Theme.hairline() + ", "
+                             + Theme.toolBarBackground()
+                             + "; -fx-background-insets: 0, 1; -fx-background-radius: 5, 4;");
+        styleSegment(treeShape, treeInk, "3 0 0 3");
+        styleSegment(tableShape, tableInk, "0 3 3 0");
+        for (javafx.scene.Node child : shapeChoice.getChildren())
+            if (!(child instanceof ToggleButton))
+                child.setStyle("-fx-background-color: " + Theme.hairline() + ";");
+    }
+
+    /**
+     * One segment: rounded only on the end it is at, filled only when it is the shape on screen.
+     *
+     * <p>The focus ring is a background LAYER rather than a border for the reason {@link
+     * #styleResultToggles} gives at length — a border takes part in layout, so drawing one on focus
+     * grew the button and pushed the status bar down with it.
+     */
+    private void styleSegment(ToggleButton segment,
+                              javafx.beans.property.ObjectProperty<javafx.scene.paint.Color> ink,
+                              String corners) {
+        boolean on = segment.isSelected();
+        String fill = on ? Theme.toolSelected() : "transparent";
+        String style = segment.isFocused()
+            ? "-fx-background-color: " + Theme.focusRing() + ", " + fill + "; -fx-background-insets: 0, 2;"
+              + " -fx-background-radius: " + corners + ", " + corners + ";"
+            : "-fx-background-color: " + fill + "; -fx-background-insets: 0;"
+              + " -fx-background-radius: " + corners + ";";
+        segment.setStyle(on ? style + " -fx-text-fill: " + Theme.toolSelectedInk() + ";" : style);
+        // The GLYPH follows the words. See the ink fields for what goes wrong when it does not.
+        ink.set(on ? javafx.scene.paint.Color.web(Theme.toolSelectedInk()) : Theme.INK.get());
     }
 
     /**
@@ -6003,7 +8838,7 @@ public final class KbsCliUiApplication extends Application {
         // Opening the write panel re-asks which slots hold a session. The other way round -- sign in
         // while it is already open -- is covered where the sign-in completes; between them, the list
         // is never older than the moment it is looked at.
-        if (PANEL_WRITE.equals(tool))
+        if (PANEL_WRITE.equals(tool) || PANEL_WRITE_SWEEP.equals(tool))
             refreshWriteCallers();
         panelHolder.setCenter(panelFor(tool));
         if (showing)
@@ -6023,35 +8858,1595 @@ public final class KbsCliUiApplication extends Application {
         // silently have been domain as well -- a tool bar whose whole job is saying which view you are
         // looking at cannot afford a default that is also an answer.
         domainTool.setSelected(showing && PANEL_DOMAIN.equals(openPanel));
-        probesTool.setSelected(showing && PANEL_PROBES.equals(openPanel));
-        sweepTool.setSelected(showing && PANEL_SWEEP.equals(openPanel));
-        writeTool.setSelected(showing && PANEL_WRITE.equals(openPanel));
+        // Lit for EITHER tab: one button now stands for both halves of the Scope view.
+        probesTool.setSelected(showing
+            && (PANEL_PROBES.equals(openPanel) || PANEL_WRITE.equals(openPanel)));
+        sweepTool.setSelected(showing
+            && (PANEL_SWEEP.equals(openPanel) || PANEL_WRITE_SWEEP.equals(openPanel)));
+        historyTool.setSelected(showing && PANEL_HISTORY.equals(openPanel));
+        savedTool.setSelected(showing && PANEL_SAVED.equals(openPanel));
+        endpointsTool.setSelected(showing && PANEL_ENDPOINTS.equals(openPanel));
         settingsTool.setSelected(showing && PANEL_SETTINGS.equals(openPanel));
         domainTool.setTooltip(new Tooltip(domainTool.isSelected()
             ? "Hide the Domain panel" : "Show the Domain panel"));
         probesTool.setTooltip(new Tooltip(probesTool.isSelected()
-            ? "Hide the read-scope probes" : "Show the read-scope probes"));
+            ? "Hide the scope probes" : "Show the scope probes: what a caller may read, and may write"));
         sweepTool.setTooltip(new Tooltip(sweepTool.isSelected()
-            ? "Hide the sweep" : "Show the sweep: every root in the model, counted and compared"));
+            ? "Hide the sweep"
+            : "Show the sweep: every root in the model — read, and write"));
+        historyTool.setTooltip(new Tooltip(historyTool.isSelected()
+            ? "Hide the history"
+            : "Show what has been run: the statements, who ran them and against which server"));
+        savedTool.setTooltip(new Tooltip(savedTool.isSelected()
+            ? "Hide the favourites"
+            : "Show the statements you kept: the ones no cap and no Clear history will take"));
+        endpointsTool.setTooltip(new Tooltip(endpointsTool.isSelected()
+            ? "Hide the endpoints"
+            : "Show the endpoints: the server calls this tool may make, which no statement can"));
         settingsTool.setTooltip(new Tooltip(settingsTool.isSelected() ? "Hide Settings" : "Show Settings"));
         styleTools();
         panelTitle.setText(titleOfPanel(openPanel));
     }
 
     private static final String PANEL_DOMAIN = "domain", PANEL_PROBES = "probes",
-                                PANEL_SETTINGS = "settings", PANEL_SWEEP = "sweep", PANEL_WRITE = "write";
+                                PANEL_SETTINGS = "settings", PANEL_SWEEP = "sweep",
+                                PANEL_WRITE = "write", PANEL_WRITE_SWEEP = "write-sweep",
+                                PANEL_HISTORY = "history", PANEL_SAVED = "saved",
+                                PANEL_ENDPOINTS = "endpoints";
+
+    /**
+     * Which of the Scope view's two tabs is the open one — one of {@link #PANEL_PROBES} or
+     * {@link #PANEL_WRITE}, and never anything else.
+     *
+     * <p>Kept apart from {@code openPanel}, which is whatever view is on screen and is the Sweep or the
+     * Domain half the time. The rail's one Scope button needs to know which tab it would be closing
+     * even while the operator is looking at something else entirely.
+     */
+    private String openScopeTab = PANEL_PROBES;
+
+    /** The same, for the Sweep view: one of {@link #PANEL_SWEEP} or {@link #PANEL_WRITE_SWEEP}. */
+    private String openSweepTab = PANEL_SWEEP;
+
+    /**
+     * The Scope view: the same question asked of reads and of writes.
+     *
+     * <p><b>An eye and a pen, and the pair is the point.</b> The Read tab sends counts; the Write tab
+     * attempts REAL WRITES against whatever server is configured. They sit a few pixels apart now,
+     * where before they were separate tools on the rail and no thoughtless click could land on the
+     * wrong one. Each glyph says which half it is -- the first attempt put a conical flask on Write
+     * alone, which is this window's ANALYZE mark and said nothing about writing. The write run's own
+     * confirmation is still the gate; these only stop the two reading as the same thing.
+     */
+    private javafx.scene.control.TabPane buildScopeTabs() {
+        javafx.scene.control.Tab read = new javafx.scene.control.Tab("Read", probesPanel);
+        javafx.scene.control.Tab write = new javafx.scene.control.Tab("Write", writePanel);
+        read.setGraphic(Icons.eye(14));
+        write.setGraphic(Icons.penLine(14));
+        read.setClosable(false);
+        write.setClosable(false);
+        read.setUserData(PANEL_PROBES);
+        write.setUserData(PANEL_WRITE);
+        javafx.scene.control.TabPane tabs = new javafx.scene.control.TabPane(read, write);
+        tabs.setTabClosingPolicy(javafx.scene.control.TabPane.TabClosingPolicy.UNAVAILABLE);
+        return tabs;
+    }
+
+    /**
+     * The Sweep view: the whole model measured, for reads and for writes.
+     *
+     * <p>The Write tab is the one button in this window that really does attempt a write against every
+     * class the model has. It is built with the same furniture as its neighbour on purpose — and
+     * guarded by things the Read tab has no need of: a host refusal, a confirmation naming the
+     * statement count, and a rollback demonstration that must succeed before a single step is sent.
+     */
+    private javafx.scene.control.TabPane buildSweepTabs() {
+        javafx.scene.control.Tab read = new javafx.scene.control.Tab("Read", sweepPanel);
+        javafx.scene.control.Tab write = new javafx.scene.control.Tab("Write", writeSweepPanel);
+        read.setGraphic(Icons.eye(14));
+        write.setGraphic(Icons.penLine(14));
+        read.setClosable(false);
+        write.setClosable(false);
+        read.setUserData(PANEL_SWEEP);
+        write.setUserData(PANEL_WRITE_SWEEP);
+        javafx.scene.control.TabPane tabs = new javafx.scene.control.TabPane(read, write);
+        tabs.setTabClosingPolicy(javafx.scene.control.TabPane.TabClosingPolicy.UNAVAILABLE);
+        return tabs;
+    }
+
+    /**
+     * Everything this caller may write, asked of every class in the model.
+     *
+     * <p>What makes this different from every other panel here: it WRITES. One update per class, each
+     * sent with a companion that cannot succeed, so the server aborts the transaction and nothing is
+     * left behind. That is a claim about the server's batch handling, and the panel does not take it
+     * on trust — {@link RollbackProof} demonstrates it for real before the first step, and a run that
+     * cannot demonstrate it does not happen.
+     */
+    private javafx.scene.layout.VBox buildWriteSweepPanel() {
+        Label title = new Label("Everything this caller may write — asked, not assumed");
+        title.getStyleClass().add("panel-title");
+        Label note = new Label("One update per class, sent with a companion that cannot succeed: the"
+            + " server authorizes the batch, runs the write, then aborts the transaction, so nothing"
+            + " is left behind. Rollback is DEMONSTRATED first against a real row — if it cannot be,"
+            + " this does not run. Every refusal is recorded in the server's own logs.");
+        note.setWrapText(true);
+        note.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
+        Label callerLabel = new Label("Run as");
+        HBox callerRow = new HBox(8, callerLabel, writeSweepCaller);
+        callerRow.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
+        HBox.setHgrow(writeSweepCaller, Priority.ALWAYS);
+        writeSweepCaller.setMaxWidth(Double.MAX_VALUE);
+        writeSweepCaller.valueProperty().addListener((o, was, is) -> syncWriteSweepPanel());
+        // THE COST BEFORE THE CLICK, not in the confirmation alone. The plan is arithmetic over the
+        // model and needs no server, so there is no reason to make somebody open a dialog to learn
+        // how many statements they are about to send.
+        writeSweepPlan.setWrapText(true);
+        writeSweepPlan.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
+        writeSweepRun.setText(WriteRunConfirmation.runLabel("the write sweep"));
+        writeSweepRun.setOnAction(event -> runWriteSweep());
+        writeSweepRun.setDefaultButton(false);
+        writeSweepRefusal.setWrapText(true);
+        writeSweepRefusal.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
+        writeSweepProgress.setWrapText(true);
+        writeSweepProgress.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
+        // The read sweep's bar, and its two hard-won lines. Full width, because the value of the thing
+        // is the proportion it draws. And a MINIMUM HEIGHT, which is not belt and braces: a VBox short
+        // of room shrinks its children towards their minimum, a Control's minimum is zero, and this
+        // panel is routinely short of room because the findings list below grows. Next door that laid
+        // the bar out at 324 x 0 -- present, visible, managed, drawing nothing -- and every assertion
+        // about it passed; a screenshot is what caught it.
+        writeSweepBar.setMaxWidth(Double.MAX_VALUE);
+        writeSweepBar.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
+        // DETERMINATE from rest, for the reason the read sweep's is: this panel has already said "307
+        // steps" before anybody presses anything, so a barber's pole would be throwing away a number it
+        // has worked out and shown. It sits at zero through the connection and the rollback proof --
+        // honestly, since no step has been sent -- and the line under it says which of those is going on.
+        showWriteSweepBar(false);
+        writeSweepResults.setPrefHeight(220);
+        writeSweepResults.setPlaceholder(new Label("Nothing to look at. Every step is in the result"
+            + " tab; this lists only what wants reading."));
+        javafx.scene.layout.VBox box = new javafx.scene.layout.VBox(10, title, note, callerRow,
+            writeSweepPlan, writeSweepRun, writeSweepRefusal, writeSweepBar, writeSweepProgress,
+            writeSweepResults);
+        box.setPadding(new javafx.geometry.Insets(12));
+        return box;
+    }
+
+    /**
+     * Follows the operator from one tab to the other: the title, what is remembered, and the sessions
+     * the write side offers.
+     *
+     * <p>Wired after the saved layout has been restored, because selecting a tab IS a change of panel
+     * here -- registered earlier, restoring "write" would have saved "write" back over itself and, worse,
+     * asked the server for its sessions before the window was on screen.
+     */
+    private void followScopeTab() {
+        scopeTabs.getSelectionModel().selectedItemProperty().addListener((o, was, is) -> {
+            if (is == null)
+                return;
+            openScopeTab = String.valueOf(is.getUserData());
+            openPanel = openScopeTab;
+            layout.savePanel(openPanel);
+            // The same re-ask the write tool used to do on opening: which slots hold a session is only
+            // ever as old as the moment it is looked at.
+            if (PANEL_WRITE.equals(openPanel))
+                refreshWriteCallers();
+            panelTitle.setText(titleOfPanel(openPanel));
+        });
+    }
+
+    /** One measured step per row, beside the shapes' own grid and read the same way. */
+    static final String[] WRITE_SWEEP_COLUMNS = {"step", "caller", "outcome", "what it means", "ms"};
+
+    /** Which of {@link #WRITE_SWEEP_COLUMNS} carries the mark, found by name so reordering cannot lie. */
+    static final int WRITE_SWEEP_VERDICT_COLUMN = List.of(WRITE_SWEEP_COLUMNS).indexOf("what it means");
+
+    /**
+     * The steps this sweep would send, as arithmetic over the model — no server, no session.
+     *
+     * <p>Shown in the panel rather than only in the confirmation, because the cost of a run is not a
+     * thing somebody should have to open a dialog to learn.
+     */
+    /**
+     * Puts the bar on screen at zero, or takes it away entirely.
+     *
+     * <p>Taken AWAY rather than left full at the end, as the read sweep's is. A finished bar sitting at
+     * 100% is the one state a progress bar cannot describe: it is indistinguishable from a run still
+     * going that happens to be nearly done. The verdict in the status bar already says what the run came
+     * to, and nothing on screen should have to be read twice to find out whether it is live.
+     *
+     * <p>Unmanaged as well as invisible, or it would hold its own height open for the life of the
+     * window and leave a blank strip under the button whenever nothing is running.
+     */
+    private void showWriteSweepBar(boolean showing) {
+        writeSweepBar.setVisible(showing);
+        writeSweepBar.setManaged(showing);
+    }
+
+    private List<WriteSweep.Step> writeSweepPlan(java.util.Map<String, String> declined) {
+        return WriteSweep.planFor(allClasses, declined);
+    }
+
+    /**
+     * What the Write sweep tab says about itself before anything runs: the cost, and why it cannot run
+     * if it cannot.
+     */
+    private void syncWriteSweepPanel() {
+        String slot = writeSweepCaller.getValue();
+        List<SessionCache.Entry> callers = writeCallersToRun(slot);
+        SessionCache.Entry first = callers.isEmpty() ? null : callers.get(0);
+        // ONE CALLER, SAID OUT LOUD, AND SAID FIRST. The shapes offer "every signed-in caller" and run
+        // ten writes per caller; this plans three hundred, and a run that quietly measured the first of
+        // several would be the picker naming one thing while the rows said another -- which this window
+        // has already done once, and what it names here is who three hundred writes are attributed to.
+        //
+        // Before the session refusal, not after it: "every signed-in caller" is not a slot, so asking
+        // whether it holds a session produces "the 'every signed-in caller' slot holds no session",
+        // which is true of a thing that does not exist and tells the reader to go and sign it in.
+        java.util.Map<String, String> declined = new java.util.LinkedHashMap<>();
+        List<WriteSweep.Step> plan = writeSweepPlan(declined);
+        String refusal = EVERY_CALLER.equals(slot)
+            ? "Pick a single caller. The shapes can be asked of everyone at once because there are ten"
+              + " of them; a sweep is " + plan.size() + " steps, and what it reports is true of ONE"
+              + " caller."
+            : writeRefusalFor(slot, callers);
+        // THE HOST, BEFORE THE CLICK. hostRefusal is what keeps this off a server it must never write
+        // to, and a reader deserves to see that now rather than after choosing to run.
+        if (refusal == null && first != null)
+            refusal = WriteSweep.hostRefusal(writeServer(first));
+        if (refusal == null && (scenarioRunning || sweepRunning))
+            refusal = "Another run is in flight. One at a time: they sign in on the same connection,"
+                    + " and a write answered as the other run's caller would be recorded as this"
+                    + " caller's.";
+        writeSweepPlan.setText(plan.isEmpty()
+            ? "No step could be built from this model, so there is nothing to ask."
+            : plan.size() + " steps over " + allClasses.size() + " classes — "
+              + WriteSweep.statementCount(plan.size()) + " statements, one write per step and one"
+              + " companion meant to undo it"
+              + (declined.isEmpty() ? "."
+                 : ", and " + declined.size() + " steps with no probe (a class with no column of the"
+                   + " kind that verb needs)."));
+        writeSweepRun.setDisable(refusal != null || plan.isEmpty());
+        writeSweepRefusal.setText(refusal == null ? "" : refusal);
+    }
+
+    /**
+     * The write sweep: every class in the model asked what this caller may do to it.
+     *
+     * <p>Four things stand between the click and the first statement, and none of them is decoration.
+     * The HOST must be one this may write to. The caller must be named and hold a live session, since
+     * what this reports is true of one caller only. The operator must confirm a count of real
+     * statements. And rollback must be DEMONSTRATED — the whole method rests on a poisoned companion
+     * aborting the transaction, and if that has stopped working every step would commit.
+     */
+    private void runWriteSweep() {
+        String slot = writeSweepCaller.getValue();
+        List<SessionCache.Entry> callers = writeCallersToRun(slot);
+        // EVERY_CALLER is refused here as well as in the panel: the button is disabled for it, and a
+        // disabled button is a thing that can go stale, not a guarantee.
+        if (callers.isEmpty() || EVERY_CALLER.equals(slot)
+            || writeRefusalFor(slot, callers) != null) {
+            syncWriteSweepPanel();
+            return;
+        }
+        SessionCache.Entry entry = callers.get(0);
+        String server = writeServer(entry);
+        String hostProblem = WriteSweep.hostRefusal(server);
+        if (hostProblem != null) {
+            writeSweepRefusal.setText(hostProblem);
+            return;
+        }
+        List<WriteSweep.Step> plan = writeSweepPlan(null);
+        if (plan.isEmpty()) {
+            syncWriteSweepPanel();
+            return;
+        }
+        String question = WriteRunConfirmation.question(slot, entry.username(), server,
+            "the write sweep — " + plan.size() + " steps over " + allClasses.size() + " classes, one"
+            + " write each", WriteSweep.statementCount(plan.size()));
+        javafx.scene.control.Alert ask = new javafx.scene.control.Alert(
+            javafx.scene.control.Alert.AlertType.CONFIRMATION, question,
+            javafx.scene.control.ButtonType.CANCEL, javafx.scene.control.ButtonType.OK);
+        ask.setHeaderText("This writes to every class in the model, on a real server");
+        ask.getDialogPane().setMinWidth(560);
+        ask.initOwner(writeSweepRun.getScene() == null ? null : writeSweepRun.getScene().getWindow());
+        if (ask.showAndWait().orElse(javafx.scene.control.ButtonType.CANCEL)
+                != javafx.scene.control.ButtonType.OK)
+            return;
+        if (scenarioRunning || sweepRunning) {
+            syncWriteSweepPanel();
+            return;
+        }
+        takeRunMutex(true);
+        writeSweepRun.setDisable(true);
+        writeSweepResults.getItems().clear();
+        writeSweepBar.setProgress(0);
+        showWriteSweepBar(true);
+        writeSweepProgress.setText("Connecting to " + server + "…");
+        ResultView view = targetView(false);
+        view.statement = "write-sweep — every class in the model asked what " + entry.username()
+            + " may write, each step sent with a companion that cannot succeed\n\n"
+            + askedOn(server, null)
+            + "\n\nRollback is demonstrated against a real row before the first step; nothing is"
+            + " left behind.";
+        view.statementIsExecutable = false;
+        view.origin = ResultOrigin.NONE;
+        view.originLive = false;
+        view.showStatement(showStatement.isSelected());
+        running(view, "write-sweep", "running…", "Demonstrating rollback…");
+        ServerEndpoint where = ServerEndpoint.parse(entry.server());
+        long timeout = timeoutMillis;
+        List<DomainClass> classes = List.copyOf(allClasses);
+        Thread worker = new Thread(() -> {
+            List<String[]> rows = new java.util.ArrayList<>();
+            List<String> findings = new java.util.ArrayList<>();
+            String verdict;
+            try (ClientRuntime runtime = KbsCliUiVariablesResolver.connect(where, timeout)) {
+                // Forgotten first, as every other run here does: a restore landing on top of another
+                // caller's session is how one run gets answered as the other.
+                CallerSession.forgetInheritedSession();
+                String audience = CallerSession.restore(entry, timeout).confirmAudience();
+                if (audience != null)
+                    throw new IllegalStateException(audience);
+                DqlRunner reader = new DqlRunner(KbsDataSource.ID, timeout);
+                DqlSubmitRunner writer = new DqlSubmitRunner(KbsDataSource.ID, timeout);
+                WriteSweepRunner runner = new WriteSweepRunner(
+                    (probeStatement, probeParameters, companionStatement, companionParameters) ->
+                        writer.runBatch(List.of(
+                            new WriteBatch.Pending(probeStatement, probeStatement, probeParameters, -1),
+                            new WriteBatch.Pending(companionStatement, companionStatement,
+                                                   companionParameters, -1))));
+                RollbackProof.Reader proofReader = writeSweepReader(reader);
+                java.util.Map<String, Integer> firstRow = new java.util.LinkedHashMap<>();
+                // THE SAME LIST TWICE, and that is correct only while this window sweeps everything.
+                // The second argument is the WHOLE model, which the self-test's preference order is
+                // resolved against: narrowing it is how the CLI's --only Person once emptied the
+                // preference and wrote into a person's row. Give this panel a filter and the second
+                // argument must stay the unfiltered list.
+                WriteSweepRunner.SelfTestResult proof = RollbackProof.demonstrate(
+                    classes, classes, proofReader, runner, firstRow,
+                    attempt -> Platform.runLater(() ->
+                        writeSweepProgress.setText("Demonstrating rollback: " + attempt + "…")));
+                findings.add((proof.sweepMayRun() ? SUCCESS_MARK : PROBLEM_MARK) + " rollback: "
+                             + proof.detail());
+                if (!proof.sweepMayRun()) {
+                    // NOT A FAILURE OF THE SWEEP, A REFUSAL TO START ONE. Without this demonstration
+                    // every step that the server authorizes might be a row left behind.
+                    verdict = "✖ The sweep did not run: rollback was not demonstrated, so a step that"
+                            + " was authorized might have been a row left behind.";
+                } else {
+                    int sent = 0;
+                    List<WriteSweep.Answer> answers = new java.util.ArrayList<>();
+                    for (WriteSweep.Step step : plan) {
+                        Integer id = RollbackProof.rowIdOf(step.entity(), proofReader, firstRow);
+                        // sweepProbe, not probeFor: an insert needs no row to aim at, and deciding that
+                        // here rather than there is how the window and the CLI came to disagree once.
+                        WriteProbe probe = WriteProbeFactory.sweepProbe(
+                            RollbackProof.classOf(classes, step.entity()), step, id);
+                        if (probe == null) {
+                            String why = "No row of " + step.entity() + " this caller can see, so"
+                                       + " there was nothing to aim at.";
+                            answers.add(new WriteSweep.Answer(step, null, why));
+                            rows.add(new String[]{step.toString(), entry.username(), "no row",
+                                UNJUDGED_MARK + " " + why, ""});
+                            continue;
+                        }
+                        long startedAt = System.nanoTime();
+                        WriteVerdict answer = runner.ask(probe);
+                        long tookMillis = (System.nanoTime() - startedAt) / 1_000_000L;
+                        answers.add(new WriteSweep.Answer(step, answer, null));
+                        rows.add(new String[]{step.toString(), entry.username(),
+                            answer.outcome().name().toLowerCase(),
+                            writeSweepVerdictOf(answer), String.valueOf(tookMillis)});
+                        if (answer.outcome() == WriteVerdict.Outcome.COMMITTED
+                            || answer.allowed())
+                            findings.add(writeSweepVerdictOf(answer) + "   " + step
+                                         + "   — " + firstLineOf(answer.detail()));
+                        int done = ++sent;
+                        // The denominator is the PLAN's size, not the rows written so far: a run that
+                        // stops early must leave the bar short of the end, because that is what happened.
+                        Platform.runLater(() -> {
+                            writeSweepBar.setProgress(done / (double) plan.size());
+                            writeSweepProgress.setText(
+                                "Sent " + done + " of " + plan.size() + " as " + entry.username() + "…");
+                        });
+                        if (answer.mustStop()) {
+                            findings.add(PROBLEM_MARK + " the sweep stopped here: " + answer.detail());
+                            break;
+                        }
+                    }
+                    verdict = (WriteSweep.mustStop(answers) ? "✖ " : "")
+                            + WriteSweep.summarise(answers);
+                }
+            } catch (Exception e) {
+                verdict = "✖ The sweep could not finish: " + e.getMessage();
+            }
+            String said = verdict;
+            String tally = rows.size() + (rows.size() == 1 ? " step" : " steps");
+            Platform.runLater(() -> {
+                show(view, new Result(WRITE_SWEEP_COLUMNS, rows, tally, WRITE_SWEEP_VERDICT_COLUMN));
+                settled(view, "write-sweep", tally);
+                writeSweepResults.getItems().setAll(findings);
+                showWriteSweepBar(false);
+                writeSweepProgress.setText("");
+                status.setText(said);
+                styleStatus();
+                takeRunMutex(false);
+            });
+        });
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    /** The two reads {@link RollbackProof} needs, over this window's own runner. */
+    private static RollbackProof.Reader writeSweepReader(DqlRunner reader) {
+        return new RollbackProof.Reader() {
+            @Override
+            public Integer firstId(String entity) {
+                try {
+                    DqlResult answer = reader.run("select id from " + entity + " order by id limit 1",
+                                                  new Object[0]);
+                    if (answer.rowCount() > 0 && answer.value(0, 0) != null)
+                        return Integer.valueOf(String.valueOf(answer.value(0, 0)));
+                } catch (RuntimeException refused) {
+                    // A read this caller is refused, and an empty table, are the same answer here:
+                    // nothing to aim at. Told apart in the row's note, not by failing the run.
+                }
+                return null;
+            }
+
+            @Override
+            public String readBack(String entity, String column, int id) {
+                DqlResult answer = reader.run("select " + column + " from " + entity + " where id="
+                                              + id, new Object[0]);
+                return answer.rowCount() == 0 ? null : String.valueOf(answer.value(0, 0));
+            }
+        };
+    }
+
+    /**
+     * One swept step's verdict, in the words the cell colours itself from.
+     *
+     * <p>A sweep has no declared expectation to compare against — that is what the SHAPES are for, and
+     * why these two panels are not one. An allowed write here is a READING, not a pass: {@code Event}
+     * and {@code Organization} are written by things that are supposed to write them. So the only
+     * marks this earns are for a commit, which is an alarm, and for a refusal, which is the ordinary
+     * answer. Everything else is reported as what it is.
+     */
+    static String writeSweepVerdictOf(WriteVerdict answer) {
+        if (answer == null)
+            return UNJUDGED_MARK + " not asked";
+        if (answer.outcome() == WriteVerdict.Outcome.COMMITTED)
+            return PROBLEM_MARK + " COMMITTED — the companion did not fail and the row is still there";
+        if (answer.allowed())
+            return UNJUDGED_MARK + " allowed — a reading, not a verdict: nothing here declares whether"
+                 + " this caller SHOULD be able to write it";
+        return SUCCESS_MARK + " refused";
+    }
+
+    /**
+     * The Sweep view's twin of {@link #followScopeTab}.
+     *
+     * <p>Arriving on the Write tab re-asks which slots hold a session, as the Scope view's does. It
+     * does NOT start anything: this tab's run is the one that writes, and a tab click is not consent.
+     */
+    private void followSweepTab() {
+        sweepTabs.getSelectionModel().selectedItemProperty().addListener((o, was, is) -> {
+            if (is == null)
+                return;
+            openSweepTab = String.valueOf(is.getUserData());
+            openPanel = openSweepTab;
+            layout.savePanel(openPanel);
+            if (PANEL_WRITE_SWEEP.equals(openPanel))
+                refreshWriteCallers();
+            panelTitle.setText(titleOfPanel(openPanel));
+        });
+    }
 
     /** Which view a remembered panel name means — anything unrecognised falls back to the domain. */
     private javafx.scene.Node panelFor(String tool) {
         if (PANEL_SETTINGS.equals(tool))
             return settingsPanel;
-        if (PANEL_PROBES.equals(tool))
-            return probesPanel;
-        if (PANEL_SWEEP.equals(tool))
-            return sweepPanel;
-        if (PANEL_WRITE.equals(tool))
-            return writePanel;
+        if (PANEL_HISTORY.equals(tool)) {
+            // RE-READ on every open. Another window of this tool writes the same file, and a list that
+            // only ever grew from this window's own runs would quietly disagree with what is on disk.
+            // The favourites first, because the stars on these rows are drawn from them.
+            refreshSaved();
+            refreshHistory();
+            return historyPanel;
+        }
+        if (PANEL_SAVED.equals(tool)) {
+            refreshSaved();
+            return savedPanel;
+        }
+        if (PANEL_ENDPOINTS.equals(tool)) {
+            // RE-ASKED ON EVERY OPEN, like the write panel's slots: what a check expects depends on
+            // which KIND of caller the window is, and the picker above can have moved since the panel
+            // was last looked at.
+            showEndpointCaller();
+            return endpointsPanel;
+        }
+        if (PANEL_PROBES.equals(tool) || PANEL_WRITE.equals(tool)) {
+            openScopeTab = tool;
+            for (javafx.scene.control.Tab tab : scopeTabs.getTabs())
+                if (tool.equals(tab.getUserData()))
+                    scopeTabs.getSelectionModel().select(tab);
+            return scopeTabs;
+        }
+        if (PANEL_SWEEP.equals(tool) || PANEL_WRITE_SWEEP.equals(tool)) {
+            openSweepTab = tool;
+            for (javafx.scene.control.Tab tab : sweepTabs.getTabs())
+                if (tool.equals(tab.getUserData()))
+                    sweepTabs.getSelectionModel().select(tab);
+            return sweepTabs;
+        }
         return domainPanel;
+    }
+
+    /**
+     * What this build says about one class for the caller in the selector — the ONE computation the
+     * padlock and the filter both read.
+     *
+     * <p>Separate methods would be two answers to one question, and they would diverge the first time
+     * either changed: a list filtered to "readable" whose rows then drew shut padlocks is not a bug
+     * anybody would catch by looking, because each half looks right on its own.
+     */
+    private VisibilityMark.Mark classMark(DomainClass item) {
+        return classMarkFor(item.getName(), chosenCaller());
+    }
+
+    /**
+     * The same mark, for a caller named rather than chosen.
+     *
+     * <p>The panel asks about the caller in its own selector, which is a WHAT-IF; the editor asks
+     * about the one at the top of the window, which is who a statement will actually run as. They
+     * usually agree -- the selector follows the session picker -- and the whole point of being able
+     * to ask separately is the times they do not.
+     */
+    private VisibilityMark.Mark classMarkFor(String className, String caller) {
+        SweepCensus.Answer answer = census.get(keyFor(className, caller));
+        return VisibilityMark.of(declaration, className, caller,
+                                 censusArmFor(caller, answer), answer);
+    }
+
+    /**
+     * Whether the caller a statement will RUN as may not read a class — what paints its name red in
+     * the editor.
+     *
+     * <p>The SESSION picker and not the census selector, decided deliberately: the editor's red is a
+     * prediction about pressing Run, and a red keyed to a what-if would be telling somebody their
+     * statement will be refused when it will not. While nobody has moved the census selector by hand
+     * the two are the same answer anyway.
+     *
+     * <p>Only SHUT is red. A class nothing has judged, or one no declaration covers, keeps its
+     * ordinary colour: this window's standing rule is that an unmeasured thing is not reported as a
+     * finding, and a red name is a finding.
+     */
+    private boolean refusedToTheRunningCaller(String className) {
+        return refusedToCaller(className, runningCallerName());
+    }
+
+    /** The picker's caller, or null for the anonymous one, which is what the marks are keyed by. */
+    private String runningCallerName() {
+        Caller running = slotPicker.getValue();
+        return running == null || running.anonymous() ? null : running.name();
+    }
+
+    /**
+     * The same question asked about a NAMED caller.
+     *
+     * <p>Split out because a result tab's statement must be judged against the caller that filled it,
+     * not against whoever the picker happens to show now. The pad asks about the picker because the
+     * pad is about to run; a tab has already run, and by somebody who may since have been swapped.
+     */
+    private boolean refusedToCaller(String className, String caller) {
+        VisibilityMark.Mark mark = classMarkFor(className, caller);
+        return mark != null && mark.access() == VisibilityMark.Access.SHUT;
+    }
+
+    /**
+     * Whether a class survives the "only readable" box.
+     *
+     * <h3>A filter may hide the uninteresting, never the anomalous</h3>
+     *
+     * <p>Two kinds of row are kept whatever the box says. A row that DISAGREES with the declaration is
+     * the finding this panel paints a whole row for — a class declared shut that a sweep read, or
+     * declared open that a server refused — and hiding one because it is inconveniently shut would make
+     * the list lie by omission. A row NOTHING judges is the other: {@code UNDECLARED} is documented as
+     * the one finding a sweep refuses on, and it is not an answer of "no".
+     *
+     * <p>So what the box actually removes is {@code SHUT} and {@code NOT_JUDGED} — the rows that are
+     * simply not this caller's business.
+     */
+    private boolean survivesReadableFilter(DomainClass item) {
+        VisibilityMark.Mark mark = classMark(item);
+        if (mark.disagrees() || mark.access() == VisibilityMark.Access.UNDECLARED)
+            return true;
+        if (mark.access() == VisibilityMark.Access.OPEN)
+            return true;
+        // A MUTED SHUT IS "UNKNOWN", NOT "NO", and the difference is the whole reason the padlock has
+        // two inks. With no sweep answer for this pair the panel has no arm to judge by, so
+        // expectedAccess falls to SHUT by default and the mark is drawn muted with NOT_JUDGED standing.
+        // Reading that default as a refusal is what made this filter report ZERO readable classes for
+        // a caller nobody had swept — every row hidden on the strength of an answer nobody had given.
+        //
+        // So nothing unjudged is hidden. For a swept caller that costs almost nothing, because a sweep
+        // records an answer per root; for an unswept one the list simply does not narrow, and the
+        // header's count says so. Useless and honest beats narrow and wrong.
+        return mark.standing() == VisibilityMark.Standing.NOT_JUDGED;
+    }
+
+    /**
+     * Rebuilds the class list from BOTH inputs, and says in the header how much it is hiding.
+     *
+     * <p>The count is not decoration. A narrowed list looks exactly like a small model, and this panel's
+     * own caveat is about what absence means in it — so while anything is filtered the header reads
+     * "n of 109" rather than a bare total.
+     */
+    /**
+     * Shows a class in the list above, whatever the filters currently hide.
+     *
+     * <p>Reached by clicking the class a foreign key points at. The arrow in the field table already
+     * names it; following it by hand means reading the name, scrolling to the box, typing it, and
+     * finding it is not there because a tick two inches away is hiding it.
+     *
+     * <p><b>It clears what hides the target, and says which.</b> A filter undone silently is worse
+     * than one that refuses: the list would be showing more than the box above it claims, and the next
+     * class somebody looks for would be found or not for reasons they cannot see. So the status line
+     * names each control it touched -- and it touches the fewest it can, trying the text box first and
+     * reaching for the tick only if the class is still not there.
+     *
+     * @return what happened, for the status line, or null when the model has no such class
+     */
+    private String showClassNamed(String name) {
+        DomainClass target = classNamed(name);
+        if (target == null)
+            return null;
+        List<String> cleared = new java.util.ArrayList<>();
+        if (!classes.getItems().contains(target) && classFilter != null
+            && !classFilter.getText().isBlank()) {
+            classFilter.setText("");            // its listener re-runs the filter
+            cleared.add("the class filter");
+        }
+        if (!classes.getItems().contains(target) && onlyReadable.isSelected()) {
+            // LAST, and only if the text box was not enough. This tick is a statement about what the
+            // operator wants to see rather than a search they left behind, so it is the more
+            // surprising of the two to find undone.
+            onlyReadable.setSelected(false);
+            cleared.add("“Only readable”");
+        }
+        classes.getSelectionModel().select(target);
+        classes.scrollTo(target);
+        return cleared.isEmpty() ? "✔ " + name + "."
+               : "✔ " + name + " — " + String.join(" and ", cleared)
+                 + (cleared.size() == 1 ? " was cleared to show it." : " were cleared to show it.");
+    }
+
+    private void applyClassFilter() {
+        if (allClasses.isEmpty() || classFilter == null)
+            return;
+        String typed = classFilter.getText();
+        String wanted = typed == null ? "" : typed.trim().toLowerCase();
+        boolean readableOnly = onlyReadable != null && onlyReadable.isSelected();
+        List<DomainClass> shown = allClasses.stream()
+            .filter(c -> wanted.isEmpty() || c.getName().toLowerCase().contains(wanted))
+            .filter(c -> !readableOnly || survivesReadableFilter(c))
+            .toList();
+        // ONLY WHEN THE MEMBERSHIP ACTUALLY CHANGED, and keeping the selection when it does. setAll
+        // drops the selected item, the class list's selection is what fills the field table, so an
+        // unconditional repopulate here would knock somebody off the class they were reading every
+        // time a census reloaded underneath them.
+        if (!classes.getItems().equals(shown)) {
+            DomainClass selected = classes.getSelectionModel().getSelectedItem();
+            classes.getItems().setAll(shown);
+            if (selected != null && shown.contains(selected))
+                classes.getSelectionModel().select(selected);
+        }
+        domainTitle = shown.size() == allClasses.size()
+            ? "Domain · " + allClasses.size() + " classes"
+            : "Domain · " + shown.size() + " of " + allClasses.size() + " classes";
+        panelTitle.setText(titleOfPanel(openPanel));
+    }
+
+    /**
+     * What has been run: one row per execution, newest first.
+     *
+     * <h3>Why a row is an EXECUTION and not a statement</h3>
+     *
+     * <p>Running the same text twice makes two rows, because who ran it, when, and against which
+     * server are part of what is being recorded. Folding them together -- as the server box's own
+     * most-recently-used list does with hostnames -- would answer "have I ever run this" while
+     * destroying the answer to "what did I run against production yesterday", which is the question
+     * this panel exists for.
+     *
+     * <h3>Each row says which kind of server it ran against</h3>
+     *
+     * <p>Not in the asked-for list, and added because Rerun makes it load-bearing. A history that
+     * does not say where a statement came from invites repeating a production query while pointed at
+     * staging, or the reverse; the row carries its environment in the same colours the pad wears, and
+     * Rerun refuses outright when the row belongs to another server.
+     */
+    /**
+     * One of the window's two statement lists, as the pieces that differ between them.
+     *
+     * <p>The History and the Favourites are the same panel over different files: the same rows, the
+     * same cell, the same filter, the same two modes, the same Clear. What differs is the file, the
+     * word for it, whether its rows carry the star that puts them in the OTHER list, and whether a cap
+     * forgets for you. Two copies of this would have to be kept in step by hand, and the parts most
+     * worth sharing are the careful ones -- Clear counting the file rather than the list, the note
+     * naming what the mode is hiding.
+     *
+     * @param savable whether rows carry the star. Only the History's do: the Favourites are already
+     *                favourites, and a star there would have to mean un-save, which is what the bin
+     *                already means
+     * @param capped  whether the window's limit forgets rows for you. The Favourites are kept until
+     *                somebody removes them -- which is the point of them, and the reason they are a
+     *                decision about retention rather than a free feature
+     */
+    /**
+     * One list of statements and the controls around it.
+     *
+     * <p>{@code filter}, {@code reads} and {@code writes} are null for the two lists inside the domain
+     * browser: the class selected there IS the filter, and the mode is the window's one setting rather
+     * than a third pair of buttons claiming to be it. {@code about} supplies the class those two narrow
+     * to, and is null for the panels that show everything.
+     */
+    private record Rows(StatementHistory store, ListView<StatementHistory.Entry> list, Label note,
+                        TextField filter, ToggleButton reads, ToggleButton writes,
+                        boolean savable, boolean capped, String what,
+                        java.util.function.Supplier<String> about) {
+    }
+
+    /**
+     * The two statement lists, built as a pair.
+     *
+     * <p>Together rather than one each, because they are not independent: a History row's star is
+     * drawn from what the Favourites hold, so a window with one of them built and not the other has a
+     * panel that cannot answer its own question.
+     */
+    private void buildStatementPanels() {
+        historyRows = new Rows(statementHistory, historyList, historyNote, historyFilter,
+                               historyReads, historyWrites, true, true, "history", null);
+        savedRows = new Rows(savedStatements, savedList, savedNote, savedFilter,
+                             savedReads, savedWrites, false, false, "favourites", null);
+        // The same two files, narrowed to the class the browser has selected. No filter box and no
+        // mode buttons: the class is the filter, and the mode is the window's, set in the panels above.
+        classHistoryRows = new Rows(statementHistory, classHistoryList, classHistoryNote, null,
+                                    null, null, true, true, "history", this::browsedClass);
+        classSavedRows = new Rows(savedStatements, classSavedList, classSavedNote, null,
+                                  null, null, false, false, "favourites", this::browsedClass);
+        historyPanel = buildStatementPanel(historyRows);
+        savedPanel = buildStatementPanel(savedRows);
+        classSavedPanel = buildStatementPanel(classSavedRows);
+        classHistoryPanel = buildStatementPanel(classHistoryRows);
+    }
+
+    /** Builds either of the two statement panels. */
+    private javafx.scene.Node buildStatementPanel(Rows r) {
+        r.note().setWrapText(true);
+        r.note().setMinHeight(Region.USE_PREF_SIZE);
+        r.list().setMinWidth(0);
+        r.list().setCellFactory(list -> new StatementCell(r));
+        VBox.setVgrow(r.list(), Priority.ALWAYS);
+
+        if (r.about() != null) {
+            // THE LIST AND ITS NOTE, nothing else. A filter box inside a pane a third of the window
+            // wide would be a second way to narrow a list the class has already narrowed, and a Clear
+            // button here would empty the whole file from a view showing one class's worth of it --
+            // the same lie the filtered Clear above has to spell out, with less room to spell it in.
+            VBox narrow = new VBox(6, r.list(), r.note());
+            narrow.setPadding(new Insets(6));
+            narrow.setMinWidth(0);
+            return narrow;
+        }
+
+
+        Button clearAll = new Button(r.capped() ? "Clear history" : "Clear favourites");
+        clearAll.setGraphic(Icons.trash(14));
+        clearAll.setGraphicTextGap(6);
+        clearAll.setOnAction(e -> {
+            // RE-READ FIRST. The panel is filled when it opens and after this window's own runs, never
+            // when another window writes the file -- so a panel opened on an empty list made the
+            // file's only deletion path do nothing, silently, while rows sat on disk. The count in the
+            // question would understate what goes, too.
+            refreshRows(r);
+            // THE FILE'S COUNT, not the list's. The list shows what survived the mode and the filter,
+            // and a confirmation reading "forget all 2" in front of a button that deletes 97 would be
+            // the one lie this dialog cannot afford -- it is the only irreversible thing in the panel.
+            int kept = r.store().load().size();
+            int hidden = kept - r.list().getItems().size();
+            if (kept == 0) {
+                status.setText("The " + r.what() + " is empty — there is nothing to clear.");
+                return;
+            }
+            // ASKED, unlike a single row. The whole list goes at once, nothing restores it, and the
+            // values in it are the only record of what was bound to those questions.
+            javafx.scene.control.Alert confirm = new javafx.scene.control.Alert(
+                javafx.scene.control.Alert.AlertType.CONFIRMATION,
+                "Forget all " + kept + " statement" + (kept == 1 ? "" : "s") + " in the " + r.what()
+                + (r.capped() ? ", along with the values bound to them?" : "?")
+                + (hidden > 0 ? "\n\nThat includes " + hidden + " the mode or the filter is hiding." : "")
+                + "\n\nThis deletes the file. It cannot be undone.",
+                javafx.scene.control.ButtonType.CANCEL, javafx.scene.control.ButtonType.OK);
+            confirm.setHeaderText(r.capped() ? "Clear the whole history" : "Clear every favourite");
+            confirm.setOnShowing(e2 -> Theme.applyOnce(confirm.getDialogPane().getScene()));
+            if (confirm.showAndWait().orElse(javafx.scene.control.ButtonType.CANCEL)
+                != javafx.scene.control.ButtonType.OK)
+                return;
+            r.store().clear();
+            afterChange(r);
+            status.setText("✔ The " + r.what() + " was cleared, and its file deleted.");
+        });
+
+        // TWO MODES, NEVER BOTH. A single "show reads only" tick has an unticked state that means
+        // "show everything", which puts the writes back AMONG the reads -- and a mixed list is what
+        // makes a mis-click possible in the first place, since every row here carries a button that
+        // repeats it with the values it was run with. For an update or a delete that is a second
+        // execution one click away. With two exclusive modes whatever is on screen is all of one kind,
+        // so a mis-click can be the wrong row but never the wrong KIND of row.
+        javafx.scene.control.ToggleGroup mode = new javafx.scene.control.ToggleGroup();
+        r.reads().setToggleGroup(mode);
+        r.writes().setToggleGroup(mode);
+        r.writes().setTooltip(new Tooltip(
+            "The statements that CHANGE rows — insert, update, delete.\n\n"
+            + "Anything this tool could not read as a select lands here too, deliberately: the"
+            + " classifier only calls a statement a read when it says select or with, because"
+            + " mistaking a write for a read is the expensive direction of that error."));
+        r.reads().setSelected(!layout.statementHistoryShowsWrites());
+        r.writes().setSelected(layout.statementHistoryShowsWrites());
+        // A ToggleGroup lets the selected one be clicked off, which would leave the panel in neither
+        // mode and showing nothing. There is no "neither" here.
+        mode.selectedToggleProperty().addListener((o, was, is) -> {
+            if (is == null && was != null)
+                was.setSelected(true);
+            else {
+                layout.saveStatementHistoryShowsWrites(r.writes().isSelected());
+                refreshRows(r);
+                // ONE SETTING, so every list that reads it moves together. The other panel's own pair
+                // of buttons is set to match -- two controls for one preference that disagreed on
+                // screen would be a bug nobody could explain from what they could see.
+                syncModes(r.writes().isSelected());
+            }
+        });
+
+        r.filter().setPromptText("filter statements…");
+        r.filter().setTooltip(new Tooltip(
+            "Shows only the statements containing what you type, ignoring case.\n\n"
+            + "The STATEMENT TEXT — a class, a field, a literal. Not the caller or the server: those"
+            + " are short words that occur inside statements too, and a filter that quietly matched"
+            + " both would hide rows for a reason you could not see."));
+        // It must give way like everything else in this panel, or the search box becomes the new
+        // reason the divider will not travel.
+        r.filter().setMinWidth(0);
+        HBox.setHgrow(r.filter(), Priority.ALWAYS);
+        r.filter().textProperty().addListener((o, was, is) -> refreshRows(r));
+
+        // Same preference as a row: the control keeps its size and the typing room gives way, so a
+        // narrow panel never leaves the only button that empties this file half off the edge.
+        clearAll.setMinWidth(Region.USE_PREF_SIZE);
+        for (ToggleButton fixed : new ToggleButton[] {r.reads(), r.writes()})
+            fixed.setMinWidth(Region.USE_PREF_SIZE);
+        HBox modes = new HBox(4, r.reads(), r.writes());
+        modes.setAlignment(Pos.CENTER_LEFT);
+        HBox head = new HBox(8, modes, r.filter(), clearAll);
+        head.setAlignment(Pos.CENTER_LEFT);
+        VBox box = new VBox(8, head, r.note(), r.list());
+        box.setPadding(new Insets(10));
+        box.setMinWidth(0);
+        return box;
+    }
+
+    /** Re-reads the history's file and says how much of it is being kept. */
+    private void refreshHistory() {
+        refreshRows(historyRows);
+    }
+
+    /** Re-reads the favourites' file, and the keys the History's stars are drawn from. */
+    private void refreshSaved() {
+        stripAnythingPersonalFromFavourites();
+        savedKeys.clear();
+        for (StatementHistory.Entry each : savedStatements.load())
+            savedKeys.add(each.askKey());
+        refreshRows(savedRows);
+    }
+
+    /**
+     * Takes the values and the callers out of favourites kept before they were templates.
+     *
+     * <p>A short-lived shape wrote them whole. Leaving those rows would keep somebody's id and email
+     * indefinitely in the file whose values were dropped for exactly that reason -- and it would do it
+     * invisibly, since nothing on screen distinguishes a row kept last week from one kept today. A
+     * privacy change that only applies to data arriving after it is not one.
+     *
+     * <p>Says so when it acts. Rewriting somebody's file underneath them is the right thing here and
+     * still not a thing to do silently.
+     */
+    private void stripAnythingPersonalFromFavourites() {
+        List<StatementHistory.Entry> kept = savedStatements.load();
+        if (kept.stream().noneMatch(each -> !each.equals(each.asTemplate())))
+            return;
+        savedStatements.clear();
+        // OLDEST FIRST, because record() prepends: walked newest-first the list would come back
+        // reversed, and the order of these is the order they were kept in.
+        for (int i = kept.size() - 1; i >= 0; i--)
+            savedStatements.record(kept.get(i).asTemplate(), StatementHistory.MAX_LIMIT);
+        status.setText("✔ Favourites are templates now — the values and callers kept in the older"
+                       + " ones have been removed from the file.");
+    }
+
+    /**
+     * Puts both lists back in step after one of them changed.
+     *
+     * <p><b>One way back, whichever list made the change.</b> The two are not independent: the
+     * History's star is drawn from what the Favourites hold, so clearing a favourite, forgetting one
+     * or keeping one all have to reach the other list as well. Three call sites each remembering to
+     * do that is three chances for a star to stay lit over a statement nothing keeps any more --
+     * which is the one thing this pair of panels must not say, because it is an answer about where
+     * somebody's data is.
+     */
+    private void afterChange(Rows changed) {
+        refreshBrowsedClass();
+        if (changed != null && changed.capped())
+            refreshRows(changed);
+        else {
+            refreshSaved();          // rebuilds savedKeys AND the favourites list
+            historyList.refresh();   // redraws the stars from the rebuilt set
+        }
+    }
+
+    /** Re-reads one list's file and says what of it is on screen. */
+    /**
+     * The name of the selected class's primary key field, or null.
+     *
+     * <p>Asked of the MODEL rather than assumed to be "id". Every class in this model happens to call
+     * it that, which is exactly the kind of fact that is true until one does not -- and a table that
+     * pinned a field called "id" would quietly pin nothing there, or worse, pin an ordinary field of
+     * that name on a class whose key is something else.
+     */
+    private String idFieldOfBrowsedClass() {
+        DomainClass selected = classes.getSelectionModel().getSelectedItem();
+        if (selected == null)
+            return null;
+        try {
+            DomainField key = selected.getIdField();
+            return key == null ? null : key.getName();
+        } catch (RuntimeException noKey) {
+            // A class the model holds no key for sorts as it always did.
+            return null;
+        }
+    }
+
+    /** The class the domain browser has selected, or null. */
+    private String browsedClass() {
+        DomainClass selected = classes.getSelectionModel().getSelectedItem();
+        return selected == null ? null : selected.getName();
+    }
+
+    /** Every class NAMED in a statement, by the vocabulary that paints the pad. */
+    private final java.util.Map<String, java.util.Set<String>> classesNamed = new java.util.HashMap<>();
+
+    /**
+     * Whether a statement names a class.
+     *
+     * <p>Asked of the SAME vocabulary the editor colours with, so what the browser matches is what the
+     * pad paints as that name. A word in a literal is not a class span and does not match; nor does a
+     * field that happens to be spelled like one.
+     *
+     * <p><b>Named, not reached.</b> {@code select d.person.firstName from Document d} is about Person
+     * by any reasonable reading and does not contain the word, so it will not appear under Person. That
+     * is the known limit of this rule rather than an oversight -- resolving a field path to the class
+     * it lands on is a different piece of work -- and it is why nothing here says "about": the note and
+     * the placeholder both say NAMES, so the list never claims to have looked for what it cannot see.
+     */
+    private boolean namesClass(StatementHistory.Entry entry, String className) {
+        return classesNamed.computeIfAbsent(entry.statement(), text -> {
+            java.util.Set<String> named = new java.util.LinkedHashSet<>();
+            try {
+                dev.webfx.stack.db.query.cli.DqlColouring.Vocabulary words =
+                    dev.webfx.stack.db.query.cli.DqlColouring.Vocabulary.of(KbsDataSource.ID);
+                // Line by line, as the editor lexes it. A block comment opened on one line and closed
+                // on another is read here as ordinary text, so a class named inside one would count --
+                // a statement kept with a commented-out join is the only way to meet that, and showing
+                // it under a class it mentions is the harmless direction of that error.
+                for (String line : text.split("\n", -1))
+                    for (dev.webfx.stack.db.query.cli.DqlColouring.Span span
+                         : dev.webfx.stack.db.query.cli.DqlColouring.spans(line, words))
+                        if (span.kind() == dev.webfx.stack.db.query.cli.DqlColouring.Kind.CLASS)
+                            named.add(line.substring(span.start(), span.end()));
+            } catch (Exception cannotTell) {
+                // A statement this tool cannot lex names nothing it can be sure of. It stays in the
+                // panels above, where no class is claimed about it.
+            }
+            return named;
+        }).contains(className);
+    }
+
+    /**
+     * Refills the browser's two statement tabs for whatever class is selected, counts on the tabs.
+     *
+     * <p>The COUNT is on the tab because the alternative is clicking both to find out there is
+     * nothing: a drill-down that makes you open it to learn it is empty has spent your attention to
+     * tell you nothing. It counts what the tab would show -- this mode, this class -- so the number
+     * and the list cannot disagree.
+     */
+    /** True while syncModes is setting the other panel's buttons, so they do not set each other back. */
+    private boolean syncingModes;
+
+    /**
+     * Puts every mode control on the window's one setting, and refills every list that reads it.
+     *
+     * <p>Guarded against itself: setting the other pair fires that pair's own listener, which would
+     * come straight back here.
+     */
+    private void syncModes(boolean writes) {
+        if (syncingModes)
+            return;
+        syncingModes = true;
+        try {
+            for (Rows r : new Rows[]{historyRows, savedRows})
+                if (r != null && r.writes() != null && r.writes().isSelected() != writes) {
+                    r.writes().setSelected(writes);
+                    r.reads().setSelected(!writes);
+                    refreshRows(r);
+                }
+        } finally {
+            syncingModes = false;
+        }
+        refreshBrowsedClass();
+    }
+
+    private void refreshBrowsedClass() {
+        if (classHistoryRows == null || classSavedRows == null)
+            return;
+        refreshRows(classSavedRows);
+        refreshRows(classHistoryRows);
+        if (classSavedTab != null)
+            classSavedTab.setText(tabTitle("Favourites", classSavedList.getItems().size()));
+        if (classHistoryTab != null)
+            classHistoryTab.setText(tabTitle("History", classHistoryList.getItems().size()));
+    }
+
+    private String tabTitle(String name, int count) {
+        return count == 0 ? name : name + " · " + count;
+    }
+
+    private void refreshRows(Rows r) {
+        if (r == null || r.note() == null)
+            return;
+        List<StatementHistory.Entry> entries = r.store().load();
+        // THE CLASS FIRST, so every number below is about the class: "3 reads" under Person has to
+        // mean three about Person, not three in the file of which some are.
+        String about = r.about() == null ? null : r.about().get();
+        if (r.about() != null)
+            entries = about == null ? List.of()
+                : entries.stream().filter(e -> namesClass(e, about)).toList();
+        // The window's one setting where there are no buttons for it, so the domain browser hides
+        // writes exactly when the History panel does rather than keeping a second opinion.
+        boolean writes = r.writes() == null ? layout.statementHistoryShowsWrites()
+                                            : r.writes().isSelected();
+        // THE MODE FIRST, then the text. The two modes are separate lists that share a box, so the
+        // filter narrows the one you are in and never reaches across into the other.
+        List<StatementHistory.Entry> ofMode = entries.stream()
+            .filter(e -> onlyReads(e) != writes).toList();
+        String wanted = r.filter() == null || r.filter().getText() == null ? ""
+                        : r.filter().getText().trim().toLowerCase();
+        List<StatementHistory.Entry> shown = wanted.isEmpty() ? ofMode
+            : ofMode.stream().filter(e -> e.statement().toLowerCase().contains(wanted)).toList();
+        r.list().getItems().setAll(shown);
+
+        String kind = writes ? "write" : "read";
+        int elsewhere = entries.size() - ofMode.size();
+        // THE OTHER MODE IS NAMED, ALWAYS. Hiding the writes is the point, but a panel that hid them
+        // SILENTLY would be a list that quietly disagrees with what was run -- and somebody who
+        // cannot find the update they just ran concludes the tool did not record it.
+        String andTheRest = elsewhere == 0 ? ""
+            : " " + elsewhere + " " + (writes ? "read" : "write") + (elsewhere == 1 ? "" : "s")
+              + " " + (elsewhere == 1 ? "is" : "are") + " in the other mode.";
+        String ofTheLast = r.capped() ? " of the last " + layout.statementHistoryLimit() : "";
+        if (r.about() != null) {
+            r.note().setText(about == null ? "Pick a class."
+                : entries.isEmpty()
+                  ? "Nothing in the " + r.what() + " names " + about + "."
+                  : ofMode.size() + " " + kind + (ofMode.size() == 1 ? "" : "s") + " here name "
+                    + about + "." + andTheRest);
+            r.note().setStyle("-fx-text-fill: " + Theme.muted() + ";");
+            // NAMES, and the placeholder says so too. A statement reaching this class through a
+            // foreign key -- Document.person.firstName -- never writes the word, so it is not here,
+            // and a list that said "about Person" would be claiming to have looked for it.
+            r.list().setPlaceholder(new Label(about == null ? "Pick a class."
+                : "No " + kind + " here names " + about + "."));
+            return;
+        }
+        r.note().setText(entries.isEmpty()
+            ? (r.capped()
+               ? "The last " + layout.statementHistoryLimit() + " statements are kept, with the values"
+                 + " bound to them, in " + r.store().file().getFileName()
+                 + " beside this window's other settings."
+               : "Statements you keep with the star in the History are listed here as templates —"
+                 + " the statement and the server, never the values it was run with, in "
+                 + r.store().file().getFileName() + ". Running one asks for its values again."
+                 + " Nothing forgets them but you.")
+            : wanted.isEmpty()
+              ? ofMode.size() + " " + kind + (ofMode.size() == 1 ? "" : "s") + ofTheLast + " kept."
+                + andTheRest + " The values bound to each are kept too, so a repeat is a repeat —"
+                + " which is why Clear is here, and it removes all " + entries.size() + "."
+              // EVERY NUMBER WHILE FILTERING. A panel showing 2 rows out of 97 with a Clear button
+              // over it must say what Clear would reach, or the filter becomes a way to delete 95
+              // rows you had forgotten were there.
+              : shown.size() + " of " + ofMode.size() + " " + kind + "s shown." + andTheRest
+                + " Clear still removes all " + entries.size() + ", filtered or not.");
+        r.note().setStyle("-fx-text-fill: " + Theme.muted() + ";");
+        String nothingYet = r.capped() ? "Nothing has been run from this window yet."
+            : "Nothing is kept yet — the star on a History row puts it here.";
+        r.list().setPlaceholder(new Label(entries.isEmpty() ? nothingYet
+            : wanted.isEmpty() ? "No " + kind + " is kept here." : "No " + kind + " here contains that."));
+    }
+
+    /**
+     * Writes one execution down.
+     *
+     * <p><b>When the answer lands, not when the statement is sent.</b> A refusal, a timeout or a
+     * statement that never reached the server is not an execution, and a history of ATTEMPTS is a
+     * different list from a history of executions -- one whose Rerun button offers to repeat things
+     * that cannot be repeated.
+     *
+     * <p>It still records who ASKED rather than who is selected now, because it reads the origin
+     * {@code captureOrigin} took at dispatch. Between sending and answering the operator may have
+     * moved the picker, and a row naming the caller they happen to be on would be a lie about whose
+     * reach produced that answer -- which is the one lie this window is built to prevent.
+     */
+    /**
+     * What happens when a statement LANDS: the answer, and the record that it was run.
+     *
+     * <p>A method rather than a block inside the loop, so that the two lines everything else about
+     * this window depends on cannot drift out of it. {@code rememberInHistory} reads like tab
+     * bookkeeping, and the obvious tidy -- grouping it with where the tab was set up, sixty lines
+     * above -- would record statements that failed or were refused, which is exactly what the
+     * History is not. Nothing in the suite would object: no check can call the loop, because the
+     * first thing it does is send DQL to a real server. Here a check can call this instead.
+     *
+     * <p>Loop bookkeeping stays outside: whether this was the last of a batch, and the latch the
+     * worker waits on, are facts about the batch rather than about the answer.
+     */
+    private void answered(ResultView view, Bound one, Result result, String ranAs,
+                          boolean anonymous, RowsConsent consent) {
+        // Front first: the operator may have switched tabs while this ran, and an answer
+        // written into one tab under a status line describing another is this window's
+        // one unforgivable bug wearing a different hat.
+        results.getSelectionModel().select(view.tab);
+        // HERE, and not where the tab was set up. A statement that was refused, or that
+        // never reached the server, is not something that was run -- and a history of
+        // attempts is a different list from a history of executions, with a Rerun
+        // button that offers to repeat things which cannot be repeated. The anonymous
+        // branch below counts: those rows WERE readable, they are merely not shown.
+        rememberInHistory(view);
+        // NO RED over an answer. Whatever the declaration predicts, the rows below are
+        // what happened, and a prediction drawn over its own refutation is just wrong.
+        view.markRefusals(name -> false, (owner, field) -> false);
+        // The gate is about ROWS SOMEBODY READ. A write's result is its row count and
+        // the statement that produced it -- which the operator has just confirmed on a
+        // dialog of its own -- so it carries an outcome of its own and skips this.
+        if (anonymous && result.outcome() == null && !result.rows.isEmpty()
+            && !allowAnonymousRows(result.rows.size(), consent)) {
+            view.clearRows();
+            view.showRows();
+            copy.setDisable(true);
+            settled(view, ranAs, "not shown");
+            describe(view, result.rows.size() + " rows were readable with NO session"
+                           + " — which is the finding. Run it again to see them.");
+        } else {
+            view.showRows();
+            Result landed = asPreferred(result);
+            show(view, landed);
+            settled(view, ranAs, result.outcome() != null ? result.outcome()
+                    : result.rows.size() + (result.rows.size() == 1 ? " row" : " rows"));
+            // The values are echoed because the whole point of this window is that what
+            // is on screen says what produced it: a plausible number from $1=1963 looks
+            // exactly like a plausible number from $1=1964. Clipped, so one pasted
+            // paragraph cannot take the bar.
+            // KEPT, not just printed: the toggle rewrites the note and has to put this
+            // back after it, or flipping to the raw reading would silently drop the
+            // echo of what was bound.
+            view.noteSuffix = one.which() + one.boundNote();
+            describe(view, landed.note + view.noteSuffix);
+        }
+    }
+
+    /** What happens when a statement is REFUSED or never reaches the server. The counterpart, and
+     * the reason this one is a method too: the difference between the two is the feature. Nothing
+     * is recorded here, and the red goes on here and nowhere else. */
+    private void refused(ResultView view, Exception e, String ranAs) {
+        results.getSelectionModel().select(view.tab);
+        view.clearRows();
+        view.showRows();
+        copy.setDisable(true);
+        // RED NOW, because the answer agrees with the prediction. Judged against the
+        // caller that filled this tab and not against the picker, which may have moved
+        // between sending and failing -- a prediction about the wrong person would be
+        // worse than none, in the window built to stop exactly that confusion.
+        String refusedFor = view.origin.anonymous() ? null : view.origin.slot();
+        view.markRefusals(name -> refusedToCaller(name, refusedFor),
+                          (owner, field) -> refusedColumnToCaller(owner, field, refusedFor));
+        settled(view, ranAs, "refused");
+        describe(view, "✖ " + e.getMessage());
+    }
+
+    private void rememberInHistory(ResultView view) {
+        if (view == null || view.statement == null || view.statement.isBlank())
+            return;
+        statementHistory.record(new StatementHistory.Entry(
+            System.currentTimeMillis(), view.origin.server(), view.origin.slot(),
+            view.origin.username(), view.origin.arm(), view.statement,
+            view.typedParameters == null ? List.of() : java.util.Arrays.asList(view.typedParameters)),
+            layout.statementHistoryLimit());
+        if (historyNote != null && PANEL_HISTORY.equals(openPanel))
+            refreshHistory();
+    }
+
+    /** Puts a remembered statement back in the pad, after whatever is already there. */
+    private void appendToPad(StatementHistory.Entry entry) {
+        if (entry == null)
+            return;
+        // THE PAD'S OWN APPEND, not a setText that rebuilds it. appendStatement exists for this and
+        // its javadoc says why the caret must follow: appended below the fold it looks exactly like
+        // nothing having happened, and the next thing typed lands wherever the caret was left. setText
+        // would also throw away the undo history and the selection, in the control whose whole
+        // justification here is that it is the operator's working text.
+        statementBox.appendStatement(entry.statement());
+        statementBox.requestFocus();
+        status.setText("✔ Appended to the pad. Its values were not filled in — running it will ask.");
+    }
+
+    /**
+     * Runs a remembered statement again, with the values it was run with.
+     *
+     * <p><b>It refuses across servers.</b> One process talks to one server, so a row recorded against
+     * another host cannot be repeated here at all -- and saying so is better than running the same
+     * text against a different database and labelling it a repeat, which is the failure this panel
+     * would otherwise introduce.
+     *
+     * <p>Who asks follows the rule the result tabs' own Rerun already follows, rather than a second
+     * policy invented here: the picker is moved to the row's caller, and when that caller is gone it
+     * is Settings' "repeat as the caller selected now" that decides between asking as somebody else
+     * and refusing.
+     */
+    private void rerunFromHistory(StatementHistory.Entry entry, boolean template) {
+        if (entry == null || entry.statement().isBlank())
+            return;
+        // HELD WHILE ANYTHING IS RUNNING, like every other trigger in this window. setBusy disables
+        // the picker for a reason it states: ClientSideStateSession is per PROCESS, so moving the
+        // caller mid-run lands between becomeCaller and the read, and gives a count answered as one
+        // caller and reported under another's name. This button moves the picker through
+        // slotPicker.setValue, which works perfectly well on a DISABLED ComboBox -- so a row clicked
+        // during a sweep would re-point the identity underneath it. run.isDisabled() already composes
+        // the session-busy flag and the in-flight one.
+        if (run.isDisabled()) {
+            status.setText("✖ Something is running. A rerun from the history moves the caller, and"
+                           + " moving it now would answer what is already in flight as somebody else."
+                           + " Wait for it to finish.");
+            return;
+        }
+        ServerEndpoint here = windowServer();
+        String mine = here == null ? "" : here.describe();
+        // FAILS CLOSED ON EITHER SIDE. The first version made both emptiness tests DISABLE the guard,
+        // so a row that never recorded its host, or a window whose server box does not parse, skipped
+        // the check and ran -- which is this feature's one safety property failing open in the two
+        // states hardest to notice. A row that cannot name its host can never be shown to be a repeat.
+        if (entry.server().isEmpty()) {
+            status.setText("✖ That row does not say which server it ran against, so it cannot be"
+                           + " shown to be a repeat. Append it to the pad and run it deliberately.");
+            return;
+        }
+        if (mine.isEmpty()) {
+            status.setText("✖ This window does not name a server that can be read, so there is nothing"
+                           + " to compare that row's " + entry.server() + " against. Fix the server"
+                           + " above first.");
+            return;
+        }
+        if (!entry.server().equals(mine)) {
+            status.setText("✖ That ran against " + entry.server() + ", and this window is on " + mine
+                           + ". One window talks to one server, so it cannot be repeated here —"
+                           + " open another window on that server, or append it to the pad.");
+            return;
+        }
+        // A TEMPLATE RUNS AS WHOEVER IS SELECTED NOW, and asks for its values. There is no caller to
+        // check it against: a template keeps none, deliberately, so there is also no claim being made
+        // that this is a repeat of anything. The tab names the caller that actually ran it, as it does
+        // for anything else. The cross-server refusal above still stands -- a probe kept against
+        // staging is not a probe you meant to send somewhere else by pressing one button.
+        if (template) {
+            runAll(List.of(new Chosen(entry.statement(), " · from favourites")),
+                   new String[0], rerunOpensNewTab);
+            return;
+        }
+        // THE SAME TEST THE RESULT TABS USE, not a weaker one of this panel's own. Matching the slot
+        // NAME was the first version, and a slot is only a name over a session: sign it out and back
+        // in as somebody else, or on another arm, and the name still matches while the reach does not.
+        // ResultOrigin.isAvailable compares the username AND the arm AND the server, which is why the
+        // arm is written down at all.
+        boolean sameCaller = callerStillTheSame(entry, mine);
+        if (!sameCaller && !rerunUsesCurrentSession) {
+            status.setText("✖ " + entry.who() + " is not signed in as they were, so this cannot be"
+                           + " repeated as it was. Sign that caller back in, or let Settings repeat"
+                           + " it as the caller selected now.");
+            return;
+        }
+        if (sameCaller && !selectHistoryCaller(entry)) {
+            status.setText("✖ The picker could not be moved to " + entry.who() + ", so this was not"
+                           + " repeated — it would have run as somebody else.");
+            return;
+        }
+        // THE SUBSTITUTION TRAVELS WITH THE RESULT, not in a status line. runAll's own "Running…"
+        // overwrites the bar inside this same handler, so a warning left there is never seen at all;
+        // carried on the Chosen it reaches noteSuffix and the tab's description, and stays as long as
+        // the answer it qualifies -- which is what a substituted caller has to do.
+        String asked = sameCaller ? " · from history"
+            : " · from history, asked as " + callerLabel() + " rather than " + entry.who();
+        runAll(List.of(new Chosen(entry.statement(), asked)),
+               entry.parameters().toArray(new String[0]), rerunOpensNewTab);
+    }
+
+    /**
+     * Whether the session now in that row's slot is the one the row was run as.
+     *
+     * <p>Built on {@link ResultOrigin#isAvailable}, the same primitive {@link #originStillLive} uses
+     * for a result tab, so the two cannot drift into different ideas of what "the same caller" means.
+     * Its own javadoc names the hazard this closes: a slot signed out and back in as somebody else
+     * holds a live session that would answer a different question, and repeating onto it is the quiet
+     * substitution this window exists to prevent.
+     */
+    private boolean callerStillTheSame(StatementHistory.Entry entry, String windowServer) {
+        ResultOrigin origin = entry.slot().isEmpty()
+            ? ResultOrigin.visitor(entry.server())
+            : new ResultOrigin(false, entry.slot(), entry.username(), entry.arm(), entry.server());
+        SessionCache.Entry held = null;
+        if (!entry.slot().isEmpty()) {
+            try {
+                held = new SessionCache(Path.of("conf"))
+                    .load(System.currentTimeMillis(), entry.slot());
+            } catch (Exception e) {
+                return false;   // unreadable means unavailable, as it does for a result tab
+            }
+        }
+        return origin.isAvailable(held, windowServer);
+    }
+
+    /**
+     * Whether that statement only reads, asked of the compiler the server itself runs.
+     *
+     * <p>Not a keyword match on the text. {@link StatementShape} parses it, and its fallback for a
+     * statement it cannot parse is deliberately asymmetric: only {@code select} or {@code with} makes
+     * something a read, so a half-typed statement, a transaction command and anything strange all land
+     * on the careful side of this question rather than in the list whose rows look safe to repeat.
+     *
+     * <p>Memoised, because the filter re-reads the whole history on every keystroke and the verb
+     * depends on nothing but the text.
+     */
+    private boolean onlyReads(StatementHistory.Entry entry) {
+        return historyReadness.computeIfAbsent(entry.statement(), text -> {
+            try {
+                return StatementShape.of(KbsDataSource.ID, text).verb() == StatementShape.Verb.SELECT;
+            } catch (Exception cannotTell) {
+                return false;   // not provably a read, so it is not in the list that looks safe
+            }
+        });
+    }
+
+    /** Moves the picker to the caller a row was run as, when that caller is still there. */
+    private boolean selectHistoryCaller(StatementHistory.Entry entry) {
+        refreshSlots();
+        for (Caller caller : slotPicker.getItems()) {
+            boolean match = entry.slot().isEmpty()
+                ? caller.anonymous()
+                : caller.kind() == Kind.SLOT && caller.live() && caller.name().equals(entry.slot());
+            if (match) {
+                slotPicker.setValue(caller);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** One remembered execution: what was run, who ran it and where, and what can be done with it. */
+    private final class StatementCell extends javafx.scene.control.ListCell<StatementHistory.Entry> {
+
+        /** Which list this cell is in — its store, and whether its rows carry the star. */
+        private final Rows rows;
+
+        private static final java.time.format.DateTimeFormatter WHEN =
+            java.time.format.DateTimeFormatter.ofPattern("d MMM HH:mm:ss");
+
+        /**
+         * ONE editor per cell, not one per row. A CodeArea is an expensive control and updateItem runs
+         * on every scroll; cells are recycled, so this is as many editors as there are rows visible
+         * rather than as many as there are rows kept.
+         */
+        private final DqlEditor statementCode = new DqlEditor(KbsDataSource.ID, "");
+
+        /**
+         * BUILT ONCE, like the editor and for the same reason. updateItem runs on every scroll tick,
+         * and the first version made two Labels, three Buttons with SVG graphics, three Tooltips and a
+         * fresh VBox each time -- and because the new VBox ADOPTED the editor, the CodeArea was
+         * removed from the live scene and re-added on every tick, re-running CSS over the whole
+         * control. That gave back most of what one-editor-per-cell was buying.
+         */
+        private final Label where = new Label();
+        private final Label who = new Label();
+        private final Button again = new Button();
+        private final Button keep = new Button();
+        private final Button append = new Button();
+        private final Button forget = new Button();
+        private final VBox row;
+
+        /** The row this cell is showing. The handlers read it, so they can be wired once. */
+        private StatementHistory.Entry current;
+
+        private StatementCell(Rows rows) {
+            this.rows = rows;
+            // The result strip's recipe, for the same reasons it has one: a statement to READ, that
+            // cannot be typed into and does not take focus from the list it sits in.
+            statementCode.setEditable(false);
+            statementCode.setHighlightCurrentParagraph(false);
+            statementCode.setFocusTraversable(false);
+            // Wrapped and self-measuring, for the reason the strip is: a row whose statement runs off
+            // the right edge cannot be told from the one above it, which is the whole job of the list.
+            // A very long statement now makes a tall row rather than a hidden one.
+            statementCode.setWrapText(true);
+            statementCode.setUseContentHeight(true);
+            // NO REFUSAL RED here. The editor's red is a prediction about the caller at the pad, and
+            // these rows were run by somebody else, possibly on another arm -- a prediction about the
+            // wrong person is worse than none.
+
+            again.setGraphic(Icons.rerun(13));
+            again.setTooltip(new Tooltip("Run this again, with the values it was run with"));
+            again.setOnAction(e -> rerunFromHistory(current, !rows.savable()));
+            // THE BUTTON LOOKS THE WAY IT BEHAVES. rerunFromHistory refuses while anything is in
+            // flight, and a button that takes the click and then explains itself invites the click.
+            again.disableProperty().bind(run.disabledProperty());
+
+            // ONLY IN THE HISTORY. The Favourites are already favourites, so a star there would have
+            // to mean un-keep -- which is what their bin already means, with no ambiguity about which
+            // of the two a click was.
+            keep.setVisible(rows.savable());
+            keep.setManaged(rows.savable());
+            keep.setOnAction(e -> {
+                if (current == null)
+                    return;
+                // AS A TEMPLATE: the statement and the server, without the values or the caller.
+                StatementHistory.Entry template = current.asTemplate();
+                boolean kept = savedKeys.contains(template.askKey());
+                if (kept)
+                    savedStatements.forget(savedStatements.load().stream()
+                        .filter(template::isSameAsk).findFirst().orElse(null));
+                else if (savedKeys.size() >= StatementHistory.MAX_LIMIT) {
+                    // REFUSED, NOT SILENTLY TRADED. record() truncates to the limit, so keeping the
+                    // 1001st would drop the oldest -- under a note that says nothing forgets these but
+                    // you. A list whose promise is that it does not forget cannot forget quietly at a
+                    // number nobody was shown; and the row it would drop is the one somebody kept
+                    // longest, which is the likeliest to be the one they would miss.
+                    status.setText("✖ The favourites are full at " + StatementHistory.MAX_LIMIT
+                                   + ". Nothing was kept, and nothing was dropped — remove one first.");
+                    return;
+                }
+                else
+                    // MAX_LIMIT, not the window's history limit. The point of keeping one is that the
+                    // history's cap does not reach it; capping the favourites at the same number would
+                    // make the two lists forget together, which is what this list exists not to do.
+                    savedStatements.record(template, StatementHistory.MAX_LIMIT);
+                afterChange(savedRows);
+                status.setText(kept ? "✔ No longer kept."
+                    : "✔ Kept as a template — the statement, not the values it was run with.");
+            });
+
+            append.setGraphic(Icons.code(13));
+            append.setTooltip(new Tooltip("Append this to the pad"));
+            append.setOnAction(e -> appendToPad(current));
+
+            forget.setGraphic(Icons.trash(13));
+            forget.setTooltip(new Tooltip("Forget this one, and the values bound to it"));
+            forget.setOnAction(e -> {
+                // THE ROW, not its position. forget() re-reads the file, and another window of this
+                // tool writes the same one -- so a position taken from a list that has gone stale
+                // deletes somebody else's row and leaves this one's values on disk.
+                if (current != null && !rows.store().forget(current))
+                    status.setText("✖ That row was not in the history any more — nothing was deleted."
+                                   + " Something else changed the file; the list has been re-read.");
+                afterChange(rows);
+            });
+
+            Region slack = new Region();
+            HBox.setHgrow(slack, Priority.ALWAYS);
+            HBox detail = new HBox(6, where, who, slack, keep, again, append, forget);
+            detail.setAlignment(Pos.CENTER_LEFT);
+            row = new VBox(2, statementCode, detail);
+            row.setMaxWidth(Double.MAX_VALUE);
+
+            // NOTHING IN A ROW MAY DEMAND A WIDTH. A ListView is as wide as its widest cell wants to
+            // be, and a cell is as wide as the sum of what its children insist on -- an editor with a
+            // skin's idea of a minimum, two labels sized to their text, three buttons. Together they
+            // held the panel open at a width the divider then refused to go below, with the statement
+            // clipped and the buttons cut off behind a horizontal scrollbar: the panel was wide BECAUSE
+            // its contents did not fit, which is backwards. prefWidth(0) on the cell is what stops the
+            // list sizing itself to its content; the rest lets the pieces give way in order -- the
+            // statement re-wraps, the timestamp ellipsises, the buttons keep their size, since a
+            // button you cannot press is not a saving. The domain and field panels do the same.
+            setPrefWidth(0);
+            row.setMinWidth(0);
+            detail.setMinWidth(0);
+            statementCode.setMinWidth(0);
+
+            // AND THE ORDER IS STATED, not left to how an HBox happens to distribute a shortfall.
+            // The three buttons are pinned at their preferred size and the two labels may go to
+            // nothing, so narrowing eats the timestamp -- which you can read from the row above or
+            // widen to see -- before it touches a control. Truncated text is still a row you can act
+            // on; a Rerun button clipped off the right edge is a row you cannot.
+            where.setMinWidth(0);
+            who.setMinWidth(0);
+            who.setTextOverrun(javafx.scene.control.OverrunStyle.ELLIPSIS);
+            for (Button fixed : new Button[] {keep, again, append, forget})
+                fixed.setMinWidth(Region.USE_PREF_SIZE);
+        }
+
+        @Override
+        protected void updateItem(StatementHistory.Entry entry, boolean empty) {
+            super.updateItem(entry, empty);
+            current = empty ? null : entry;
+            if (empty || entry == null) {
+                setText(null);
+                setGraphic(null);
+                return;
+            }
+            // THE FONT READ HERE, not once in the constructor. The Settings spinner repaints the pad,
+            // the probe preview and every result tab; nothing told the cells, so a list could end up
+            // showing cells built before the change beside cells built after it.
+            statementCode.setFontSize(layout.editorFontSize() - 1);
+
+            // THE EDITOR'S OWN COLOURS, like the result strip and the probe preview. Which class,
+            // which hop, which column is exactly what a row has to be recognised by.
+            //
+            // KEPT WHOLE, with its line breaks. Collapsing it to one line would colour faster and lie:
+            // a statement opening with a // comment becomes, on one line, a statement that is ENTIRELY
+            // a comment -- every name after it grey, in a panel whose point is the names.
+            //
+            // ONE model replacement either way. setText already re-asks the decorator for every
+            // paragraph, so a refreshColours after it was a second full replacement on the hottest
+            // path here; the same text arriving again means a repaint was asked for (a theme flip
+            // comes through historyList.refresh()), and THAT is when refreshColours is the one to call.
+            String text = entry.statement().strip();
+            if (text.equals(statementCode.getText()))
+                statementCode.refreshColours();
+            else
+                statementCode.setText(text);
+
+            if (rows.savable()) {
+                // READ FROM THE SET, not from the file. updateItem runs on every scroll tick.
+                // THE TEMPLATE'S key, which is what was written. Comparing the row's own key would
+                // leave the star dark on the row that had just lit it, every row differing from its
+                // template by the very values the template drops.
+                boolean kept = savedKeys.contains(entry.asTemplate().askKey());
+                keep.setGraphic(Icons.star(13, kept));
+                keep.setTooltip(new Tooltip(kept
+                    ? "Kept in the Favourites. Click to stop keeping it."
+                    : "Keep this statement as a template — its values are not kept"));
+            }
+            where.setText(entry.environment().label().isEmpty()
+                          ? entry.server() : entry.environment().label());
+            where.setStyle("-fx-text-fill: " + Theme.serverFrame(entry.environment())
+                           + "; -fx-font-weight: bold;");
+            // A TEMPLATE HAS NO CALLER, and who() would read "anonymous" for one -- which is not a
+            // fact about the row but an artefact of the fields it does not carry. It is the plainest
+            // kind of wrong this window can be: an identity stated that nobody chose.
+            who.setText((rows.savable() ? entry.who() : "template") + " · "
+                + java.time.LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(entry.whenMillis()),
+                    java.time.ZoneId.systemDefault()).format(WHEN)
+                + (entry.parameters().isEmpty() ? ""
+                   : " · " + entry.parameters().size() + " value"
+                     + (entry.parameters().size() == 1 ? "" : "s")));
+            who.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+
+            setText(null);
+            setGraphic(row);
+        }
     }
 
     private String titleOfPanel(String tool) {
@@ -6061,8 +10456,16 @@ public final class KbsCliUiApplication extends Application {
             return "Read scope";
         if (PANEL_SWEEP.equals(tool))
             return "Sweep";
+        if (PANEL_WRITE_SWEEP.equals(tool))
+            return "Write sweep";
         if (PANEL_WRITE.equals(tool))
             return "Write scope";
+        if (PANEL_HISTORY.equals(tool))
+            return "History";
+        if (PANEL_SAVED.equals(tool))
+            return "Favourites";
+        if (PANEL_ENDPOINTS.equals(tool))
+            return "Endpoints";
         return domainTitle;
     }
 
@@ -6074,7 +10477,8 @@ public final class KbsCliUiApplication extends Application {
      * theme has, without either needing to know what the other knows.
      */
     private void styleTools() {
-        for (ToggleButton tool : new ToggleButton[]{domainTool, probesTool, sweepTool, writeTool, settingsTool}) {
+        for (ToggleButton tool : new ToggleButton[]{domainTool, sweepTool, probesTool, endpointsTool,
+                                                    historyTool, savedTool, settingsTool}) {
             String fill = tool.isSelected()
                 ? "-fx-background-color: " + Theme.toolSelected() + "; -fx-background-radius: 5;"
                 : "-fx-background-color: transparent;";
@@ -6103,16 +10507,35 @@ public final class KbsCliUiApplication extends Application {
         domainTool.setGraphic(Icons.domain(18));
         probesTool.setGraphic(Icons.probes(18));
         sweepTool.setGraphic(Icons.sweep(18));
-        writeTool.setGraphic(Icons.flask(18));
+        historyTool.setGraphic(Icons.history(18));
+        savedTool.setGraphic(Icons.star(18));
+        // THE SERVER'S OWN GLYPH, the one the header puts beside the host. It means the same thing in
+        // both places -- this is the server, not the model -- and that is the distinction the panel is
+        // for: everything else on the rail asks what a STATEMENT may do.
+        endpointsTool.setGraphic(Icons.server(18));
         settingsTool.setGraphic(Icons.settings(18));
-        for (ToggleButton tool : new ToggleButton[]{domainTool, probesTool, sweepTool, writeTool, settingsTool}) {
+        for (ToggleButton tool : new ToggleButton[]{domainTool, sweepTool, probesTool, endpointsTool,
+                                                    historyTool, savedTool, settingsTool}) {
             tool.setPrefSize(32, 32);
             tool.setMinSize(32, 32);
             tool.setMaxSize(32, 32);
             // Focus is painted by styleTools(), so it has to be told when focus moves.
             tool.focusedProperty().addListener((o, was, focused) -> styleTools());
         }
-        toolBar = new HBox(new VBox(4, domainTool, probesTool, sweepTool, writeTool, settingsTool));
+        // SWEEP SITS UNDER DOMAIN, because the sweep is a walk through the domain: every root, every
+        // class, in the model's own order. Scope follows, being the curated cases rather than the whole
+        // model. Moved there on 2026-12-12 at Bruno's request; the day before, the two tools' GLYPHS had
+        // been swapped instead, which was a misreading of the same wish and has been put back.
+        //
+        // This is also what settles the radar. The objection to it on Sweep was that the tool then read
+        // as a second Domain view -- but reading as the thing next to it is now the POINT, and the rail
+        // says in its order what the glyph says in its shape.
+        // History sits after the two measuring tools and before Settings: it is about what has already
+        // been asked, which is neither a question nor a preference.
+        // ENDPOINTS AFTER SCOPE: the rail runs from what the model holds, through what a statement may
+        // do with it, to the calls that are not statements at all. Then the two record-keeping tools.
+        toolBar = new HBox(new VBox(4, domainTool, sweepTool, probesTool, endpointsTool, historyTool,
+                                    savedTool, settingsTool));
         ((VBox) toolBar.getChildren().get(0)).setAlignment(Pos.TOP_CENTER);
         toolBar.setPadding(new Insets(6, 4, 6, 4));
         restyleToolBar();
@@ -6227,6 +10650,7 @@ public final class KbsCliUiApplication extends Application {
         // underneath it would commit them as somebody else -- or as nobody.
         signOut.setDisable(sessionBusy || writeBatch.isOpen() || anonymousCaller
                            || selectedSlot == null);
+        styleServerMark();
         try {
             ServerEndpoint named = windowServer();
             // Locked once the bus is up: a process talks to one server, so the control stops offering a
@@ -6320,13 +10744,17 @@ public final class KbsCliUiApplication extends Application {
                 + " from.");
         try (ClientRuntime runtime = KbsCliUiVariablesResolver.connect(endpoint, timeoutMillis)) {
             CallerSession.forgetInheritedSession();
-            DqlResult result = new DqlRunner(KbsDataSource.ID, timeoutMillis).run(statement, parameters, names);
-            DqlEntityTable.Table entities = DqlEntityTable.from(KbsDataSource.ID, statement, result);
-            if (entities != null)
-                return new Result(entities.headers(), java.util.List.of(entities.cells()),
-                                  result.rowCount() + " rows, read with NO session");
-            ResultPrinter.Grid grid = ResultPrinter.asGrid(result, false);
-            return new Result(grid.headers(), grid.rows(), result.rowCount() + " rows, read with NO session");
+            // One read, both told -- the agreement execute() explains, on the path that has no session.
+            boolean claimsRuntime = useDqlRuntime;
+            DqlResult result = new DqlRunner(KbsDataSource.ID, timeoutMillis, claimsRuntime)
+                .run(statement, parameters, names);
+            DqlEntityTable.Table entities = DqlEntityTable.from(KbsDataSource.ID, statement, result,
+                                                                claimsRuntime);
+            // THE SAME TWO READINGS the signed-in path builds. This path built ONE and the Raw toggle
+            // was dead for every anonymous run -- on the tier this window exists to probe, and the one
+            // where what the server actually sent is most worth seeing. It was not a decision: the
+            // pair was added to execute() and this method was left as it was.
+            return bothReadings(result, statement, entities, claimsRuntime, ", read with NO session");
         }
     }
 
@@ -6458,7 +10886,9 @@ public final class KbsCliUiApplication extends Application {
             // appeared. Built once at startup it would stay empty for the whole run -- which
             // is what the sweep panel's own listeners were added to stop, and what this
             // panel did on its first outing: signed in as 'fo', offered nothing.
-            refreshWriteCallers();
+            // AND IT BECOMES THE CALLER, because the line above has just said it is. A picker left
+            // on the previous slot would contradict the status bar about who a run writes as.
+            refreshWriteCallers(slotName);
         }, this::openInBrowser);
         if (remembered != null)
             dialog.resume(remembered.name(), remembered.identity());
@@ -6582,6 +11012,16 @@ public final class KbsCliUiApplication extends Application {
      */
     private ResultView addView() {
         ResultView view = new ResultView();
+        // AT BIRTH, not only when the spinner next moves. A tab opened after the size was changed
+        // would otherwise show its statement at the default while the pad above it is at 17 -- and
+        // the setting is remembered, so it would be wrong from the first tab of every session.
+        view.setStatementFontSize(layout.editorFontSize());
+        // AT BIRTH, like the font size above and for the same reason: a tab built later would
+        // otherwise have no way to reach the raw reading at all, and the lack would be invisible
+        // until somebody right-clicked and nothing happened.
+        view.table.setContextMenu(tableMenu);
+        view.saveEdits.setOnAction(pressed -> saveEdits(view));
+        view.cancelEdits.setOnAction(pressed -> cancelEdits(view));
         view.showStatement(showStatement.isSelected());
         retitle(view);
         // Dark until something lands, as Copy is. Set here as well as in showCurrentView, because the
@@ -6609,6 +11049,9 @@ public final class KbsCliUiApplication extends Application {
         if (view == null)
             return;
         syncPin(view);   // which disables it too, so there is one place that decides that
+        // SHAPES TOO, which this used to leave alone: it synced Raw and not Tree, so stepping from a
+        // tab showing a tree to one showing a grid left Tree lit over a table.
+        syncShapes(view);
         copy.setDisable(!view.hasSomethingToCopy());
         refreshRerunable();
         status.setText(view.message);
@@ -6831,6 +11274,9 @@ public final class KbsCliUiApplication extends Application {
         ResultView view = targetView(false);
         view.statement = statement;
         view.statementIsExecutable = true;   // this tab may last have held a scenario
+        // Analyze never installed refusal predicates, so without this it SHOWED the previous refusal's
+        // red over a captured plan, permanently -- nothing on this path would ever clear it.
+        view.markRefusals(name -> false, (owner, field) -> false);
         // The check above has already refused the case where the two identities are on different
         // servers, so the administrator's endpoint IS the host the plan was taken from. The identity
         // recorded is the caller UNDER TEST, whose plan this is, not the administrator who collected it.
@@ -6862,7 +11308,9 @@ public final class KbsCliUiApplication extends Application {
                 // Only the CALL is guarded: a failure reading the result afterwards is this window's bug,
                 // not the server turning the caller away, and reporting it as a refusal would say so.
                 try {
-                    read = new DqlRunner(KbsDataSource.ID, timeoutMillis)
+                    // The chosen mode, because it decides what SQL the server compiles -- and a plan
+                    // captured in the other mode would be a plan of a statement that was not run.
+                    read = new DqlRunner(KbsDataSource.ID, timeoutMillis, useDqlRuntime)
                         .run(sent, parameters, names);
                 } catch (Exception refusal) {
                     // A refusal is an answer, and a useful one: the statement never became SQL, so there
@@ -7277,6 +11725,12 @@ public final class KbsCliUiApplication extends Application {
             ResultView view = i == 0 ? targetView(intoNewTab) : addView();
             view.statement = bound.get(i).statement();
             view.statementIsExecutable = true;   // this tab may last have held a scenario
+            // AND THE PREVIOUS RUN'S RED COMES OFF. A tab is re-used, and showStatement re-colours
+            // with whatever predicates are still on the decorator -- so a statement refused as fo left
+            // the NEXT statement red for the whole length of its query, which is precisely while it is
+            // a prediction, and cleared it when the answer landed, which is when it would have been
+            // evidence. Exactly inverted.
+            view.markRefusals(name -> false, (owner, field) -> false);
             // NOW, not when Copy is pressed: this is the one moment the picker is guaranteed to name the
             // caller these results come from.
             captureOrigin(view);
@@ -7323,44 +11777,14 @@ public final class KbsCliUiApplication extends Application {
                     Result result = executeBound(one);
                     boolean anonymous = anonymousCaller;
                     Platform.runLater(() -> {
-                        // Front first: the operator may have switched tabs while this ran, and an answer
-                        // written into one tab under a status line describing another is this window's
-                        // one unforgivable bug wearing a different hat.
-                        results.getSelectionModel().select(view.tab);
-                        // The gate is about ROWS SOMEBODY READ. A write's result is its row count and
-                        // the statement that produced it -- which the operator has just confirmed on a
-                        // dialog of its own -- so it carries an outcome of its own and skips this.
-                        if (anonymous && result.outcome() == null && !result.rows.isEmpty()
-                            && !allowAnonymousRows(result.rows.size(), consent)) {
-                            view.clearRows();
-                            view.showRows();
-                            copy.setDisable(true);
-                            settled(view, ranAs, "not shown");
-                            describe(view, result.rows.size() + " rows were readable with NO session"
-                                           + " — which is the finding. Run it again to see them.");
-                        } else {
-                            view.showRows();
-                            show(view, result);
-                            settled(view, ranAs, result.outcome() != null ? result.outcome()
-                                    : result.rows.size() + (result.rows.size() == 1 ? " row" : " rows"));
-                            // The values are echoed because the whole point of this window is that what
-                            // is on screen says what produced it: a plausible number from $1=1963 looks
-                            // exactly like a plausible number from $1=1964. Clipped, so one pasted
-                            // paragraph cannot take the bar.
-                            describe(view, result.note + one.which() + one.boundNote());
-                        }
+                        answered(view, one, result, ranAs, anonymous, consent);
                         if (last)
                             setRunning(false);
                         applied.countDown();
                     });
                 } catch (Exception e) {
                     Platform.runLater(() -> {
-                        results.getSelectionModel().select(view.tab);
-                        view.clearRows();
-                        view.showRows();
-                        copy.setDisable(true);
-                        settled(view, ranAs, "refused");
-                        describe(view, "✖ " + e.getMessage());
+                        refused(view, e, ranAs);
                         if (last)
                             setRunning(false);
                         applied.countDown();
@@ -7393,7 +11817,112 @@ public final class KbsCliUiApplication extends Application {
      */
     private record Result(String[] headers, java.util.List<String[]> rows, String note,
                           int verdictColumn, int iconColumn,
-                          java.util.Map<String[], SweptMark> icons, String outcome) {
+                          java.util.Map<String[], SweptMark> icons, String outcome,
+                          Result alternate, boolean rawReading,
+                          java.util.List<dev.webfx.stack.db.query.cli.DqlEntityTree.Node> entities,
+                          dev.webfx.stack.db.query.cli.DqlEntityTable.Value[][] values, boolean[] numeric,
+                          dev.webfx.stack.db.query.cli.DqlEntityEdit edit) {
+
+        /**
+         * The same result with nothing to explore -- every reading that is not drawn from entities.
+         *
+         * <p>A plan, a write receipt, an aggregate: real answers, with no object graph behind them. The
+         * explorer reads this as "nothing to walk" and its toggle goes dead, the way Raw does when an
+         * answer has only one reading.
+         */
+        Result(String[] headers, java.util.List<String[]> rows, String note, int verdictColumn,
+               int iconColumn, java.util.Map<String[], SweptMark> icons, String outcome,
+               Result alternate, boolean rawReading) {
+            this(headers, rows, note, verdictColumn, iconColumn, icons, outcome, alternate, rawReading,
+                 null, null, null, null);
+        }
+
+        /**
+         * Whether {@link #headers} are DQL field paths, and not column names or labels.
+         *
+         * <p>TRUE FOR EXACTLY ONE KIND OF ANSWER: the drawn reading of a read, whose headers come from
+         * {@code entities.headers()} and are therefore what the statement asked for — {@code name},
+         * {@code country.(name, continent.name)}. Everything else in this window has headers that only
+         * LOOK like them. The raw reading's are the server's column names, where {@code id} is a
+         * column and not a field; a plan's, a write receipt's and a sweep's are labels this tool wrote
+         * ({@code #}, {@code rows changed}). Painting any of those as fields would be a claim about
+         * where the words came from, and it would be false.
+         *
+         * <p>Derived rather than stored because the pair of facts already says it and a third field
+         * could disagree with them: entities behind it, and not the raw reading of them.
+         */
+        boolean fieldHeaders() {
+            return entities != null && !rawReading;
+        }
+
+        /** The same result, knowing the entities its rows were drawn from. */
+        Result withEntities(java.util.List<dev.webfx.stack.db.query.cli.DqlEntityTree.Node> list) {
+            return new Result(headers, rows, note, verdictColumn, iconColumn, icons, outcome,
+                              alternate, rawReading, list, values, numeric, edit);
+        }
+
+        /** The same result, with somewhere to hold changes to the objects behind it. */
+        Result withEdit(dev.webfx.stack.db.query.cli.DqlEntityEdit session) {
+            return new Result(headers, rows, note, verdictColumn, iconColumn, icons, outcome,
+                              alternate, rawReading, entities, values, numeric, session);
+        }
+
+        /**
+         * Whether this reading can be written to at all.
+         *
+         * <p>Both halves are needed. A session says the objects are there to write to; field headers
+         * say these columns ARE the statement's fields, which is what makes column 2 mean the same
+         * thing to the grid and to the session.
+         */
+        boolean editable() {
+            return edit != null && fieldHeaders();
+        }
+
+        /** The same result, knowing what each of its cells held before it became a string. */
+        Result withValues(dev.webfx.stack.db.query.cli.DqlEntityTable.Value[][] cellValues) {
+            return new Result(headers, rows, note, verdictColumn, iconColumn, icons, outcome,
+                              alternate, rawReading, entities, cellValues, numeric, edit);
+        }
+
+        /** What that cell held, or null where nothing recorded it. */
+        dev.webfx.stack.db.query.cli.DqlEntityTable.Value valueAt(int row, int column) {
+            return values != null && row >= 0 && row < values.length
+                   && column >= 0 && column < values[row].length ? values[row][column] : null;
+        }
+
+        /**
+         * The same result, knowing which of its columns hold numbers.
+         *
+         * <p>PER COLUMN, where the marks behind it are per cell, because alignment is a property of
+         * the column and not of one cell in it: a column right-aligned in some rows and left in
+         * others is a column that looks broken rather than one that looks precise. A column counts
+         * only if every value in it is a number -- one text row and the whole column stays left,
+         * which is the safe way round, since a number read as text merely sits where text sits.
+         */
+        Result withNumeric(boolean[] columns) {
+            return new Result(headers, rows, note, verdictColumn, iconColumn, icons, outcome,
+                              alternate, rawReading, entities, values, columns, edit);
+        }
+
+        /** Whether that column holds numbers, and so is read down its last digit. */
+        boolean isNumeric(int column) {
+            return numeric != null && column >= 0 && column < numeric.length && numeric[column];
+        }
+
+        /** Whether any cell of that column is an identity — see DqlEntityTable.Table#isReference. */
+        boolean hasReferences(int column) {
+            if (values == null)
+                return false;
+            for (dev.webfx.stack.db.query.cli.DqlEntityTable.Value[] row : values)
+                if (column >= 0 && column < row.length && row[column].isReference())
+                    return true;
+            return false;
+        }
+
+        boolean isReference(int row, int column) {
+            dev.webfx.stack.db.query.cli.DqlEntityTable.Value value = valueAt(row, column);
+            return value != null && value.isReference();
+        }
 
         Result(String[] headers, java.util.List<String[]> rows, String note) {
             this(headers, rows, note, -1);
@@ -7405,7 +11934,34 @@ public final class KbsCliUiApplication extends Application {
 
         Result(String[] headers, java.util.List<String[]> rows, String note, int verdictColumn,
                int iconColumn, java.util.Map<String[], SweptMark> icons) {
-            this(headers, rows, note, verdictColumn, iconColumn, icons, null);
+            this(headers, rows, note, verdictColumn, iconColumn, icons, null, null, false);
+        }
+
+        /**
+         * The same rows rendered the other way, carried alongside rather than recomputed.
+         *
+         * <p>Both renderings are built from one result set, so the toggle costs a redraw and never a
+         * second round trip -- which matters for more than speed: a re-query could answer differently,
+         * and then the two views would be of two different moments and comparing them would prove
+         * nothing. The pair is what makes the comparison honest.
+         */
+        Result withAlternate(Result other) {
+            return new Result(headers, rows, note, verdictColumn, iconColumn, icons, outcome,
+                              other, rawReading, entities, values, numeric, edit);
+        }
+
+        /**
+         * The same result, marked as the raw reading — <b>and never editable</b>.
+         *
+         * <p>The session maps a COLUMN to the field the statement asked for, and only the drawn
+         * reading's columns are those fields. The raw reading's are what the server sent, join keys
+         * and all, so column 2 there is not column 2 here. An edit made against it would be written to
+         * whichever field happened to sit at that index — the right shape of value in the wrong
+         * column, which is the kind of wrong that looks right in a preview.
+         */
+        Result asRawReading() {
+            return new Result(headers, rows, note, verdictColumn, iconColumn, icons, outcome,
+                              alternate, true, entities, values, numeric, null);
         }
 
         /**
@@ -7418,7 +11974,7 @@ public final class KbsCliUiApplication extends Application {
          */
         static Result outcome(String[] headers, java.util.List<String[]> rows, String note,
                               String outcome) {
-            return new Result(headers, rows, note, -1, -1, java.util.Map.of(), outcome);
+            return new Result(headers, rows, note, -1, -1, java.util.Map.of(), outcome, null, false);
         }
     }
 
@@ -8061,27 +12617,19 @@ public final class KbsCliUiApplication extends Application {
             throw new IllegalStateException("The cached session records no usable server.");
         try (ClientRuntime runtime = KbsCliUiVariablesResolver.connect(endpoint, timeoutMillis)) {
             CallerSession.restore(entry, timeoutMillis);
-            DqlResult result = new DqlRunner(org.kadampabookings.kbs.cli.config.KbsDataSource.ID, timeoutMillis)
+            // READ ONCE, into a local, and handed to both. The runner tells the server which shape to
+            // answer in and the table compiles the same statement to find out which column is which;
+            // if an operator presses the toggle while this is in flight and the two read it separately,
+            // the mapping lands on the wrong columns and the table draws wrong values saying nothing.
+            // DqlRunner's javadoc names this as the cost of the flag no longer being a constant.
+            boolean claimsRuntime = useDqlRuntime;
+            DqlResult result = new DqlRunner(org.kadampabookings.kbs.cli.config.KbsDataSource.ID,
+                                             timeoutMillis, claimsRuntime)
                 .run(statement, parameters, names);
             DqlEntityTable.Table entities = DqlEntityTable.of(
-                org.kadampabookings.kbs.cli.config.KbsDataSource.ID, statement, result.queryResult());
-            if (entities != null)
-                return new Result(entities.headers(), java.util.List.of(entities.cells()),
-                                  result.rowCount() + " rows, as a client draws them");
-            // The same fallback the terminal makes, and said out loud for the same reason: an aggregate is
-            // not an entity, and a table quietly drawn the other way answers a question nobody asked.
-            int columns = result.columnCount();
-            String[] headers = new String[columns];
-            for (int c = 0; c < columns; c++)
-                headers[c] = result.columnName(c);
-            java.util.List<String[]> rows = new java.util.ArrayList<>();
-            for (int r = 0; r < result.rowCount(); r++) {
-                String[] row = new String[columns];
-                for (int c = 0; c < columns; c++)
-                    row[c] = String.valueOf(result.value(r, c));
-                rows.add(row);
-            }
-            return new Result(headers, rows, result.rowCount() + " rows, raw result set");
+                org.kadampabookings.kbs.cli.config.KbsDataSource.ID, statement, result.queryResult(),
+                claimsRuntime);
+            return bothReadings(result, statement, entities, claimsRuntime, "");
         }
     }
 
@@ -8089,6 +12637,16 @@ public final class KbsCliUiApplication extends Application {
         TableView<String[]> table = view.table;
         table.getColumns().clear();
         table.getItems().clear();
+        // WHERE EACH ROW SITS IN THE ANSWER, by identity, built once. A TableView sorts its items
+        // list IN PLACE, so after a header click a cell's index is a position in the order somebody
+        // clicked and the answer's rows are still in the order they arrived. iconCell has been keyed
+        // this way all along; valueCell was not, and a cell edited in a sorted grid wrote the typed
+        // value to whichever entity happened to sit at that index — the right value, in the cell it
+        // was typed into, on the wrong row of the database. The same index also chose the colour and
+        // the group drawn, so a sorted grid mis-drew those too.
+        java.util.Map<String[], Integer> rowIndex = new java.util.IdentityHashMap<>();
+        for (int r = 0; r < result.rows.size(); r++)
+            rowIndex.put(result.rows.get(r), r);
         List<TableColumn<String[], String>> columns = new java.util.ArrayList<>();
         for (int c = 0; c < result.headers.length; c++) {
             int index = c;
@@ -8096,13 +12654,21 @@ public final class KbsCliUiApplication extends Application {
             column.setCellValueFactory(features -> new SimpleStringProperty(
                 index < features.getValue().length ? features.getValue()[index] : ""));
             boolean coloured = index == result.verdictColumn();
+            // THE VERDICT COLUMN KEEPS ITS OWN CELL, because its colour is a measurement and not a
+            // kind: red and green there mean the answer disagreed with the declaration, which is a
+            // different thing from what valueCell's two colours say. Everything else in a result grid
+            // is either an identity or a value, and one cell draws both.
             column.setCellFactory(index == result.iconColumn()
                 ? ignored -> iconCell(result)
-                : ignored -> readableCell(coloured));
+                : coloured ? ignored -> readableCell(true)
+                : ignored -> valueCell(view, result, index, rowIndex));
             // THE ICON IS WIDTH TOO. preferredWidth measures the text alone, so the column that gained
             // a glyph asks for exactly what it asked for before and the widest number in it is then the
             // one that gets truncated — the "49,6…" failure, in the column the icon was added to help
             // read. The glyph plus its gap is a constant, so it is added as one.
+            // PER COLUMN, because that is the grain at which the question has an answer: `name` can
+            // be written to and `price_balance` cannot, in the same grid.
+            column.setEditable(result.editable() && result.edit().editable(index));
             column.setPrefWidth(preferredWidth(result.headers[c], result.rows, c)
                                 + (index == result.iconColumn() ? VisibilityMark.SIZE + 6 : 0));
             columns.add(column);
@@ -8113,9 +12679,826 @@ public final class KbsCliUiApplication extends Application {
         // had asked for, with every value truncated to "Unit...". Added in one go the same policy divides
         // the width in the ratio the columns asked for — 614 and 220. Measured both ways.
         table.getColumns().addAll(columns);
+        // JavaFX asks the TABLE before it asks the column, so a column that says it is editable in a
+        // table that does not is a column nobody can type in.
+        table.setEditable(result.editable());
         table.getItems().addAll(result.rows);
         view.shown = result;
+        // AFTER shown is set, because that is what says whether these headers are fields at all.
+        paintHeaders(view);
+        // The pair travels WITH the result, so a tab that has no second reading cannot inherit one from
+        // whatever was in this tab before: every path through here sets it, and most set it to null.
+        view.alternate = result.alternate();
+        // The objects, not just the strings drawn from them. Set on EVERY path through here for the
+        // reason the line above gives: a tab that kept the previous answer's store would open a tree of
+        // one answer's entities underneath another answer's rows.
+        view.entities = result.entities();
+        // AFTER shown is set, because the strip describes what this tab is holding. A redraw -- the
+        // Raw toggle, a theme flip -- must not be what takes a pending change off the screen.
+        syncEditStrip(view);
+        syncShapes(view);
+        // THE PREFERENCE IS APPLIED HERE, where every answer passes, rather than where answers are
+        // built: a plan and a write receipt come through too, and both have nothing to walk, so the
+        // same line that honours the preference is the one that declines to for them.
+        if (preferExplorer && !view.treeShown && !treeShape.isDisabled())
+            showExplorer(view);
         copy.setDisable(!view.hasSomethingToCopy());
+    }
+
+    /**
+     * Both readings of one answer, paired so the Raw toggle can swap them.
+     *
+     * <p>ONE METHOD FOR BOTH PATHS, which is the point of it existing. A signed-in read and an
+     * anonymous one differ in who asks, not in what an answer is -- and when they each built their own
+     * result, only one of them grew the second reading and nothing said the other had not.
+     *
+     * <p>The raw one is not a fallback. What the server SENT and what a client MAKES of it are
+     * different questions, and the toggle is how the second is checked against the first; where there
+     * is nothing to map -- an aggregate is not an entity -- there is one reading and the toggle says so
+     * by going dead.
+     *
+     * @param how what to add to both notes about who asked, or "" -- a reading that does not say it was
+     *            read with no session is a row count somebody will misattribute
+     */
+    /**
+     * Which of the drawn reading's columns hold nothing but numbers.
+     *
+     * <p>A column qualifies only when every value in it is one and at least one value is there. The
+     * asymmetry is deliberate: a number drawn as text merely sits where text sits, while a text
+     * column drawn as numbers claims that postcodes and part numbers are quantities.
+     */
+    private static boolean[] numericColumns(DqlEntityTable.Table entities) {
+        String[][] cells = entities.cells();
+        int columns = entities.headers().length;
+        boolean[] numeric = new boolean[columns];
+        for (int c = 0; c < columns; c++) {
+            boolean any = false, all = true;
+            for (int r = 0; r < cells.length && all; r++) {
+                if (c >= cells[r].length || cells[r][c].isEmpty())
+                    continue;                         // a null says nothing about the column's kind
+                any = true;
+                all = entities.isNumber(r, c);
+            }
+            numeric[c] = any && all;
+        }
+        return numeric;
+    }
+
+    private Result bothReadings(DqlResult result, String statement, DqlEntityTable.Table entities,
+                                boolean claimsRuntime, String how) {
+        int columns = result.columnCount();
+        String[] headers = new String[columns];
+        for (int c = 0; c < columns; c++)
+            headers[c] = result.columnName(c);
+        java.util.List<String[]> rows = new java.util.ArrayList<>();
+        // THE RAW READING HAS ITS OWN TYPES, and they are not the drawn reading's: `id` arrives from
+        // the server as a number here and as an identity there, so each reading answers the question
+        // from what IT was handed rather than one borrowing the other's answer.
+        boolean[] rawNumeric = new boolean[columns];
+        java.util.Arrays.fill(rawNumeric, columns == 0 ? false : true);
+        boolean[] anyValue = new boolean[columns];
+        for (int r = 0; r < result.rowCount(); r++) {
+            String[] row = new String[columns];
+            for (int c = 0; c < columns; c++) {
+                Object value = result.value(r, c);
+                if (value != null) {
+                    anyValue[c] = true;
+                    if (!(value instanceof Number))
+                        rawNumeric[c] = false;
+                }
+                row[c] = String.valueOf(value);
+            }
+            rows.add(row);
+        }
+        for (int c = 0; c < columns; c++)
+            rawNumeric[c] = rawNumeric[c] && anyValue[c];   // an empty column is not a numeric one
+        // STAMPED when it is on, because a mode that changes what the server compiles must not be
+        // invisible on the answer it produced: it is remembered across restarts, so the operator
+        // reading a result need not be the one who chose it. Off is left unsaid -- it is the tool's
+        // ordinary state, and a note that said so on every result would be noise nobody reads.
+        String mode = claimsRuntime ? " · DQL runtime" : "";
+        Result raw = new Result(headers, rows,
+                                result.rowCount() + " rows, raw result set" + how + mode)
+            .asRawReading()
+            .withNumeric(rawNumeric);
+        if (entities == null)
+            // An aggregate is not an entity, and a table quietly drawn the other way answers a
+            // question nobody asked. There is nothing to toggle to, and the toggle says so.
+            return raw;
+        // THE SAME GRAPH on both, because it belongs to the ANSWER and not to either reading of it.
+        // The raw reading shows the columns the server sent; the objects those columns were mapped into
+        // are no less behind it, and an explorer that went dead when the operator pressed Raw would be
+        // saying the entities had gone somewhere.
+        return new Result(entities.headers(), java.util.List.of(entities.cells()),
+                          result.rowCount() + " rows, as a client draws them" + how + mode)
+            .withValues(entities.values())
+            .withNumeric(numericColumns(entities))
+            .withAlternate(raw.withEntities(dev.webfx.stack.db.query.cli.DqlEntityTree.rootsOf(entities)))
+            .withEntities(dev.webfx.stack.db.query.cli.DqlEntityTree.rootsOf(entities))
+            // ON THE DRAWN READING ONLY. See asRawReading: the session speaks in the statement's
+            // fields, and only these columns are those fields.
+            .withEdit(dev.webfx.stack.db.query.cli.DqlEntityEdit.of(
+                org.kadampabookings.kbs.cli.config.KbsDataSource.ID, statement, entities));
+    }
+
+    /**
+     * The reading a new answer opens with: whichever the operator last chose, where this answer has
+     * both to choose from.
+     *
+     * <p>Swapped here rather than consulted later, so that everything downstream — the note, the
+     * button, Copy — is handed one answer in one state and none of them can disagree about which.
+     *
+     * <p>An answer with only one reading is returned untouched. A preference cannot conjure a drawn
+     * table for an aggregate, and the button will say so by being disabled.
+     */
+    private Result asPreferred(Result result) {
+        return preferRawReading && !result.rawReading() && result.alternate() != null
+            ? result.alternate().withAlternate(result) : result;
+    }
+
+    /**
+     * Ticks or unticks the raw reading, from the menu on the table.
+     *
+     * <p>On a tab with nothing in it the swap has nothing to swap, so the tick is recorded as the
+     * preference for the next answer instead — the same thing a segment does on an empty tab, for the
+     * same reason: a click there is about what comes next.
+     */
+    private void toggleRawReading() {
+        ResultView view = currentView();
+        if (view == null || view.planShown) {
+            syncShapes(view);
+            return;
+        }
+        if (view.shown == null) {
+            // THE PREFERENCE FLIPS, rather than being read back off the tick. Selection is not the
+            // operator's to set here -- it follows state, as buildShapeChoice says of the segments --
+            // and a handler that asks the widget what it now holds is reading its own echo. It also
+            // does not work: syncShapes rewrites the tick from this field on the way out, so reading
+            // the tick to decide the field left both at false and the click did nothing.
+            preferRawReading = !preferRawReading;
+            layout.saveRawReading(preferRawReading);
+            syncShapes(view);
+            return;
+        }
+        if (view.alternate == null) {   // an aggregate has one reading and no other to offer
+            syncShapes(view);
+            return;
+        }
+        swapReading(view);
+        // LEAVING THE GRAPH IS NOT THIS BUTTON'S JOB, and it has none to leave: this menu lives on the
+        // table, so it cannot be opened while the tree is in front.
+        syncShapes(view);
+    }
+
+    /**
+     * Swaps the reading on screen for the other one, from rows already in hand.
+     *
+     * <p>The pair is swapped rather than rebuilt: what is shown becomes the alternate and the alternate
+     * becomes what is shown, so this round-trips indefinitely without going near the server. The note
+     * is rewritten with it, because a bar still reading "as a client draws them" over the raw columns
+     * would be the plausible-text-from-the-wrong-place failure this window is arranged against.
+     */
+    private void swapReading(ResultView view) {
+        Result other = view.alternate.withAlternate(view.shown);
+        show(view, other);
+        describe(view, other.note + view.noteSuffix);
+        // The operator just said which reading they want. Remembered for the next answer and the next
+        // window, for the reason the field's javadoc gives.
+        preferRawReading = other.rawReading();
+        layout.saveRawReading(preferRawReading);
+    }
+
+    /**
+     * A tree line that grows its children the first time it is opened, and not before.
+     *
+     * <p>The laziness is {@link dev.webfx.stack.db.query.cli.DqlEntityTree.Node}'s -- this only asks
+     * at the moment the operator opens a line, which is what keeps a cyclic graph finite on screen.
+     */
+    private static final class LazyTwig extends TreeItem<dev.webfx.stack.db.query.cli.DqlEntityTree.Node> {
+
+        private boolean grown;
+
+        LazyTwig(dev.webfx.stack.db.query.cli.DqlEntityTree.Node node) {
+            super(node);
+        }
+
+        @Override
+        public boolean isLeaf() {
+            // Answered without building anything, so the arrow appears only where there is something
+            // behind it -- never on a link whose far end holds no field this query loaded.
+            return !getValue().expandable();
+        }
+
+        @Override
+        public javafx.collections.ObservableList<TreeItem<dev.webfx.stack.db.query.cli.DqlEntityTree.Node>> getChildren() {
+            if (!grown) {
+                grown = true;
+                java.util.List<TreeItem<dev.webfx.stack.db.query.cli.DqlEntityTree.Node>> twigs =
+                    new ArrayList<>();
+                for (dev.webfx.stack.db.query.cli.DqlEntityTree.Node child : getValue().children())
+                    twigs.add(new LazyTwig(child));
+                super.getChildren().setAll(twigs);
+            }
+            return super.getChildren();
+        }
+    }
+
+    /**
+     * The two columns, built once per tab.
+     *
+     * <p>Two and not one, so that a value keeps its own column however long it is. This database holds
+     * free text, and a field name written as {@code comment: 'the whole of a complaint'} drags its line
+     * so wide that the indentation around it -- which is the only thing saying what belongs to what --
+     * stops being readable. In a column of its own it truncates at the column's edge and the shape of
+     * the tree survives.
+     */
+    /**
+     * Which row of the answer this line of the graph hangs under.
+     *
+     * <p>A path is relative to a ROW — {@code country.name} is this row's country's name — so a line
+     * cannot be written to without knowing which root it descends from. Walked up rather than carried
+     * down: a node is built lazily as somebody opens it, and a row index stored in it would be one
+     * more thing that could be stale.
+     */
+    private static int rowOf(TreeTableCell<dev.webfx.stack.db.query.cli.DqlEntityTree.Node, dev.webfx.stack.db.query.cli.DqlEntityTree.Node> cell) {
+        javafx.scene.control.TreeTableRow<dev.webfx.stack.db.query.cli.DqlEntityTree.Node> line = cell.getTreeTableRow();
+        TreeItem<dev.webfx.stack.db.query.cli.DqlEntityTree.Node> item = line == null ? null : line.getTreeItem();
+        TreeTableView<dev.webfx.stack.db.query.cli.DqlEntityTree.Node> tree = cell.getTreeTableView();
+        TreeItem<dev.webfx.stack.db.query.cli.DqlEntityTree.Node> root = tree == null ? null : tree.getRoot();
+        if (item == null || root == null)
+            return -1;
+        while (item.getParent() != null && item.getParent() != root)
+            item = item.getParent();
+        return root.getChildren().indexOf(item);
+    }
+
+    /** What this line of the graph reads now — the grid's rule, reached by path. */
+    private static String treeReads(ResultView view, TreeTableCell<dev.webfx.stack.db.query.cli.DqlEntityTree.Node, dev.webfx.stack.db.query.cli.DqlEntityTree.Node> cell,
+                                    dev.webfx.stack.db.query.cli.DqlEntityTree.Node twig) {
+        dev.webfx.stack.db.query.cli.DqlEntityEdit session = sessionOf(view.shown);
+        if (session == null || twig == null)
+            return twig == null ? null : twig.value();
+        int row = rowOf(cell);
+        String changed = row < 0 ? null : session.changedText(row, twig.path());
+        return changed != null ? changed : twig.value();
+    }
+
+    /** Whether this line of the graph is one of the changes waiting to be sent. */
+    private static boolean waitingHere(ResultView view, TreeTableCell<dev.webfx.stack.db.query.cli.DqlEntityTree.Node, dev.webfx.stack.db.query.cli.DqlEntityTree.Node> cell,
+                                       dev.webfx.stack.db.query.cli.DqlEntityTree.Node twig) {
+        dev.webfx.stack.db.query.cli.DqlEntityEdit session = sessionOf(view.shown);
+        int row = session == null || twig == null ? -1 : rowOf(cell);
+        return row >= 0 && session.hasChanges() && session.waiting(row, twig.path());
+    }
+
+    private void dressExplorer(ResultView view) {
+        TreeTableColumn<dev.webfx.stack.db.query.cli.DqlEntityTree.Node, dev.webfx.stack.db.query.cli.DqlEntityTree.Node> field = new TreeTableColumn<>("field");
+        field.setCellValueFactory(cell ->
+            new javafx.beans.property.ReadOnlyObjectWrapper<>(cell.getValue().getValue()));
+        field.setCellFactory(column -> new TreeTableCell<>() {
+            @Override
+            protected void updateItem(dev.webfx.stack.db.query.cli.DqlEntityTree.Node twig, boolean empty) {
+                super.updateItem(twig, empty);
+                boolean nothing = empty || twig == null;
+                boolean leadsSomewhere = !nothing && twig.link();
+                // `country · Country 77`: the field and what it leads to, as one fact, in the column
+                // where the question "what is this line" is answered. The value column then has only
+                // one job -- what is INSIDE the thing -- instead of naming it and describing it at once.
+                setGraphic(leadsSomewhere ? named(twig) : null);
+                setText(nothing || leadsSomewhere ? null : twig.label());
+                // THE EDITOR'S OWN PALETTE, so a name means the same thing wherever it is written. A
+                // row is named by its class and takes the class colour; a field takes the field one.
+                // Reading `country` here and `country` in the statement above should not feel like
+                // reading two different kinds of word.
+                Theme.Syntax palette = Theme.syntax();
+                setTextFill(nothing ? Theme.INK.get() : twig.row() ? palette.entity() : palette.field());
+                // BOLD for the reason DqlSyntaxDecorator gives: a thin stroke never reaches its own
+                // colour. ITALIC, not grey, for a field nobody named -- it is the most interesting
+                // line in the tree (the query fetched more than it asked for: a foreign key the join
+                // needed, or a display group, which is how special-category fields reach a client that
+                // only asked for a name), and dimming it would have taken away the colour that says
+                // what kind of name it is in order to say that.
+                setStyle(nothing || leadsSomewhere ? null
+                         : "-fx-font-weight: bold;" + (twig.asked() ? "" : " -fx-font-style: italic;"));
+                setTooltip(nothing || twig.asked() ? null
+                    : new Tooltip("The statement did not name this field. It was loaded anyway — with"
+                                  + " the foreign key a join needs, or with the class's display group."));
+            }
+        });
+        field.setPrefWidth(300);
+        TreeTableColumn<dev.webfx.stack.db.query.cli.DqlEntityTree.Node, dev.webfx.stack.db.query.cli.DqlEntityTree.Node> value = new TreeTableColumn<>("value");
+        value.setCellValueFactory(cell ->
+            new javafx.beans.property.ReadOnlyObjectWrapper<>(cell.getValue().getValue()));
+        value.setCellFactory(column -> new TreeTableCell<>() {
+
+            /** Whether what is on this line is a value somebody may type over. */
+            private boolean writable() {
+                dev.webfx.stack.db.query.cli.DqlEntityTree.Node twig = getItem();
+                Result result = view.shown;
+                // NOT AN OBJECT: a row and a link are drawn as the things they name, and typing a new
+                // key over one would be re-pointing a link rather than correcting a value.
+                return twig != null && !twig.row() && !twig.link()
+                       && result != null && result.editable()
+                       && result.edit().editable(twig.path());
+            }
+
+            @Override
+            protected void updateItem(dev.webfx.stack.db.query.cli.DqlEntityTree.Node twig, boolean empty) {
+                super.updateItem(twig, empty);
+                // LEAVE AN OPEN EDITOR ALONE, as the grid does: a redraw must not take the control
+                // out from under the hand using it, nor write the old reading back over it.
+                if (isEditing())
+                    return;
+                boolean nothing = empty || twig == null;
+                boolean object = !nothing && (twig.row() || twig.link());
+                // A LEAF THAT HOLDS A FLAG IS A BOX, the one the grid draws, for the grid's reasons.
+                // Only a leaf: a preview is a line of text with several values on it, and a box
+                // cannot sit inside a sentence -- `asksForPassport: ☐, name: 'Le Mans'` reads worse
+                // than the word does. So an object keeps its preview and spells its flags out.
+                //
+                // NOT CENTRED, where the grid centres. There, a column of boxes IS a column and reads
+                // as one; here every line holds a different field, so a box floating in the middle of
+                // a wide value column would be the one value that had drifted away from its name.
+                boolean flag = !nothing && !object && twig.isBoolean();
+                // AN OBJECT PREVIEWS ITSELF, in parts, because a preview is made of the same two kinds
+                // of name the rest of this window colours: fields and classes. Written as one flat
+                // string it would be the only place where `name` stopped looking like a field.
+                setGraphic(object ? preview(view, rowOf(this), twig)
+                           : flag ? tick(treeReads(view, this, twig), !writable() ? null : set -> {
+                               Result holding = view.shown;
+                               if (holding != null && holding.editable())
+                                   applyEdit(view, holding, rowOf(this), twig.path(),
+                                             String.valueOf(set));
+                               updateItem(getItem(), isEmpty());
+                           })
+                           : null);
+                setText(object || flag || nothing ? null : treeReads(view, this, twig));
+                // A value that NAMES an entity is written as one, in the class colour: `Country 77` is
+                // not a string that happens to start with a word. An empty answer is dimmed, because
+                // 'null' is a word and would otherwise read like a value somebody stored.
+                //
+                // EVERYTHING ELSE IS A VALUE, and is written the way the grid writes one: Theme.plain
+                // and bold. These two views show the same answer, and a value that is white in the
+                // table and grey in the tree says the tree is showing something lesser. It is not —
+                // it is the same row, opened up. The ink was INK (#C8C8C8 in the dark theme) because
+                // this cell predates plain() being settled on, and the grid moved without it.
+                Theme.Syntax palette = Theme.syntax();
+                setTextFill(nothing ? Theme.INK.get()
+                            : twig.link() ? palette.entity()
+                            : twig.empty() ? Theme.EXPIRED.get() : Theme.plain());
+                // WEIGHT FOR EVERY VALUE, not only for a link, and unconditionally as in the grid:
+                // colour is what distinguishes the kinds of value here, so weight is free to be the
+                // one constant. A dimmed 'null' stays dimmed; it is the ink that says so.
+                String weight = "-fx-font-weight: bold;";
+                setStyle(nothing ? null : weight);
+                // The grid's wash, for the grid's reason, on the same change seen from the other side
+                // — APPENDED to the weight, not put in its place. Replacing the style here un-bolded
+                // the one cell in the tree that most needs to look like the value it is holding.
+                if (!nothing && waitingHere(view, this, twig))
+                    setStyle(weight + " -fx-background-color: " + Theme.pendingCell() + ";");
+            }
+
+            @Override
+            public void startEdit() {
+                if (!writable() || isEmpty())
+                    return;
+                super.startEdit();
+                if (!isEditing())
+                    return;
+                dev.webfx.stack.db.query.cli.DqlEntityTree.Node twig = getItem();
+                if (twig != null && twig.isBoolean()) {
+                    // THE SAME BOX, as in the grid: a flag opened for editing must not ask for the
+                    // words "true" or "false" when the line is already drawing the thing itself.
+                    javafx.scene.control.CheckBox flag = new javafx.scene.control.CheckBox();
+                    flag.setSelected(Boolean.parseBoolean(treeReads(view, this, twig)));
+                    flag.setStyle("-fx-mark-color: " + Theme.css(Theme.plain()) + ";"
+                                  + "-fx-mark-highlight-color: transparent;");
+                    flag.setFocusTraversable(false);
+                    flag.setOnAction(fired -> {
+                        Result holding = view.shown;
+                        if (holding != null && holding.editable())
+                            applyEdit(view, holding, rowOf(this), twig.path(),
+                                      String.valueOf(flag.isSelected()));
+                        super.commitEdit(twig);
+                        updateItem(getItem(), isEmpty());
+                    });
+                    flag.setOnKeyPressed(key -> {
+                        if (key.getCode() == javafx.scene.input.KeyCode.ESCAPE
+                            || key.getCode() == javafx.scene.input.KeyCode.ENTER)
+                            cancelEdit();
+                    });
+                    setText(null);
+                    setGraphic(flag);
+                    flag.requestFocus();
+                    return;
+                }
+                javafx.scene.control.TextField box = new javafx.scene.control.TextField(
+                    getText() == null ? "" : getText());
+                box.setOnAction(fired -> commitEdit(getItem()));
+                box.setOnKeyPressed(key -> {
+                    if (key.getCode() == javafx.scene.input.KeyCode.ESCAPE)
+                        cancelEdit();
+                });
+                typing = box;
+                setText(null);
+                setGraphic(box);
+                box.selectAll();
+                box.requestFocus();
+            }
+
+            @Override
+            public void cancelEdit() {
+                super.cancelEdit();
+                typing = null;
+                updateItem(getItem(), isEmpty());
+            }
+
+            /**
+             * Writes what is in the box, by the PATH this line sits at.
+             *
+             * <p>The grid writes by column and the graph by path, and they reach the same field: a row
+             * and {@code country.name} name one thing however you arrive at it. That is why a change
+             * made here shows up there without either view being rebuilt.
+             */
+            @Override
+            public void commitEdit(dev.webfx.stack.db.query.cli.DqlEntityTree.Node unchanged) {
+                javafx.scene.control.TextField box = typing;
+                dev.webfx.stack.db.query.cli.DqlEntityTree.Node twig = getItem();
+                Result result = view.shown;
+                int row = rowOf(this);
+                if (box != null && twig != null && result != null && result.editable())
+                    applyEdit(view, result, row, twig.path(), box.getText());
+                typing = null;
+                super.commitEdit(unchanged);
+                updateItem(getItem(), isEmpty());
+            }
+
+            /** The box while one is open — the committed value is read from it, not from the item. */
+            private javafx.scene.control.TextField typing;
+        });
+        value.setEditable(true);
+        value.setPrefWidth(420);
+        // NEITHER COLUMN SORTS. The order of a row's lines is a statement -- what this entity HOLDS
+        // first, what it POINTS AT after, alphabetical within each -- and sorting would replace it
+        // with one that says nothing. It also keeps rowOf honest, since that reads a root's position
+        // among its siblings and a sort reorders them in place.
+        field.setSortable(false);
+        value.setSortable(false);
+        // THE LAST COLUMN TAKES WHAT IS LEFT. Without this the two columns keep their preferred widths
+        // and the table draws a third, nameless, empty one over the remainder -- a column that holds
+        // nothing and can never hold anything.
+        view.explorer.setColumnResizePolicy(TreeTableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
+        view.explorer.getColumns().setAll(java.util.List.of(field, value));
+        view.explorer.setPlaceholder(new Label("No entities behind this answer."));
+    }
+
+    /**
+     * What a scalar inside a preview reads while a change waits on it, or null when none does.
+     *
+     * <p>Quoted as {@link dev.webfx.stack.db.query.cli.DqlEntityTree.Node#preview()} quotes it, and
+     * for its reason: in a preview there is no room to say whether a value is empty, zero or absent,
+     * so a text value wears quotes and the others do not. Whether it IS text is asked of the session,
+     * which resolved the field to parse the value in the first place -- not inferred from what is
+     * stored, which for a null says nothing about the column's type.
+     */
+    private static String pendingText(ResultView view, int row,
+                                      dev.webfx.stack.db.query.cli.DqlEntityTree.Node scalar) {
+        dev.webfx.stack.db.query.cli.DqlEntityEdit session = sessionOf(view.shown);
+        if (session == null || row < 0 || scalar == null)
+            return null;
+        String changed = session.changedText(row, scalar.path());
+        return changed == null ? null
+             : session.textual(scalar.path()) ? "'" + changed + "'" : changed;
+    }
+
+    /**
+     * One object's preview, drawn in the same colours its fields would be drawn in if opened.
+     *
+     * <p>Built from {@code previewed()} and nothing else, so what this shows and what
+     * {@code value()} says are the same list cut at the same place -- the check holds the two to
+     * agreeing, which is the only thing that stops a coloured rendering and a textual one drifting
+     * apart until the one nobody looks at is wrong.
+     */
+    private HBox preview(ResultView view, int row, dev.webfx.stack.db.query.cli.DqlEntityTree.Node twig) {
+        Theme.Syntax palette = Theme.syntax();
+        // AN HBOX AND NOT A TEXTFLOW, which is what this was until a row came out five hundred pixels
+        // tall. A TextFlow WRAPS: asked how tall it would like to be, it answers for the width it is
+        // given, and inside a cell that question is asked at a width far narrower than the column
+        // actually gets. So it reserved the height of a paragraph and then drew one line into the top
+        // of it. A preview is one line by definition -- the column truncates it rather than wrapping
+        // it -- and an HBox is the layout that means that.
+        HBox flow = new HBox();
+        flow.setAlignment(Pos.CENTER_LEFT);
+        boolean first = true;
+        for (dev.webfx.stack.db.query.cli.DqlEntityTree.Node scalar : twig.previewed()) {
+            if (!first)
+                flow.getChildren().add(piece(", ", Theme.INK.get(), false));
+            first = false;
+            flow.getChildren().add(piece(scalar.label(), palette.field(), true));
+            flow.getChildren().add(piece(": ", Theme.INK.get(), false));
+            // A CHANGE WAITING ON ONE OF THESE FIELDS IS SHOWN HERE TOO. A preview is the folded-up
+            // form of the lines underneath it, and those read changedText already (see treeReads):
+            // showing the stored value here meant the same field read two ways in one window
+            // depending on whether its row happened to be open. It is the more misleading of the
+            // two positions, since a folded row is the one a reader is NOT looking closely at.
+            String waiting = pendingText(view, row, scalar);
+            // The same rule one line deeper: inside a preview a value is still a value, and the
+            // grid's own group cell (groupBox) has always drawn it plain and bold. Only the
+            // punctuation between them stays quiet.
+            flow.getChildren().add(piece(waiting != null ? waiting : scalar.preview(),
+                // Dimmed for an EMPTY value -- but a field that was empty and now holds something
+                // typed is no longer empty, and dimming it would say the change had not taken.
+                waiting == null && scalar.empty() ? Theme.EXPIRED.get() : Theme.plain(), true));
+        }
+        if (twig.previewTruncated())
+            flow.getChildren().add(piece(first ? "…" : ", …", Theme.EXPIRED.get(), false));
+        return flow;
+    }
+
+    /**
+     * A field beside the thing it leads to: {@code country · Country 77}.
+     *
+     * <p>Composed rather than written as one string because the two halves are two kinds of name, and
+     * this window colours them differently everywhere else. The dot is dimmed: it is punctuation
+     * joining them, not a third thing being said.
+     */
+    private HBox named(dev.webfx.stack.db.query.cli.DqlEntityTree.Node twig) {
+        Theme.Syntax palette = Theme.syntax();
+        HBox named = new HBox();
+        named.setAlignment(Pos.CENTER_LEFT);
+        named.getChildren().addAll(piece(twig.label(), palette.field(), true, !twig.asked()),
+                                   piece(" · ", Theme.EXPIRED.get(), false, false),
+                                   piece(twig.target(), palette.entity(), true, false));
+        return named;
+    }
+
+    /**
+     * The column headers of a drawn reading, painted as the fields they are.
+     *
+     * <p>In that reading a header IS a field path — it is what the statement asked for — so it is
+     * painted by the same lexer and the same palette as the statement sitting directly above the
+     * table. The two agreeing is the point: a word is one colour in this window, wherever it appears.
+     *
+     * <p>ONLY THAT READING. {@link Result#fieldHeaders()} says which, and says why: the raw reading's
+     * headers are the server's column names, where {@code id} is a column that happens to be spelled
+     * like a field, and a plan's or a receipt's are labels this tool wrote. Run through the lexer they
+     * would come out coloured, and the colour would be a claim about their origin that is not true.
+     * Those keep their plain text.
+     *
+     * <p>Called from {@code show} and again on a theme flip, for the reason the flip handler gives
+     * about cells: a header is painted from Theme once, so unlike a cell it is not re-asked by
+     * {@code refresh()} and would otherwise keep the other theme's palette over the new background.
+     */
+    private void paintHeaders(ResultView view) {
+        Result result = view.shown;
+        if (result == null)
+            return;
+        // THE SAME ROOT THE PAD ABOVE USES, found from the same statement. Without one a header is
+        // lexed against the flat set of every field name in the model, which colours `country.name`
+        // whether or not Country has a `name` -- the old over-colouring, kept as the fallback for a
+        // statement whose scope cannot be told (an alias, two froms). Asking for the root is what
+        // makes the header's colour mean the same thing as the statement's.
+        String root = result.fieldHeaders() && view.statementIsExecutable
+                      ? dev.webfx.stack.db.query.cli.DqlColouring.rootClassOf(view.statement,
+                                                                             headerWords())
+                      : null;
+        List<? extends TableColumn<String[], ?>> columns = view.table.getColumns();
+        for (int c = 0; c < columns.size() && c < result.headers.length; c++) {
+            TableColumn<String[], ?> column = columns.get(c);
+            if (!result.fieldHeaders()) {
+                column.setGraphic(null);
+                column.setText(result.headers[c]);
+                continue;
+            }
+            // Text AND graphic would draw both. The header string stays reachable on the result, which
+            // is where a repaint reads it from.
+            column.setText(null);
+            column.setGraphic(headerText(result.headers[c], root));
+        }
+    }
+
+    /**
+     * One header, lexed and coloured.
+     *
+     * <p>NO RED HERE, unlike the statement pad, which paints a refused class or field in the padlock's
+     * ink. A column that came back was read. Marking it refused would have the answer on screen
+     * contradicting itself, and the pad above already says whatever there is to say about the
+     * statement.
+     *
+     * <p>An HBox for the reason {@link #preview} gives at length: a TextFlow wraps, and asked how tall
+     * it wants to be inside a header it answers for a paragraph.
+     */
+    private javafx.scene.Node headerText(String header, String root) {
+        HBox flow = new HBox();
+        // CENTRE, because that is where a header already sits. The label stretches this box to the
+        // column's width, so CENTER_LEFT -- right for a cell, and what this was -- shunted every
+        // painted header to the left edge while the plain ones beside it in the raw reading stayed
+        // centred. The two readings would then differ in a way that has nothing to do with colour.
+        flow.setAlignment(Pos.CENTER);
+        Theme.Syntax palette = Theme.syntax();
+        int at = 0;
+        for (dev.webfx.stack.db.query.cli.DqlColouring.Span span : headerSpans(header, root)) {
+            if (span.start() > at)
+                flow.getChildren().add(gap(header.substring(at, span.start())));
+            flow.getChildren().add(piece(header.substring(span.start(), span.end()),
+                                         colourOf(span.kind(), palette), true));
+            at = span.end();
+        }
+        if (at < header.length())
+            flow.getChildren().add(gap(header.substring(at)));
+        return flow;
+    }
+
+    /**
+     * What sits BETWEEN two names in a header, dimmed where it is punctuation and not where it is not.
+     *
+     * <p>The dot in {@code country.name} is punctuation joining two names, exactly as the one in
+     * {@link #named} is, and it is dimmed for the same reason. But EXPIRED means something in this
+     * window — a value that is absent — so a word the lexer did not recognise, an alias say, must not
+     * be dimmed just because it fell between spans. It stays in ordinary ink: unremarkable, which is
+     * the truth about it.
+     */
+    private static javafx.scene.text.Text gap(String between) {
+        // The middle dot is in the set for the same reason the full stop is: it joins two names, in a
+        // group cell as the dot joins them in a header. One rule about punctuation between names.
+        boolean punctuation = !between.isEmpty()
+                              && between.chars().allMatch(ch -> ".,()[] ·".indexOf(ch) >= 0);
+        return piece(between, punctuation ? Theme.EXPIRED.get() : Theme.INK.get(), false);
+    }
+
+    /** The decorator's colour rule, minus the refusals — see {@link #headerText}. */
+    private static javafx.scene.paint.Color colourOf(dev.webfx.stack.db.query.cli.DqlColouring.Kind kind,
+                                                     Theme.Syntax palette) {
+        return switch (kind) {
+            case KEYWORD -> palette.keyword();
+            case CLASS -> palette.entity();
+            case FIELD -> palette.field();
+            case PARAMETER -> palette.parameter();
+            case COMMENT -> palette.comment();
+        };
+    }
+
+    /**
+     * The vocabulary headers are lexed against, settled once it has one.
+     *
+     * <p>Cached the way {@code DqlSyntaxDecorator} caches its own, and for the same reason: the domain
+     * model is not loaded when the window opens, and a vocabulary read before it is loaded is empty.
+     * Caching THAT would leave every header in this window colourless for the rest of the session,
+     * with nothing on screen to say why.
+     */
+    private dev.webfx.stack.db.query.cli.DqlColouring.Vocabulary headerWords =
+        dev.webfx.stack.db.query.cli.DqlColouring.Vocabulary.EMPTY;
+
+    private dev.webfx.stack.db.query.cli.DqlColouring.Vocabulary headerWords() {
+        if (headerWords.classNames().isEmpty()) {
+            var read = dev.webfx.stack.db.query.cli.DqlColouring.Vocabulary
+                .of(org.kadampabookings.kbs.cli.config.KbsDataSource.ID);
+            if (!read.classNames().isEmpty())
+                headerWords = read;
+        }
+        return headerWords;
+    }
+
+    private java.util.List<dev.webfx.stack.db.query.cli.DqlColouring.Span> headerSpans(String header,
+                                                                                      String root) {
+        try {
+            // A HEADER HAS NO `from` OF ITS OWN, so the root cannot be found from the header -- it is
+            // the statement's, handed down by paintHeaders. Null is the flat colouring, not none.
+            return dev.webfx.stack.db.query.cli.DqlColouring
+                .spans(header, headerWords(), false, root);
+        } catch (Exception cannotLex) {
+            // A header this tool cannot lex is drawn plain, which is what it would have been anyway.
+            return java.util.List.of();
+        }
+    }
+
+    /** One coloured run of a composed cell. */
+    private static javafx.scene.text.Text piece(String said, javafx.scene.paint.Color colour,
+                                                boolean bold) {
+        return piece(said, colour, bold, false);
+    }
+
+    private static javafx.scene.text.Text piece(String said, javafx.scene.paint.Color colour,
+                                                boolean bold, boolean italic) {
+        javafx.scene.text.Text piece = new javafx.scene.text.Text(said);
+        piece.setFill(colour);
+        if (bold || italic)
+            piece.setStyle((bold ? "-fx-font-weight: bold;" : "")
+                           + (italic ? " -fx-font-style: italic;" : ""));
+        return piece;
+    }
+
+    /**
+     * Puts this tab's entities on screen as a graph, one line per row of the answer.
+     *
+     * <p>Numbered like an array, because that is what it is: the rows in the order the server sent them,
+     * each opening onto the object the table drew its cells from. The row's own line shows the entity's
+     * class and key -- a row IS its identity, and its fields are what hangs off that.
+     */
+    private void showExplorer(ResultView view) {
+        if (view.explorer.getColumns().isEmpty())
+            dressExplorer(view);
+        TreeItem<dev.webfx.stack.db.query.cli.DqlEntityTree.Node> root = new TreeItem<>(null);
+        if (view.entities != null)
+            for (dev.webfx.stack.db.query.cli.DqlEntityTree.Node node : view.entities)
+                root.getChildren().add(new LazyTwig(node));
+        view.explorer.setRoot(root);
+        view.explorer.setShowRoot(false);
+        // As the grid: JavaFX asks the VIEW before the column, so a column nobody can type in is what
+        // an editable column in a view that is not amounts to.
+        view.explorer.setEditable(view.shown != null && view.shown.editable());
+        view.showTree();
+        // BOTH BUTTONS, HERE, because putting the graph on screen is what changes what either of them
+        // means -- and a path that showed the tree without saying so left Tree unpressed and Raw still
+        // offering to re-read a grid that was no longer in front of anybody.
+        syncShapes(view);
+    }
+
+    /**
+     * Draws this answer in the shape the operator asked for.
+     *
+     * <p>THREE SEGMENTS, TWO REMEMBERED PREFERENCES, and that is not an oversight. "Which reading" and
+     * "graph or grid" really are two questions: the entities are the same objects whichever reading
+     * their rows came from — {@code bothReadings} puts the same graph on both on purpose — so the tree
+     * sits over either, and leaving it carries you back to the reading you were in rather than to a
+     * default. Collapsing them into one stored mode would make Tree forget which table it came from.
+     *
+     * <p>The preference is written down BEFORE anything is drawn, because {@link #show} consults it to
+     * decide whether an incoming answer opens as a tree. Choosing Table and having the answer redrawn
+     * as a tree by the preference it just replaced is the kind of fight between two states that a
+     * single ordering settles.
+     *
+     * <p>A request this answer cannot grant leaves the screen alone and the control is put back where
+     * it was. That is not dead code for disabled segments: a disabled button can still be reached by
+     * keyboard in some skins, and this is the one place that decides what is possible.
+     */
+    private void chooseShape(ResultShape wanted) {
+        ResultView view = currentView();
+        if (view == null || view.planShown) {
+            syncShapes(view);
+            return;
+        }
+        preferExplorer = wanted == ResultShape.TREE;
+        layout.saveExplorerTree(preferExplorer);
+        if (wanted == ResultShape.TREE) {
+            if (view.entities != null && !view.entities.isEmpty())
+                showExplorer(view);
+            syncShapes(view);
+            return;
+        }
+        // TABLE SAYS "the grid", not "which grid". Whichever reading this tab holds is the one drawn,
+        // and the menu on the table is where that second question is asked -- see rawReadingItem.
+        if (view.treeShown)
+            view.showRows();
+        syncShapes(view);
+    }
+
+    /**
+     * Points the control at the tab in front: lights the shape on screen, and offers only the shapes
+     * this answer can actually be drawn in.
+     *
+     * <p>A plan is none of the three. It takes the table's place rather than sitting beside it, so
+     * every segment stands down, lit by none — an offer to redraw rows that are not on screen is an
+     * offer that cannot be kept. An EMPTY tab is the opposite case and is handled first: there is no
+     * answer to describe, so the control shows the choice it is holding for the next one.
+     *
+     * <p>An aggregate is the interesting case: no entities to walk and only the raw reading to show,
+     * so Raw is lit with the other two dead. Lit AND unavailable is the honest pair there — it says
+     * "this is what you are looking at, and there is nothing else to look at" where a dark control
+     * would have said neither.
+     */
+    private void syncShapes(ResultView view) {
+        boolean plan = view == null || view.planShown;
+        // NOTHING RUN YET is its own state, and it used to fall through to the one below and light
+        // Table: an operator who left the window in Tree found it saying Table on the way back in, and
+        // then watched it jump to Tree the moment they ran anything. The preference had been kept
+        // correctly all along -- the control was describing an answer that did not exist. With no
+        // answer on screen the segments are not reading anything, they are choosing where the next
+        // answer will open, so what they show is the preference itself and all three stay live.
+        if (!plan && view.shown == null) {
+            treeShape.setDisable(false);
+            tableShape.setDisable(false);
+            treeShape.setSelected(preferExplorer);
+            tableShape.setSelected(!preferExplorer);
+            rawReadingItem.setDisable(false);
+            rawReadingItem.setSelected(preferRawReading);
+            return;
+        }
+        boolean walkable = !plan && view.entities != null && !view.entities.isEmpty();
+        boolean raw = !plan && view.shown != null && view.shown.rawReading();
+        boolean hasOther = !plan && view.alternate != null;
+        treeShape.setDisable(!walkable);
+        // A GRID IS ALWAYS AVAILABLE where there is an answer at all, whichever reading it is in --
+        // that is the point of asking shape and reading separately. Only a plan takes the grid away.
+        tableShape.setDisable(plan);
+        boolean tree = !plan && view.treeShown;
+        treeShape.setSelected(tree);
+        tableShape.setSelected(!plan && !tree);
+        // The tick describes the answer; dead where there is no other reading to go to. An aggregate
+        // is the lit-and-barred case: ticked, because that IS what is on screen, and unavailable,
+        // because there is nothing else to show.
+        rawReadingItem.setDisable(plan || !hasOther);
+        rawReadingItem.setSelected(raw);
     }
 
     /**

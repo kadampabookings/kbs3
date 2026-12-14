@@ -1,5 +1,7 @@
 package org.kadampabookings.kbs.cli.ui;
 
+import org.kadampabookings.kbs.cli.writescope.WriteProbe;
+import org.kadampabookings.kbs.cli.readscope.Probe;
 import javafx.scene.control.Button;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
@@ -188,6 +190,52 @@ public final class WritePanelCheck {
             new WriteVerdict(WriteVerdict.Outcome.ALLOWED, "it went through"));
         check("a shape the rule should have refused is a problem: " + wrongWay,
             wrongWay.startsWith("\u2716"));
+
+        section("A mismatch says WHICH of four things happened, which a boolean could not");
+        // All four used to read "expected allowed" or "expected refused", leaving a reader to know the
+        // shape before knowing whether they were looking at a hole or at a feature that broke.
+        WriteProbe any = full.get(0).probe();
+        String hole = KbsCliUiApplication.writeMismatchKind(
+            new WriteShapes.Shape("x", any, false, Probe.Coverage.ENFORCED, "w"));
+        String brokenFeature = KbsCliUiApplication.writeMismatchKind(
+            new WriteShapes.Shape("x", any, true, Probe.Coverage.ENFORCED, "w"));
+        String permissionGone = KbsCliUiApplication.writeMismatchKind(
+            new WriteShapes.Shape("x", any, true, Probe.Coverage.BY_DESIGN, "w"));
+        String gapClosed = KbsCliUiApplication.writeMismatchKind(
+            new WriteShapes.Shape("x", any, true, Probe.Coverage.KNOWN_GAP, "w"));
+        check("a control that let a write through is named as one: " + hole,
+            hole.contains("CONTROL LET THIS THROUGH"));
+        check("a rule refusing the write it exists for is not called a hole: " + brokenFeature,
+            brokenFeature.contains("LEGITIMATE WRITE IS REFUSED") && !brokenFeature.contains("CONTROL LET"));
+        check("a deliberate permission that has gone says somebody reversed a decision: " + permissionGone,
+            permissionGone.contains("DELIBERATE PERMISSION IS GONE"));
+        check("and a known gap closing is good news, not a regression: " + gapClosed,
+            gapClosed.contains("KNOWN GAP HAS CLOSED"));
+        check("all four are different sentences — the point of carrying a coverage at all",
+            java.util.Set.of(hole, brokenFeature, permissionGone, gapClosed).size() == 4);
+
+        section("A known gap that is STILL open is not reported as a pass");
+        // It agreed with the declaration, which is all `matched` can mean. What it agreed to is that
+        // the write is permitted and should not be, and a green row is how that stops being counted.
+        WriteShapes.Shape openGap = new WriteShapes.Shape("open gap", any, true,
+            Probe.Coverage.KNOWN_GAP, "nobody has closed it yet");
+        String stillOpen = KbsCliUiApplication.writeVerdictOf(openGap,
+            new WriteVerdict(WriteVerdict.Outcome.ALLOWED, "it went through"));
+        check("so it wears the problem mark though it matched: " + stillOpen,
+            stillOpen.startsWith("\u2716"));
+        check("and says it should not be allowed",
+            stillOpen.contains("still should not be"));
+        // THE BAR AND THE ROW READ ONE ANSWER. Counted through `matched` alone the tally would call
+        // this clean while the row beside it wore the problem mark -- each half right on its own.
+        check("and the tally agrees with the row, so a green bar cannot sit above a red line",
+            !KbsCliUiApplication.writeRowIsClean(openGap,
+                new WriteVerdict(WriteVerdict.Outcome.ALLOWED, "it went through")));
+        check("while an enforced shape that matched is clean by the same measure",
+            KbsCliUiApplication.writeRowIsClean(allowedShape,
+                new WriteVerdict(WriteVerdict.Outcome.ALLOWED, "fine")));
+        check("and a COMMITTED answer is never clean, whatever the shape expected",
+            !KbsCliUiApplication.writeRowIsClean(allowedShape,
+                new WriteVerdict(WriteVerdict.Outcome.COMMITTED, "the row is still there")));
         check("and it says which way round it was expected",
             wrongWay.contains("expected refused"));
         // ALLOWED_BUT_BROKEN still means AUTHORIZED. The probe's own statement failed afterwards,
@@ -282,6 +330,50 @@ public final class WritePanelCheck {
         check("and both hosts are named, so the odd one out can be found: " + refusal.getText(),
             refusal.getText().contains("staging.kadampabookings.org")
             && refusal.getText().contains("localhost:8443"));
+        cache.clear("fo");
+        cache.clear("bo");
+        refresh.invoke(app);
+
+        section("A sign-in becomes the caller, because the status bar has just said it is");
+        // Reported on 2026-12-12: sign in a second user and Run as did not move. The bar said "'bo' is
+        // now this window's caller" while the picker went on naming fo -- and what the picker names is
+        // who the writes are attributed to.
+        Method refreshPreferring = KbsCliUiApplication.class
+            .getDeclaredMethod("refreshWriteCallers", String.class);
+        refreshPreferring.setAccessible(true);
+        ComboBox<?> sweepCaller = (ComboBox<?>) WindowCheckSupport.field(app, "writeSweepCaller");
+        cache.store("fo", new SessionCache.Entry("t1", "member@kbs-check.invalid",
+            Audience.FRONT_OFFICE, "wss://staging.kadampabookings.org:443",
+            System.currentTimeMillis()));
+        refreshPreferring.invoke(app, "fo");
+        check("the first sign-in is the caller: " + caller.getValue(),
+              "fo".equals(caller.getValue()));
+        cache.store("bo", new SessionCache.Entry("t2", "staff@kbs-check.invalid",
+            Audience.BACK_OFFICE, "wss://staging.kadampabookings.org:443",
+            System.currentTimeMillis()));
+        refreshPreferring.invoke(app, "bo");
+        check("signing in a second user moves Run as to it: " + caller.getValue(),
+              "bo".equals(caller.getValue()));
+        check("and NOT to \"every signed-in caller\", which no one chose and which multiplies what"
+            + " the next press sends",
+              !KbsCliUiApplication.EVERY_CALLER.equals(caller.getValue()));
+        check("the sweep's picker follows the same sign-in: " + sweepCaller.getValue(),
+              "bo".equals(sweepCaller.getValue()));
+
+        section("Every other refresh leaves the choice alone");
+        // Opening a panel learns nothing about who the caller should be, and neither does a sign-out.
+        pick(caller, "fo");
+        refresh.invoke(app);
+        check("a plain refresh keeps the slot that was chosen by hand: " + caller.getValue(),
+              "fo".equals(caller.getValue()));
+        pick(caller, KbsCliUiApplication.EVERY_CALLER);
+        refresh.invoke(app);
+        check("including \"every signed-in caller\", once it IS chosen deliberately",
+              KbsCliUiApplication.EVERY_CALLER.equals(caller.getValue()));
+        // A slot that is not there cannot become the caller however loudly it is preferred.
+        refreshPreferring.invoke(app, "a-slot-that-never-signed-in");
+        check("a preference naming no live slot changes nothing",
+              KbsCliUiApplication.EVERY_CALLER.equals(caller.getValue()));
         cache.clear("fo");
         cache.clear("bo");
         refresh.invoke(app);

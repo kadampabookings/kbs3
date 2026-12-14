@@ -45,19 +45,103 @@ final class DqlSyntaxDecorator implements SyntaxDecorator {
         return StyleAttributeMap.builder().setTextColor(Theme.plain()).build();
     }
 
-    private static StyleAttributeMap styleOf(DqlColouring.Kind kind) {
+    /**
+     * Whether the caller a statement will RUN as may not read a class, by name.
+     *
+     * <p>Supplied by the window, which is the only thing that knows who is connected and what the
+     * census says about them. Nothing by default, so an editor built before any of that exists --
+     * or one in a window with no census at all -- simply colours a class as a class.
+     *
+     * <p>A class name means one class wherever it appears, so the name is the whole question. A
+     * field name does not, which is why {@link #refusedField} is asked two things.
+     */
+    private java.util.function.Predicate<String> refusedClass = name -> false;
+
+    /** Tells this decorator who to ask. Takes effect at the next decoration — see DqlEditor#refreshColours. */
+    void setRefusedClass(java.util.function.Predicate<String> refused) {
+        this.refusedClass = refused == null ? name -> false : refused;
+    }
+
+    /**
+     * Whether a field of a named class is one the running caller may not read — asked of the CLASS and
+     * the field together, since a field name alone names nothing.
+     *
+     * <p>Only answerable for a field the colourer resolved against a class, which is why the span
+     * carries its owner. In a statement whose scope could not be told — an alias, a subquery — fields
+     * are not resolved at all and this is never asked, so they stay the colour they always were.
+     *
+     * <p><b>A column's own denial, not a class the caller cannot read.</b> The red says: this column
+     * is refused though the class around it is readable, which is exactly what nothing else on the
+     * line would tell you. Where the class itself is refused, its name is already red beside the
+     * field and painting every field red too would bury the rarer signal in the commoner one.
+     */
+    private java.util.function.BiPredicate<String, String> refusedField = (owner, field) -> false;
+
+    /** Tells this decorator who to ask about a field. Takes effect at the next decoration. */
+    void setRefusedField(java.util.function.BiPredicate<String, String> refused) {
+        this.refusedField = refused == null ? (owner, field) -> false : refused;
+    }
+
+    private StyleAttributeMap styleOf(DqlColouring.Kind kind, String text, String owner) {
         Theme.Syntax palette = Theme.syntax();
         Color colour = switch (kind) {
             case KEYWORD -> palette.keyword();
-            case CLASS -> palette.entity();
-            case FIELD -> palette.field();
+            // RED OUTRANKS WHAT KIND OF NAME IT IS, and in the padlock's own ink, so the statement
+            // pane answers the same question the panel does and answers it the same way.
+            case CLASS -> refusedClass.test(text) ? Theme.badMark() : palette.entity();
+            case FIELD -> owner != null && refusedField.test(owner, text)
+                          ? Theme.badMark() : palette.field();
             case PARAMETER -> palette.parameter();
             case COMMENT -> palette.comment();
         };
-        // Bold for the two that are not part of the schema: the language's own words, and the holes a
-        // caller fills in. The names of things stay regular weight so a statement does not shout.
-        boolean bold = kind == DqlColouring.Kind.KEYWORD || kind == DqlColouring.Kind.PARAMETER;
-        return StyleAttributeMap.builder().setTextColor(colour).setBold(bold).build();
+        // BOLD FOR EVERYTHING THE LEXER RECOGNISED, which is not a matter of emphasis. A thin stroke
+        // in this editor never reaches its own colour: sampled from the real window, the class teal
+        // painted #46AC98 against the #4CC7AE of the same colour in the domain panel -- 5.13:1 where
+        // the palette says 6.95:1 -- while the bold keywords in the same line landed on #C586C0
+        // exactly. Weight is what buys a coloured span its colour back, so the names of things get it
+        // too. Asked for as "semi-bold"; the control has no weight attribute between regular and BOLD
+        // (it has ITALIC, UNDERLINE and STRIKE_THROUGH, but nothing between the two weights), and no
+        // semibold monospace face is installed to reach one through the family instead.
+        //
+        // THE COMMENT IS SEMI-BOLD, as of 2026-12-12, and getting there took a bundled font. It was
+        // regular once, on the reasoning that it should recede; that made it the one span the palette's
+        // contrast measurements were untrue of, since Theme records that this editor does not paint a
+        // thin stroke at full strength. Bold for a day, then semi-bold once JetBrains Mono was bundled.
+        //
+        // The control has no weight between regular and BOLD, so the semi-bold is reached the only way
+        // it can be: by naming a FAMILY that is itself semi-bold. JavaFX files JetBrains Mono's
+        // semibold face under its own family name, which is what makes this possible at all -- see
+        // Fonts, which also says what happens when the bundle is missing.
+        //
+        // It recedes by its grey, as it always should have; the weight is a hair under its neighbours
+        // rather than a step under them.
+        return styleFor(kind, colour, Fonts.semiBold());
+    }
+
+    /**
+     * The weight decision, apart from the fonts it depends on, so it can be asked both ways.
+     *
+     * @param semiBoldFamily the semi-bold family, or null when the bundled font did not load -- in
+     *                       which case a comment is BOLD like every other span, never regular: a
+     *                       regular span is the one case Theme's measured ratios do not describe.
+     */
+    static StyleAttributeMap styleFor(DqlColouring.Kind kind, javafx.scene.paint.Color colour,
+                                      String semiBoldFamily) {
+        if (kind == DqlColouring.Kind.COMMENT && semiBoldFamily != null)
+            return StyleAttributeMap.builder().setTextColor(colour)
+                .setFontFamily(semiBoldFamily).build();
+        // THE FAMILY IS NAMED, and leaving it out is not a tidier way of saying the same thing. A bold
+        // run does NOT inherit the control's font family: setBold alone resolves against a default, and
+        // with a real family as the base that default is PROPORTIONAL. Measured on 2026-12-12 at 15pt,
+        // twenty M's: plain 8.90 px/char, setBold alone 12.40, setBold with the family 8.90. In running
+        // text it showed as the opposite, lowercase words drawn TIGHT -- which is how Bruno found it,
+        // the coloured words sitting closer than the white ones around them.
+        //
+        // It was invisible until the bundle landed. The base was the logical name "Monospaced", whose
+        // default bold is also monospaced (9.00 against 8.90), so every coloured span had always been
+        // resolving to a different font and no one could tell.
+        return StyleAttributeMap.builder().setTextColor(colour).setBold(true)
+            .setFontFamily(Fonts.mono()).build();
     }
 
     private final Object dataSourceId;
@@ -88,11 +172,13 @@ final class DqlSyntaxDecorator implements SyntaxDecorator {
         if (line == null || line.isEmpty())
             return paragraph.build();
         int at = 0;
+        String root = rootClassOf(model, index);
         for (DqlColouring.Span span :
-                DqlColouring.spans(line, vocabulary(), startsInsideBlockComment(model, index))) {
+                DqlColouring.spans(line, vocabulary(), startsInsideBlockComment(model, index), root)) {
             if (span.start() > at)
                 paragraph.addSegment(line.substring(at, span.start()), plainStyle());
-            paragraph.addSegment(line.substring(span.start(), span.end()), styleOf(span.kind()));
+            String text = line.substring(span.start(), span.end());
+            paragraph.addSegment(text, styleOf(span.kind(), text, span.owner()));
             at = span.end();
         }
         if (at < line.length())
@@ -109,6 +195,41 @@ final class DqlSyntaxDecorator implements SyntaxDecorator {
      * line and keeping it right across edits — is the kind of bookkeeping that is wrong for a week
      * before anybody notices a line is the wrong colour.
      */
+    /**
+     * The class the fields on this line belong to, from the statement the line is part of.
+     *
+     * <p>A decorator is handed ONE LINE, and the {@code from} that says what the line is about may be
+     * on another: {@code select name} above {@code from AllocationRule} is two paragraphs and one
+     * question. So the statement is gathered first — blank lines are what separate statements in this
+     * editor, the same rule {@code StatementBlocks} applies to the text as a whole — and the root is
+     * read from that.
+     *
+     * <p>Costs a walk over the statement per line decorated, which is a few short lines of text; a
+     * decorator is asked only about paragraphs that changed, so this is a keystroke's worth of work on
+     * the statement being typed, not on the editor's whole contents.
+     */
+    private String rootClassOf(CodeTextModel model, int index) {
+        int first = index, last = index, count = model.size();
+        while (first > 0 && !isBlank(model, first - 1))
+            first--;
+        while (last + 1 < count && !isBlank(model, last + 1))
+            last++;
+        StringBuilder statement = new StringBuilder();
+        for (int i = first; i <= last; i++) {
+            if (i > first)
+                statement.append('\n');
+            String text = model.getPlainText(i);
+            if (text != null)
+                statement.append(text);
+        }
+        return DqlColouring.rootClassOf(statement.toString(), vocabulary());
+    }
+
+    private static boolean isBlank(CodeTextModel model, int index) {
+        String text = model.getPlainText(index);
+        return text == null || text.isBlank();
+    }
+
     private static boolean startsInsideBlockComment(CodeTextModel model, int index) {
         if (index <= 0)
             return false;

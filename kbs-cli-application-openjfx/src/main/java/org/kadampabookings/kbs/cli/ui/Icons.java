@@ -142,6 +142,37 @@ final class Icons {
         "m16 15-3-3 3-3"};
 
     /**
+     * lucide-react v0.474.0 "table" — a result read as rows and columns.
+     *
+     * <p>Its {@code <rect x=3 y=3 w=18 h=18 rx=2>} is written out as a path for the reason {@link #COPY}
+     * explains — the same frame {@link #PANEL_LEFT_CLOSE} uses, with lucide's own ruling inside it.
+     *
+     * <p>Worn by BOTH table segments, which is deliberate: the drawn table and the raw one are the same
+     * shape of answer read two ways, and giving one of them a different glyph would claim a difference
+     * in kind that is not there. The word beside it is what distinguishes them, and in a segmented
+     * control the word is always on screen.
+     */
+    private static final String[] TABLE = {
+        "M5 3 h14 a2 2 0 0 1 2 2 v14 a2 2 0 0 1 -2 2 h-14 a2 2 0 0 1 -2 -2 v-14 a2 2 0 0 1 2 -2 z",
+        "M12 3v18",
+        "M3 9h18",
+        "M3 15h18"};
+
+    /**
+     * lucide-react v0.474.0 "list-tree" — the same answer read as a graph.
+     *
+     * <p>Three rows with two of them indented behind an elbow: the indent IS the icon, because what the
+     * tree offers over the table is depth. A glyph of three flat rows would be the list icon again, and
+     * would say the same thing as the table beside it.
+     */
+    private static final String[] LIST_TREE = {
+        "M21 12h-8",
+        "M21 6H8",
+        "M21 18h-8",
+        "M3 6v4c0 1.1.9 2 2 2h3",
+        "M3 10v6c0 1.1.9 2 2 2h3"};
+
+    /**
      * lucide-react v0.474.0 "server" — beside the field naming which server everything talks to.
      *
      * <p>Two {@code <rect>}s written out as paths, as {@link #COPY} explains. Its two indicator lights are
@@ -222,6 +253,58 @@ final class Icons {
      * without anything having to go and find them.
      */
 
+    /**
+     * lucide-react v0.474.0 "trash-2" — forgetting one remembered statement, or all of them.
+     *
+     * <p>The lidded bin rather than the plain one, because what it removes does not go anywhere it can
+     * be fetched back from: the row and the values bound to it are deleted from the file outright.
+     */
+    /** lucide "star" — the Favourites tool, and the keep button on a History row. */
+    /**
+     * lucide-react v0.474.0 "list" — the fields a class holds.
+     *
+     * <p>Copied from {@code kbs3-react/node_modules/lucide-react/dist/esm/icons/list.js}, and will
+     * diff against it character for character. The three {@code h.01} strokes are lucide's own way of
+     * drawing a dot, and they depend on the round cap this file sets for every glyph.
+     *
+     * <p><b>A list, not a table</b>, though the tab holds a TableView: {@code table} is a grid of
+     * cells and what is being named here is the names down its first column. Beside a star and a
+     * clock it also has to read at 13px, where a four-line grid is a smudge.
+     */
+    private static final String[] LIST = {
+        "M3 12h.01",
+        "M3 18h.01",
+        "M3 6h.01",
+        "M8 12h13",
+        "M8 18h13",
+        "M8 6h13"};
+
+    private static final String[] STAR = {
+        "M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0"
+        + " 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0"
+        + " 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0"
+        + " 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1"
+        + " .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z"
+    };
+
+    private static final String[] TRASH = {
+        "M3 6h18",
+        "M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6",
+        "M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2",
+        "M10 11v6",
+        "M14 11v6"};
+
+    /**
+     * lucide-react v0.474.0 "history" — a clock whose arrow turns back, for the statements already run.
+     *
+     * <p>Names a SUBJECT, as the other tools' glyphs do: time passed, not an action offered. A clock
+     * alone would have said "timeout", which this window also has and means something else by.
+     */
+    private static final String[] HISTORY = {
+        "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8",
+        "M3 3v5h5",
+        "M12 7v5l4 2"};
+
     /** lucide-react v0.474.0 "settings" — the gear, with its {@code <circle cx=12 cy=12 r=3>} written out. */
     private static final String[] SETTINGS = {
         "M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z",
@@ -246,6 +329,11 @@ final class Icons {
     private static final String[] LOCK = {LOCK_BODY[0], "M7 11V7a5 5 0 0 1 10 0v4"};
 
     private static final String[] LOCK_OPEN = {LOCK_BODY[0], "M7 11V7a5 5 0 0 1 9.9-1"};
+    // A ban, not a padlock. The padlock is the READ verdict in the column beside it, and the same glyph
+    // in two columns meaning two different questions is how a reader learns to misread both.
+    private static final String[] BAN = {
+        "M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20",
+        "M4.9 4.9 19.1 19.1"};
 
     /**
      * lucide-react v0.474.0 "circle-help" — a root the declaration says NOTHING about.
@@ -257,6 +345,30 @@ final class Icons {
      * <p>Its {@code <circle cx=12 cy=12 r=10>} is written out in {@link #SETTINGS}'s form, and
      * {@code M12 17h.01} is a zero-length segment that the round cap draws as the question mark's dot.
      */
+    /**
+     * lucide-react v0.474.0 "eye" — the Read tab of the Scope view.
+     *
+     * <p>The circle is drawn as two half-arcs, as every circle in this file is: lucide gives it as a
+     * {@code <circle>} element, and an SVGPath takes path data only.
+     */
+    private static final String[] EYE = {
+        "M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0"
+        + " 1-19.876 0",
+        "M15 12 a3 3 0 1 1 -6 0 a3 3 0 1 1 6 0"};
+
+    /**
+     * lucide-react v0.474.0 "pen-line" — the Write tab of the Scope view.
+     *
+     * <p>It replaced the conical flask on 2026-12-11. The flask means ANALYZE here and in the back
+     * office, so on the writing tab it said nothing true; Bruno asked what it had to do with writing,
+     * which is the right question. A pen draws on the thing it touches, which is the distinction the
+     * two tabs exist to make.
+     */
+    private static final String[] PEN_LINE = {
+        "M12 20h9",
+        "M16.376 3.622a1 1 0 0 1 3.002 3.002L7.368 18.635a2 2 0 0 1-.855.506l-2.872.838a.5.5 0 0"
+        + " 1-.62-.62l.838-2.872a2 2 0 0 1 .506-.854z"};
+
     private static final String[] CIRCLE_HELP = {
         "M22 12 a10 10 0 1 1 -20 0 a10 10 0 1 1 20 0",
         "M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3",
@@ -286,6 +398,30 @@ final class Icons {
      * controls three inches apart must not wear the same picture for "press me" and "wait".
      */
     private static final String[] LOADER_CIRCLE = {"M21 12a9 9 0 1 1-6.219-8.56"};
+
+    /**
+     * lucide-react v0.474.0 "save" — sends the waiting changes to the database.
+     *
+     * <p>Path data in the original, so this diffs against lucide character for character. The floppy
+     * disk is an odd picture for a database write in 2026 and it is still the one every reader knows
+     * for "commit what I typed"; the alternatives say something else — a cloud is an upload, a check
+     * is "this is correct", and an arrow into a tray is an import.
+     */
+    private static final String[] SAVE = {
+        "M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z",
+        "M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7",
+        "M7 3v4a1 1 0 0 0 1 1h7"};
+
+    /**
+     * lucide-react v0.474.0 "undo-2" — puts the typed values back to what was read.
+     *
+     * <p><b>Not an X.</b> The button beside Save does not dismiss anything: it restores every cell to
+     * the value the answer arrived with, which is what an undo arrow says and what a close cross does
+     * not. The pair then reads as "send it" against "put it back" rather than "yes" against "no".
+     */
+    private static final String[] UNDO_2 = {
+        "M9 14 4 9l5-5",
+        "M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"};
 
     private Icons() {
     }
@@ -330,9 +466,49 @@ final class Icons {
         return icon(size, false, VENETIAN_MASK);
     }
 
+    /** Save: send the changes waiting in a grid to the database. */
+    static Node save(double size) {
+        return icon(size, false, SAVE);
+    }
+
+    /** Cancel: put every edited cell back to what the answer held. */
+    static Node undo(double size) {
+        return icon(size, false, UNDO_2);
+    }
+
     /** The picker row that opens the sign-in dialog. */
     static Node signIn(double size) {
         return icon(size, false, LOG_IN);
+    }
+
+    /**
+     * Keeping a statement. Hollow when it is not kept, SOLID when it is.
+     *
+     * <p>Two states in one glyph, because the button both says what is true and offers to change it.
+     * A star that looked the same either way would make "keep this" and "stop keeping this" the same
+     * click with no way to tell which you were about to make.
+     */
+    static Node list(double size) {
+        return icon(size, false, LIST);
+    }
+
+    static Node star(double size, boolean kept) {
+        return icon(size, kept, STAR);
+    }
+
+    /** The Favourites tool, in the vertical bar on the left. */
+    static Node star(double size) {
+        return icon(size, false, STAR);
+    }
+
+    /** Forgetting a remembered statement, in the History panel. */
+    static Node trash(double size) {
+        return icon(size, false, TRASH);
+    }
+
+    /** The History tool, in the vertical bar on the left. */
+    static Node history(double size) {
+        return icon(size, false, HISTORY);
     }
 
     /** The Settings tool, in the vertical bar on the left. */
@@ -345,14 +521,47 @@ final class Icons {
         return icon(size, false, COMPONENT);
     }
 
-    /** The read-scope probes, and the scenarios that run groups of them. */
+    /**
+     * The Scope tool: the curated cases, read and write, and the scenarios that run groups of them.
+     *
+     * <p><b>The shield is back here, where it was before 2026-12-11.</b> It was swapped with the
+     * sweep's radar that day, and put back the next: the wish behind the request was to move the SWEEP
+     * TOOL up the rail, not to move the glyphs, and swapping the glyphs was a misreading of it. The
+     * rail now reads domain, sweep, scope, settings, and the shield marks Scope.
+     *
+     * <p>Both glyphs were picked to name a SUBJECT and not a state, and that holds either way round —
+     * see {@link #SHIELD} and {@link #RADAR}, whose notes argue it at length. That is what made the
+     * swap defensible for a day and what made putting it back cost nothing.
+     */
     static Node probes(double size) {
         return icon(size, false, SHIELD);
     }
 
-    /** The sweep panel's tool in the vertical bar. */
+    /**
+     * The sweep panel's tool in the vertical bar.
+     *
+     * <p>Not a broom, whichever glyph sits here: this sweep scans every root in the model, it does not
+     * tidy anything away. Asked about it on 2026-12-11; lucide has no broom in any case, and a
+     * hand-drawn one would be the only foreign shape among twenty-three lucide paths.
+     *
+     * <p>It held the shield for one day, 2026-12-11 to 2026-12-12, while the two glyphs were swapped
+     * — see {@link #probes}. The radar is the original and the current one, and the objection raised
+     * against it that day — that a radar on Sweep made the tool read as a second Domain view — is what
+     * the rail now says on purpose: Sweep sits directly under Domain, because a sweep is a walk through
+     * the domain.
+     */
     static Node sweep(double size) {
         return icon(size, false, RADAR);
+    }
+
+    /** The Read tab of the Scope view: what a caller may see. */
+    static Node eye(double size) {
+        return icon(size, false, EYE);
+    }
+
+    /** The Write tab of the Scope view: what a caller may change. */
+    static Node penLine(double size) {
+        return icon(size, false, PEN_LINE);
     }
 
     /**
@@ -371,6 +580,22 @@ final class Icons {
     /** Ask this tab's own statement again. */
     static Node rerun(double size) {
         return icon(size, false, ROTATE_CW);
+    }
+
+    /**
+     * A result read as rows and columns, in whichever ink its segment is wearing.
+     *
+     * <p>The ink is passed in rather than taken from {@link Theme#INK} because these ride INSIDE a
+     * segmented control: on the chosen segment the words switch to {@code toolSelectedInk} for
+     * contrast, and a glyph left on the ordinary ink beside them would be two inks in one button.
+     */
+    static Node table(double size, javafx.beans.value.ObservableValue<Color> ink) {
+        return icon(size, false, ink, TABLE);
+    }
+
+    /** The same answer read as a graph, in whichever ink its segment is wearing. */
+    static Node listTree(double size, javafx.beans.value.ObservableValue<Color> ink) {
+        return icon(size, false, ink, LIST_TREE);
     }
 
     /** Show or hide the statement that produced the result. */
@@ -396,6 +621,11 @@ final class Icons {
     /** Declared NOT readable by the caller on screen. */
     static Node lockClosed(double size, Color ink) {
         return icon(size, false, ink, LOCK);
+    }
+
+    /** Refused to EVERY client's write, whatever the session — see {@code WriteColumnRules}. */
+    static Node writeDenied(double size, Color ink) {
+        return icon(size, false, ink, BAN);
     }
 
     /** No row in the declaration at all. */
