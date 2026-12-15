@@ -48,6 +48,7 @@ import org.kadampabookings.kbs.cli.writescope.WriteSweepRunner;
 import org.kadampabookings.kbs.cli.writescope.WriteVerdict;
 import org.kadampabookings.kbs.cli.readscope.ColumnRules;
 import org.kadampabookings.kbs.cli.readscope.Endpoints;
+import org.kadampabookings.kbs.cli.readscope.EntryGuardReport;
 import org.kadampabookings.kbs.cli.readscope.FieldCensus;
 import org.kadampabookings.kbs.cli.readscope.FieldSweep;
 import org.kadampabookings.kbs.cli.readscope.FieldSweepRunner;
@@ -4214,6 +4215,12 @@ public final class KbsCli {
             BusCallRunner.Outcome outcome = new BusCallRunner(timeoutMillis).call(endpoint.address(), argument);
             if (outcome.refused())
                 System.out.println("refused  \"" + outcome.refusal() + "\"");
+            else if (endpoint == Endpoints.ENTRY_GUARD_PROBE && !parsed.flag("raw"))
+                // THE COUNTS ARE THE POINT, and they are read from EntryGuardReport rather than worked
+                // out here, so that the window says the same thing about the same reply. Printing the
+                // reply instead buries a four-line answer in 950 lines; --raw is there for the reply.
+                for (String line : EntryGuardReport.of(outcome.reply()).lines())
+                    System.out.println(line);
             else
                 System.out.println("reply    " + Endpoints.render(outcome.reply()));
             return EXIT_NOTHING_EVALUATED;
@@ -4479,7 +4486,7 @@ public final class KbsCli {
             Map.entry("confirm-personal-data", Arity.FLAG), Map.entry("no-ids", Arity.FLAG),
             Map.entry("format", Arity.OPTION), Map.entry("confirm-export", Arity.FLAG)))),
         // Positional words carry the endpoint and its argument; nothing else is particular to it.
-        Map.entry("call", common(Map.of("anonymous", Arity.FLAG))),
+        Map.entry("call", common(Map.of("anonymous", Arity.FLAG, "raw", Arity.FLAG))),
         Map.entry("endpoints", common(Map.of("anonymous", Arity.FLAG, "run", Arity.FLAG))),
         // 'table' here is the one that was missing: the help said `repl --table entities` and the parser
         // refused it, which is the shape of fault this map exists to make impossible.
@@ -5261,6 +5268,9 @@ public final class KbsCli {
                            and this tool calls only the ones that read. The cart read-back asks for
                            its cart uuid at a prompt; it is never taken from the command line.
                            Query-result rows are counted, not printed.
+                           entry-guard-probe is summarised rather than printed: its reply is 133
+                           address rows and about 950 lines, and the counts are the point. --raw
+                           prints the reply itself instead.
               endpoints [--run] [--as <slot> | --anonymous --server <url>]
                            lists the endpoints and what each must answer a member, a guest and a
                            caller with no session. --run calls them all as this caller and checks
