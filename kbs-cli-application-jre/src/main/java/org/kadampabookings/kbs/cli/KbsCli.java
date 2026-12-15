@@ -230,6 +230,20 @@ public final class KbsCli {
         // Before the connection and before the password prompt: a sign-in that cannot be cached where it is
         // going should cost the operator a sentence, not a password and a round trip.
         String slot = slotToWrite(parsed, cache, username, audience, SlotNames.Purpose.ORDINARY, endpoint);
+        // AND BEFORE ANYTHING IS SENT, for a reason the anonymous paths met first and this one inherits.
+        // CallerSession.signIn awaits the bus REPLY; the session itself lands by push, afterwards. What is
+        // cached is then whatever token() reads - and token() reads live client state, which is exactly
+        // where a session inherited from ~/.webfx sits. So with a leftover token for somebody else whose
+        // audience happens to match the one asked for, confirmAudience() passes and this command caches
+        // THAT token under THIS username: a live credential filed under the wrong name, for the cache's
+        // whole TTL, with every later --as run acting as one person while printing another.
+        //
+        // The other minting commands are each covered already, which is how the gap showed: guest-login and
+        // the second-factor step capture currentToken() and wait for one DIFFERENT from it, and device-login
+        // is saved by a browser approval that takes minutes. Ordinary password sign-in neither waits nor
+        // forgot - the one path where a push slower than this method is silently wrong rather than loudly.
+        // Cleared here, the same race ends in a null token and a refusal that says so.
+        CallerSession.forgetInheritedSession();
         // A verification code is read exactly as a password is - from a terminal, into a char[] this method
         // clears, never from the command line. It mints a session, so it IS a credential; that it is six
         // digits and dies in minutes makes it short-lived, not harmless.
