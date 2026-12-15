@@ -401,8 +401,8 @@ public final class KbsCli {
      * apart by their key is the only way: the sentences beside them are for a person to read and are
      * translated, while the key is a wire constant the server's own comment calls fixed.
      */
-    static final String SECOND_FACTOR_CODE_KEY = "AuthnSecondFactorCodeError";
-    static final String SECOND_FACTOR_ATTEMPTS_EXCEEDED_KEY = "AuthnSecondFactorAttemptsExceededError";
+    static final String SECOND_FACTOR_CODE_KEY = SignIn.SECOND_FACTOR_CODE_KEY;
+    static final String SECOND_FACTOR_ATTEMPTS_EXCEEDED_KEY = SignIn.SECOND_FACTOR_ATTEMPTS_EXCEEDED_KEY;
 
     /**
      * Whether a refusal means "that code was wrong, try another".
@@ -417,7 +417,7 @@ public final class KbsCli {
      * instead of asking again.
      */
     static boolean isWrongSecondFactorCode(String refusal) {
-        return refusal != null && refusal.contains(SECOND_FACTOR_CODE_KEY);
+        return SignIn.isWrongSecondFactorCode(refusal);
     }
 
     /**
@@ -428,7 +428,7 @@ public final class KbsCli {
      * account's codes for fifteen minutes, so retrying lengthens a lockout for whoever owns the phone.
      */
     static boolean isSecondFactorAttemptsExhausted(String refusal) {
-        return refusal != null && refusal.contains(SECOND_FACTOR_ATTEMPTS_EXCEEDED_KEY);
+        return SignIn.isSecondFactorAttemptsExhausted(refusal);
     }
 
     /**

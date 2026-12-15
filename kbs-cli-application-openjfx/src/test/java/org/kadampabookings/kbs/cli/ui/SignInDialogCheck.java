@@ -53,12 +53,18 @@ public final class SignInDialogCheck {
     /** The paragraph from the user's screenshot, cut at "re…" before this change. */
     private static final String BROWSER_PARAGRAPH =
         "Nothing is typed here. Open the link, enter the code, and approve it as the person whose"
-        + " session you want — including an account with a second factor, which no password in this"
-        + " window could reach.";
+        + " session you want — including an account whose second factor is a passkey, which no password"
+        + " in this window can reach.";
 
-    private static final String SECOND_FACTOR_WARNING =
-        "A second factor cannot be answered here. An account that has one must use the browser tab;"
-        + " this will fail at the login rather than do something subtle.";
+    /**
+     * No longer a warning that it cannot be done: the password tab answers a code since 2026-12-15, so the
+     * paragraph says where the code is asked for and what is still beyond it. Pinned by its words for the
+     * same reason as the other three -- a paragraph quietly dropped must fail here, not merely count lower.
+     */
+    private static final String SECOND_FACTOR_PARAGRAPH =
+        "An account that answers with an authenticator code is asked for one here, on this same"
+        + " connection — the held login belongs to this attempt and no other. A passkey still needs the"
+        + " browser tab: no Java client can produce an assertion for one.";
 
     private static final String WRITE_WARNING =
         "ALONE IN THIS TOOL, THIS CAN WRITE: the server mints and attaches a booking-access link when"
@@ -122,7 +128,7 @@ public final class SignInDialogCheck {
 
         section("The four by name, so a paragraph silently dropped is a failure and not a smaller count");
         check("the browser tab's — the one in the screenshot", wraps(all, BROWSER_PARAGRAPH));
-        check("the password tab's second-factor WARNING", wraps(all, SECOND_FACTOR_WARNING));
+        check("the password tab's second-factor paragraph", wraps(all, SECOND_FACTOR_PARAGRAPH));
         check("the guest tab's 'this can write' WARNING", wraps(all, WRITE_WARNING));
         check("and what a guest is", wraps(all, GUEST_PARAGRAPH));
         check("the server line wraps too, because a long host is the same clipping with no sentence"
@@ -219,6 +225,88 @@ public final class SignInDialogCheck {
         check("and still draws every word of it",
               squeezed != null && WRITE_WARNING.equals(squeezed.getText()));
         selectFirst(audience);
+
+        section("NOR WHEN THE SECOND-FACTOR ROW IS SHOWING — the state the sweep above cannot reach");
+        // The sweep above measures every state the dialog could be put into before today, and this was not
+        // one of them: the row only appears while a login is held, which needs a server. Rendering it to a
+        // PNG showed the paragraph under the row cut in half -- a TabPane clips its content rather than
+        // compressing it, so two new controls push the sentence past the edge instead of pushing the
+        // window taller. Hence sizeToScene() where the row is shown, and hence this.
+        selectFirst(audience);
+        tabsOf(root).getSelectionModel().select(1);              // the Password tab, where the row lives
+        javafx.scene.layout.VBox owedBox = (javafx.scene.layout.VBox) field(dialog, "factorBox");
+        Label owedPrompt = (Label) field(dialog, "factorPrompt");
+        // The longest thing the dialog can put there: the real sentence, with a real username in it.
+        owedPrompt.setText("The password was accepted; nothing has been minted yet. Open the authenticator"
+            + " app for a.long.name@kadampabookings.org and type the current code — 5 attempts, and this"
+            + " login is held for about 5 minutes.");
+        owedBox.setVisible(true);
+        stage.sizeToScene();
+        stage.getScene().getRoot().snapshot(null, null);
+        for (Label sentence : onScreenSentences(root)) {
+            String cut = clippedBy(sentence, stage.getScene());
+            check("whole while a code is being asked for: " + head(sentence)
+                  + (cut == null ? "" : " — " + cut), cut == null);
+        }
+        owedBox.setVisible(false);
+        owedPrompt.setText("");
+        stage.sizeToScene();
+
+        section("The second factor's row: absent until it is owed, and it leaves no gap meanwhile");
+        javafx.scene.layout.VBox factorBox = (javafx.scene.layout.VBox) field(dialog, "factorBox");
+        javafx.scene.control.PasswordField factorCode =
+            (javafx.scene.control.PasswordField) field(dialog, "factorCode");
+        javafx.scene.control.Button submitCode =
+            (javafx.scene.control.Button) field(dialog, "submitCode");
+        @SuppressWarnings("unchecked")
+        java.util.concurrent.BlockingQueue<char[]> codes =
+            (java.util.concurrent.BlockingQueue<char[]>) field(dialog, "typedCodes");
+        check("it starts hidden — a login that owes nothing shows nothing", !factorBox.isVisible());
+        // The half that a 'visible' check alone would miss: a hidden node that is still MANAGED keeps its
+        // gap, so the tab would carry a blank strip where the code will go for every login that never
+        // needs one.
+        check("and unmanaged with it, so there is no blank strip in the tab", !factorBox.isManaged());
+        factorBox.setVisible(true);
+        check("managed follows visible, rather than being set in two places that can disagree",
+              factorBox.isManaged());
+        factorBox.setVisible(false);
+
+        section("What the Submit button hands to the thread waiting on it");
+        codes.clear();
+        factorCode.setText("");
+        submitCode.fire();
+        check("a blank field sends nothing — an empty answer would spend one of five attempts",
+              codes.isEmpty());
+        factorCode.setText("111111");
+        submitCode.fire();
+        check("a code is handed over", codes.size() == 1);
+        check("and the field is emptied, so it is not left on screen", factorCode.getText().isEmpty());
+        // THE ONE THAT MATTERS, and the reason the queue holds one rather than many: a second click while
+        // an answer is in flight must be dropped, not queued behind it. Queued, two clicks on the same six
+        // digits would spend two of the five attempts -- and the second would always be refused, because
+        // the server consumes the entry the first one matched.
+        factorCode.setText("222222");
+        submitCode.fire();
+        check("a second code sent while one is in flight is DROPPED, not queued", codes.size() == 1);
+        char[] waiting = codes.poll();
+        check("and it is the FIRST that survived, not the last to arrive",
+              waiting != null && new String(waiting).equals("111111"));
+
+        section("Nothing typed is left behind when the row goes away");
+        factorCode.setText("333333");
+        submitCode.fire();
+        check("a code is waiting again", codes.size() == 1);
+        invoke(dialog, "hideSecondFactor");
+        check("hiding the row empties the queue", codes.isEmpty());
+        check("the field is empty with it", factorCode.getText().isEmpty());
+        check("and the row is hidden", !factorBox.isVisible());
+    }
+
+    /** Calls a private no-argument method of the dialog, the way {@link #field} reads a private field. */
+    private static void invoke(SignInDialog dialog, String method) throws Exception {
+        java.lang.reflect.Method m = SignInDialog.class.getDeclaredMethod(method);
+        m.setAccessible(true);
+        m.invoke(dialog);
     }
 
     // ------------------------------------------------------------------ walking the dialog
