@@ -585,6 +585,14 @@ final class Theme {
         ".check-box, .radio-button {",
         "  -fx-mark-color: " + css(PLAIN_DARK) + ";",
         "}",
+        // The dark half of the prose rule the base sheet states for light. Appended after it and
+        // therefore winning, the way the tick's ink does three rules above.
+        ".readable-prose {",
+        "  -fx-text-fill: " + css(PLAIN_DARK) + ";",
+        "}",
+        ".readable-prose-tree .label {",
+        "  -fx-text-fill: " + css(PLAIN_DARK) + ";",
+        "}",
         ".code-area .caret-line {",
         // Not switched on today (highlightCurrentParagraph is left at its default), but the Path exists
         // and is painted #e7f6fb -- so without this, turning it on would lay a near-white band across
@@ -624,6 +632,32 @@ final class Theme {
         ".check-box, .radio-button {",
         "  -fx-mark-color: " + css(PLAIN_LIGHT) + ";",
         "  -fx-mark-highlight-color: transparent;",
+        "}",
+        // A TAB'S CONTENTS IN THE PLAIN INK, which Modena does not give them. It derives a label's
+        // fill from the background through a ladder, and on this window's panels that lands on a
+        // mid grey: readable on a diagram, thin for a paragraph and thinner for a monospaced table
+        // of counts, which is what the drill-down tabs mostly hold. Reported from the window.
+        //
+        // ONE CLASS, ON THE PROSE NODE ITSELF, and emphatically not a descendant selector. The first
+        // try was ".tab-pane > .tab-content-area .label", which reads as "a tab's contents" and is in
+        // fact "every label inside one" -- including the cells of the field table, where a computed
+        // field's dash is drawn in the MUTED ink to say it is not the red ban beside it. That rule
+        // repainted the dash and FieldRowCheck caught it. A data cell's colour is its meaning; only
+        // the prose gets brightened, and only where this class is put.
+        ".readable-prose {",
+        "  -fx-text-fill: " + css(PLAIN_LIGHT) + ";",
+        "}",
+        // THE SAME INK, ONE LEVEL DOWN, for a tab whose content is a BOX of labels rather than one
+        // label. -fx-text-fill does not inherit in JavaFX, so the rule above reaches a container and
+        // stops there. This one is a descendant selector and is therefore the dangerous kind -- it is
+        // put on two named boxes by hand, never by scrollable(), because the panels that method also
+        // wraps hold tables, and a data cell's colour is its meaning.
+        //
+        // What it deliberately does NOT disturb: a label muted with an inline setStyle (inline beats a
+        // stylesheet), and a Text node, which is .text and not .label -- which is what the verdict
+        // marks in the endpoint detail are drawn as.
+        ".readable-prose-tree .label {",
+        "  -fx-text-fill: " + css(PLAIN_LIGHT) + ";",
         "}");
 
     private static final String BASE_URI = "data:text/css;base64,"

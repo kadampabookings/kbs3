@@ -39,6 +39,7 @@ import org.kadampabookings.kbs.cli.readscope.ColumnRules;
 import org.kadampabookings.kbs.cli.readscope.CallCommand;
 import org.kadampabookings.kbs.cli.readscope.HttpRoutes;
 import org.kadampabookings.kbs.cli.readscope.Endpoints;
+import org.kadampabookings.kbs.cli.readscope.EntryGuardReport;
 import org.kadampabookings.kbs.cli.writescope.WriteColumnRules;
 import org.kadampabookings.kbs.cli.readscope.Invariant;
 import org.kadampabookings.kbs.cli.readscope.Probe;
@@ -464,6 +465,20 @@ public final class KbsCliUiApplication extends Application {
     private SplitPane endpointsSplit;
     private final Button endpointsRun = new Button("Run checks");
     private final Button endpointsCall = new Button("Call…");
+    private final Button endpointsAsk = new Button("Ask the door");
+    /** The summary of the last door answer, laid out by {@link EntryGuardReport#lines()}. */
+    private Label endpointsDoor;
+    private boolean doorRunning;
+    /**
+     * The last answer and the caller it was obtained as, or nulls.
+     *
+     * <p>THE TWO ARE ONE FACT. A verdict is only ever about a caller, and the column below draws it
+     * beside a declared audience that never changes -- so an answer kept after the picker moved would
+     * read as this caller's. {@link #forgetDoorAnswer} drops both wherever the picker is touched.
+     */
+    private EntryGuardReport doorReport;
+    private String doorReportCaller;
+    private java.util.Map<String, EntryGuardReport.Row> doorByAddress = java.util.Map.of();
 
     /** Read once, written at several different moments — see {@link WindowLayout#saveDarkMode}. */
     private final WindowLayout layout = new WindowLayout(Path.of("conf"));
@@ -1476,6 +1491,10 @@ public final class KbsCliUiApplication extends Application {
                     serverBox.setValue(chosen.identity().server());
                 if (switched)
                     followCensusCallerWanted();
+                // The door answered the caller that WAS selected. Keeping it here would put one
+                // caller's verdicts beside another's name, in a column whose whole claim is "for you".
+                forgetDoorAnswer("The caller changed. Ask the door again to see what it decides for"
+                                 + " this one.");
             }
             showCaller();
         });
@@ -3652,6 +3671,13 @@ public final class KbsCliUiApplication extends Application {
      * invisible, and a transparent override would be a rule to maintain for no change on screen.
      */
     private static javafx.scene.Node scrollable(javafx.scene.Node content) {
+        // THE PROSE OF A TAB, MARKED AS SUCH. Everything wrapped here is an explanation or a summary
+        // meant to be read, and Modena derives its ink from the background through a ladder that lands
+        // on a mid grey -- fine on a diagram, thin for a paragraph, thinner for a monospaced table of
+        // counts. The class is put on the CONTENT and styles that node alone: -fx-text-fill does not
+        // inherit in JavaFX, so a container passed here is unaffected and so is everything inside it,
+        // which is what keeps a table's cells out of it.
+        content.getStyleClass().add("readable-prose");
         javafx.scene.control.ScrollPane scroll = new javafx.scene.control.ScrollPane(content);
         scroll.setFitToWidth(true);
         scroll.setHbarPolicy(javafx.scene.control.ScrollPane.ScrollBarPolicy.NEVER);
@@ -5059,6 +5085,106 @@ public final class KbsCliUiApplication extends Application {
         return id;
     }
 
+    /** Drops the door's answer, and says in the tab why there is nothing to read. */
+    private void forgetDoorAnswer(String why) {
+        doorReport = null;
+        doorReportCaller = null;
+        doorByAddress = java.util.Map.of();
+        if (endpointsDoor != null)
+            endpointsDoor.setText(why);
+        if (endpointList != null)
+            endpointList.refresh();
+    }
+
+    /**
+     * Asks the entry guard what it would decide for this caller, on every declared address.
+     *
+     * <p><b>It calls one address and none of the others.</b> That is the whole reason this button can
+     * exist beside a catalogue of 133 operations, 65 of which write: the answer is computed from the
+     * caller and the address, and nothing is dispatched. Run checks, next to it, may only touch the
+     * handful in the allow-list, for exactly the reason this one is not bound by it.
+     *
+     * <p>On one connection inside {@link #asCaller}, and one run at a time, for the reason
+     * {@link #runEndpointChecks} gives: a second run would be answered as the other run's caller, and
+     * an answer about the wrong caller is the one output this panel must never produce.
+     */
+    private void askTheDoor() {
+        if (doorRunning || endpointsRunning || sweepRunning || scenarioRunning) {
+            endpointsProgress.setText("✖ Another run is in flight. One at a time: they share a"
+                                      + " connection, and an answer about the other run's caller would"
+                                      + " be read as this one's.");
+            return;
+        }
+        Endpoints.CallerKind kind;
+        try {
+            kind = callerKind();
+        } catch (RuntimeException | java.io.IOException noSession) {
+            endpointsProgress.setText("✖ " + noSession.getMessage());
+            return;
+        }
+        doorRunning = true;
+        endpointsAsk.setDisable(true);
+        endpointsProgress.setText(callingAs(kind) + ": asking the door…");
+        // THE LABEL THE ANSWER WILL CARRY, read now rather than when the reply lands. The picker can
+        // move while the call is in flight, and the caller this ran as is the one that asked.
+        String askedAs = callerLabelForDoor(kind);
+        long timeout = timeoutMillis;
+        Thread worker = new Thread(() -> {
+            EntryGuardReport[] answer = {null};
+            String failure = null;
+            try {
+                asCaller(() -> {
+                    BusCallRunner.Outcome outcome = new BusCallRunner(timeout)
+                        .call(Endpoints.ENTRY_GUARD_PROBE.address(), null);
+                    if (outcome.refused())
+                        throw new IllegalStateException("The door refused the question: \""
+                                                        + outcome.refusal() + "\"");
+                    answer[0] = EntryGuardReport.of(outcome.reply());
+                    return null;
+                });
+            } catch (Exception broke) {
+                failure = broke.getMessage() == null ? broke.toString() : broke.getMessage();
+            }
+            String couldNotRun = failure;
+            javafx.application.Platform.runLater(() -> {
+                doorRunning = false;
+                endpointsAsk.setDisable(false);
+                if (couldNotRun != null) {
+                    forgetDoorAnswer("Nothing to read: " + couldNotRun);
+                    endpointsProgress.setText("✖ " + couldNotRun);
+                    return;
+                }
+                showDoorAnswer(answer[0], askedAs);
+            });
+        }, "kbs-cli-door");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    /** What the door's answer is labelled as, so a reader never has to remember who asked. */
+    private String callerLabelForDoor(Endpoints.CallerKind kind) {
+        if (anonymousCaller)
+            return "no session at all";
+        return selectedSlot == null ? kind.label() : selectedSlot;
+    }
+
+    /** Lays the answer out, and lets the table draw a verdict beside each declared audience. */
+    private void showDoorAnswer(EntryGuardReport report, String askedAs) {
+        doorReport = report;
+        doorReportCaller = askedAs;
+        java.util.Map<String, EntryGuardReport.Row> byAddress = new java.util.HashMap<>();
+        for (EntryGuardReport.Row row : report.rows())
+            byAddress.put(row.address(), row);
+        doorByAddress = byAddress;
+        StringBuilder text = new StringBuilder("asked as  ").append(askedAs).append('\n');
+        for (String line : report.lines())
+            text.append(line).append('\n');
+        endpointsDoor.setText(text.toString());
+        endpointsProgress.setText("The door answered about " + report.rows().size() + " addresses,"
+                                  + " and was asked to call none of them.");
+        endpointList.refresh();
+    }
+
     /** True while a run of the endpoint checks is in flight — one at a time, as the sweeps are. */
     private boolean endpointsRunning;
 
@@ -5258,6 +5384,7 @@ public final class KbsCliUiApplication extends Application {
         });
 
         routeDetail = new VBox(6);
+        routeDetail.getStyleClass().add("readable-prose-tree");
         routeDetail.setPadding(new Insets(8));
         routeDetail.setMinWidth(0);
 
@@ -5570,6 +5697,67 @@ public final class KbsCliUiApplication extends Application {
         forWhom.setMinWidth(40);
         forWhom.setPrefWidth(58);
 
+        // THE MEASURED HALF OF THE COLUMN BEFORE IT. "For" is what the catalogue DECLARES an address is
+        // for; this is what the entry listener says it would do about THIS caller, which is a different
+        // claim and belongs beside it rather than instead of it. Blank until the door has been asked,
+        // and emptied the moment the picker moves -- a verdict under another caller's name is the one
+        // thing this column could say that would be worse than saying nothing.
+        TableColumn<Endpoints.Declared, Endpoints.Declared> atTheDoor = new TableColumn<>("At the door");
+        atTheDoor.setCellValueFactory(f -> new SimpleObjectProperty<>(f.getValue()));
+        atTheDoor.setMinWidth(40);
+        atTheDoor.setPrefWidth(150);
+        atTheDoor.setCellFactory(column -> new TableCell<>() {
+            @Override
+            protected void updateItem(Endpoints.Declared declared, boolean empty) {
+                super.updateItem(declared, empty);
+                EntryGuardReport.Row row = empty || declared == null
+                    ? null : doorByAddress.get(declared.address());
+                setText(row == null ? null : row.outcome());
+                setTooltip(row == null ? null : new Tooltip(
+                    (row.belowAudience()
+                         ? "The entry listener places this caller below the declared audience."
+                         : "The entry listener does not refuse this caller at the door.")
+                    + (row.refusedNow() ? " It is refusing it now."
+                                        : " It is NOT refusing it now — the stage is observing.")
+                    + "\nThis is the door only. The endpoint still applies its own checks to a call's"
+                    + " argument, and this question sent none."));
+                paint();
+            }
+
+            // REPAINTED ON SELECTION, as the "write" cell two columns along does: a selected row draws
+            // its own background, and an ink picked against the table's own loses contrast on it.
+            @Override
+            public void updateSelected(boolean selected) {
+                super.updateSelected(selected);
+                paint();
+            }
+
+            private void paint() {
+                Endpoints.Declared declared = getItem();
+                EntryGuardReport.Row row = isEmpty() || isSelected() || declared == null
+                    ? null : doorByAddress.get(declared.address());
+                // RED ONLY WHERE THE DOOR IS ACTUALLY SHUT. Theme.shutMark is documented as "a root the
+                // server REFUSED that caller", and while the stage is observing it refuses nobody -- all
+                // 133 rows come back refusedNow=false. Painting the 101 below-audience rows red would
+                // state a refusal that is not happening, on the one screen built to tell what is
+                // declared apart from what is done. Those take the information blue instead, which
+                // Theme.unjudged is for: a fact worth knowing that is not a verdict. The day ENFORCING
+                // goes true, the rows that start being refused turn red here on their own.
+                //
+                // NO GREEN ON THE ADMITTED ROWS, deliberately, and this is the one that matters.
+                // Theme.openMark means "a root the caller COULD read". The door is a floor, not a
+                // permission: submitDocumentChanges sits at public here and WRITES, and the endpoint's
+                // own checks still run on an argument this question never sent. Green would read as
+                // "safe for this caller", the single thing this column must never say -- so admitted
+                // rows keep the table's own ink and make their point in words.
+                String ink = row == null ? null
+                    : row.refusedNow() ? Theme.css(Theme.shutMark())
+                    : row.belowAudience() ? Theme.css(Theme.unjudged())
+                    : null;
+                setStyle(ink == null ? "" : "-fx-text-fill: " + ink + ";");
+            }
+        });
+
         TableColumn<Endpoints.Declared, String> doesWhat = new TableColumn<>("Does");
         doesWhat.setCellValueFactory(f -> new SimpleStringProperty(f.getValue().kind()));
         doesWhat.setMinWidth(40);
@@ -5602,7 +5790,7 @@ public final class KbsCliUiApplication extends Application {
         // IN ONE GO, for the reason the field table's note gives: a constrained policy runs on every
         // change to the column list, so adding them one at a time stretches the first to fill the pane
         // and starves the rest.
-        endpointList.getColumns().addAll(java.util.List.of(sends, operation, forWhom, doesWhat));
+        endpointList.getColumns().addAll(java.util.List.of(sends, operation, forWhom, atTheDoor, doesWhat));
         endpointList.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
         // THE ADDRESS AND THE SUMMARY, ON THE ROW. The list this table replaced printed both under
         // every name and the table has room for neither, which is the one thing the table lost. The
@@ -5635,10 +5823,19 @@ public final class KbsCliUiApplication extends Application {
         // was reachable only by pressing Call on it.
         endpointDetailPlaceholder = new Label("Pick an operation.");
         endpointDetail = new VBox(6);
+        // BY HAND, not through scrollable(). This tab's content is a box of labels, and the class the
+        // wrapper adds styles the node it is put on and nothing below it. Named here so the descendant
+        // rule reaches only the two boxes that hold prose -- the panels scrollable() also wraps hold
+        // tables, where an ink is a fact about the row and not decoration.
+        endpointDetail.getStyleClass().add("readable-prose-tree");
         endpointDetail.setPadding(new Insets(8));
         endpointDetail.setMinWidth(0);
 
         endpointsRun.setOnAction(event -> runEndpointChecks());
+        endpointsAsk.setOnAction(event -> askTheDoor());
+        endpointsAsk.setTooltip(new Tooltip("What the entry listener would decide for this caller on"
+            + " every declared address. It calls none of them, so it may ask about the ones that"
+            + " write — which the allow-list beside it cannot."));
         endpointsCall.setOnAction(event -> callEndpoint(endpointList.getSelectionModel().getSelectedItem()));
         endpointsCall.setTooltip(new Tooltip("Call the selected endpoint with values you give, as the"
             + " caller in the header, and show what comes back."));
@@ -5702,6 +5899,25 @@ public final class KbsCliUiApplication extends Application {
         javafx.scene.control.Tab detailTab =
             new javafx.scene.control.Tab("Endpoint", scrollable(endpointDetail));
         javafx.scene.control.Tab checksTab = new javafx.scene.control.Tab("Checks", endpointChecks);
+        endpointsDoor = new Label("Nothing asked yet. \u2018Ask the door\u2019 answers, for this caller,"
+            + " what the bus entry listener would decide on every declared address \u2014 without calling"
+            + " any of them, which is why it may ask about the ones that write.");
+        endpointsDoor.setWrapText(true);
+        endpointsDoor.setMinHeight(Region.USE_PREF_SIZE);
+        endpointsDoor.setPadding(new Insets(8));
+        // MONOSPACED, because the summary is a table of counts and a proportional font turns its
+        // columns into a paragraph. The placeholder above wraps; once an answer lands the lines are
+        // preformatted and wrapping them would do the same damage.
+        // SEMI-BOLD THROUGH THE FAMILY, which is the only way to reach it here. The first attempt was
+        // "-fx-font-weight: 600", which does nothing: JavaFX has no weight between regular and BOLD,
+        // as DqlSyntaxDecorator found when the editor's comments were asked for the same thing. The
+        // third weight exists only because JetBrains Mono SemiBold is bundled and JavaFX files it
+        // under its own family name. Fonts.semiBold() is null when that bundle did not load, and then
+        // this falls to the regular mono rather than faking a weight the window cannot draw.
+        String summaryFamily = Fonts.semiBold() != null ? Fonts.semiBold() : Fonts.mono();
+        endpointsDoor.setStyle("-fx-font-family: '" + summaryFamily + "';");
+        javafx.scene.control.Tab doorTab =
+            new javafx.scene.control.Tab("Door", scrollable(endpointsDoor));
         javafx.scene.control.Tab aboutTab =
             new javafx.scene.control.Tab("About", scrollable(endpointsNote));
         // THE RAIL'S OWN GLYPHS, at a tab label's own height: one mark, one meaning, wherever it is
@@ -5711,9 +5927,16 @@ public final class KbsCliUiApplication extends Application {
         // written down twice already.
         detailTab.setGraphic(Icons.list(13));
         checksTab.setGraphic(Icons.flask(13));
+        // THE MARK OF SOMEBODY COMING IN, which is what the entry listener judges. Two glyphs were
+        // wrong before this one: the padlock reads better but lockClosed takes a colour, and an icon
+        // given a colour keeps it when the theme flips — the tab-strip bug written down twice here
+        // already, so a tab graphic must be one of the one-argument calls. The server mark was free
+        // of that fault and already means this whole panel, on the rail at 18px; one mark, one
+        // meaning, so it could not also mean a tab inside it.
+        doorTab.setGraphic(Icons.signIn(13));
         aboutTab.setGraphic(Icons.help(13));
         javafx.scene.control.TabPane drill =
-            new javafx.scene.control.TabPane(detailTab, checksTab, aboutTab);
+            new javafx.scene.control.TabPane(detailTab, checksTab, doorTab, aboutTab);
         // UNCLOSABLE, all three: they are views of one selection, not documents. A tab closed by
         // accident has no way back short of restarting the window.
         drill.setTabClosingPolicy(javafx.scene.control.TabPane.TabClosingPolicy.UNAVAILABLE);
@@ -5730,7 +5953,7 @@ public final class KbsCliUiApplication extends Application {
         HBox filterRow = new HBox(6, endpointFilter, endpointsAll);
         filterRow.setAlignment(Pos.CENTER_LEFT);
         VBox body = new VBox(8, title, filterRow, endpointsSplit, endpointsCount, endpointsCaller,
-                             new HBox(6, endpointsRun, endpointsCall), endpointsProgress);
+                             new HBox(6, endpointsRun, endpointsCall, endpointsAsk), endpointsProgress);
         body.setPadding(new Insets(10));
         // Without this the box is as wide as its widest child wants to be and the divider clips it --
         // the trap the domain browser's note describes, undone by the same one line.
@@ -5819,11 +6042,11 @@ public final class KbsCliUiApplication extends Application {
         name.setStyle("-fx-font-weight: bold; -fx-text-fill: "
                       + (endpoint != null ? Theme.css(Theme.syntax().entity()) : Theme.css(Theme.plain()))
                       + ";");
-        endpointDetail.getChildren().addAll(name, quietLine(row.address()));
+        endpointDetail.getChildren().addAll(name, detailLine(row.address()));
         // WHO IT IS FOR, IN WORDS. The column has room for `bo` and nothing else, and `bo` is the
         // catalogue's vocabulary rather than English: it means nothing to a reader who has not read
         // that file's header, which is most readers of this window.
-        endpointDetail.getChildren().add(quietLine(row.classified()
+        endpointDetail.getChildren().add(detailLine(row.classified()
             ? "Meant for " + audienceInWords(row.audience()) + ". It " + kindInWords(row.kind()) + "."
             : "Nobody has classified this one yet — neither who it is for, nor whether it writes. The"
               + " catalogue says so rather than guessing, and a check fails if that number goes up."));
@@ -5833,7 +6056,7 @@ public final class KbsCliUiApplication extends Application {
         endpointDetail.getChildren().add(says);
 
         if (endpoint == null) {
-            endpointDetail.getChildren().add(quietLine("Call does not reach this one. It is drawn so the"
+            endpointDetail.getChildren().add(detailLine("Call does not reach this one. It is drawn so the"
                 + " surface can be seen; the four this tool may send carry the ▶ mark in the list."));
             return;
         }
@@ -5846,7 +6069,7 @@ public final class KbsCliUiApplication extends Application {
             // THE CREDENTIAL IS NAMED AS ONE. The cart uuid is not a parameter — it is the whole of a
             // guest's claim to those bookings — and a pane listing it beside "Event id" as though the
             // two were the same kind of thing would teach the wrong lesson about it.
-            endpointDetail.getChildren().add(quietLine("·  " + argument.label() + " — " + argument.hint()
+            endpointDetail.getChildren().add(detailLine("·  " + argument.label() + " — " + argument.hint()
                 + (argument.secret() ? "  (a credential: never echoed, never saved)" : "")));
 
         List<Endpoints.EndpointCheck> about = new ArrayList<>();
@@ -5865,25 +6088,45 @@ public final class KbsCliUiApplication extends Application {
             Label named = new Label(check.name());
             named.setWrapText(true);
             named.setMinHeight(Region.USE_PREF_SIZE);
-            endpointDetail.getChildren().addAll(named, quietLine(check.summary()));
+            endpointDetail.getChildren().addAll(named, detailLine(check.summary()));
             // EVERY KIND, INCLUDING THE ONES IT SAYS NOTHING ABOUT. A check that declares nothing for a
             // caller is not run as that caller at all, and a pane that silently left the line out would
             // leave a reader to conclude the opposite — that it had been asked and had passed.
             for (Endpoints.CallerKind kind : Endpoints.CallerKind.values()) {
                 Endpoints.Expect expect = check.expectationFor(kind);
-                endpointDetail.getChildren().add(quietLine("     " + kind.label() + " → "
+                endpointDetail.getChildren().add(detailLine("     " + kind.label() + " → "
                     + (expect == null ? "nothing declared, so it is not asked as this caller"
                                       : expect.description())));
             }
         }
     }
 
-    /** One wrapped line in the theme's quiet ink, which is most of what the drill-down is made of. */
-    private static Label quietLine(String words) {
+    /**
+     * One wrapped line of the drill-down, which is most of what the drill-down is made of.
+     *
+     * <h3>It stopped being quiet on 2026-12-15</h3>
+     *
+     * <p>These lines were {@link Theme#muted()}, and that is the right ink for a note under a control:
+     * the eye is on the control and the note is there if wanted. It is the wrong ink for this, because
+     * here there is no control -- an endpoint's address, what it is meant for, what Call sends and what
+     * every check asserts about it ARE the tab, and a reader who opened it is reading nothing else. The
+     * quiet ink measures 4.63:1 on the panel in the dark theme: over the line for AA and still hard
+     * going for a page of small dense text, which is what the window reported twice.
+     *
+     * <p>The structure survives without it. The headings are bold, the name carries the entity colour,
+     * and the per-caller lines are indented; none of that was ever the colour's work.
+     *
+     * <h3>And no style string at all</h3>
+     *
+     * <p>The ink comes from the {@code readable-prose-tree} rule on the box, not from a fill written
+     * here. A baked string is what left this panel's explanation at the light theme's #555555 on a dark
+     * #3c3f41 -- 1.42:1 -- until something rebuilt it, and the rebuild is only as reliable as somebody
+     * remembering to ask for one. A sheet is re-resolved on the flip itself.
+     */
+    private static Label detailLine(String words) {
         Label line = new Label(words);
         line.setWrapText(true);
         line.setMinHeight(Region.USE_PREF_SIZE);
-        line.setStyle("-fx-text-fill: " + Theme.muted() + ";");
         return line;
     }
 
@@ -9242,11 +9485,19 @@ public final class KbsCliUiApplication extends Application {
                                        sweepAgainst, sweepDeclaredNote,
                                        writeNote, writeRefusal, historyNote, savedNote,
                                        classHistoryNote, classSavedNote,
-                                       // Built during a LIGHT startup like the rest: without these two
-                                       // the panel's explanation and its caller line kept #555555 on
-                                       // #3c3f41 -- 1.42:1, measured off a screenshot, the same number
-                                       // this comment was written for the first time.
-                                       endpointsNote, endpointsCaller, endpointsCount})
+                                       // Built during a LIGHT startup like the rest: without this the
+                                       // panel's caller line kept #555555 on #3c3f41 -- 1.42:1,
+                                       // measured off a screenshot, the same number this comment was
+                                       // written for the first time.
+                                       //
+                                       // endpointsNote LEFT THIS LIST on 2026-12-15. Every other label
+                                       // here is a line under a control, where quiet is right: the eye
+                                       // is on the control and the note is there if wanted. That one is
+                                       // the entire content of the About tab -- somebody who opened it
+                                       // is reading nothing else -- and muted ink on a page of prose is
+                                       // just a page that is hard to read. Reported from the window.
+                                       // It takes the plain ink through .readable-prose instead.
+                                       endpointsCaller, endpointsCount})
             if (quiet != null)
                 quiet.setStyle("-fx-text-fill: " + Theme.muted() + ";");
     }
