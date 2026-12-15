@@ -4184,12 +4184,15 @@ public final class KbsCli {
                                                + endpointNames() + " are: a bus address is an operation, and"
                                                + " this tool calls only the ones that read.");
         boolean cart = endpoint == Endpoints.CART_PENDING_BOOKINGS;
-        int expected = cart ? 3 : 2;
+        boolean takesNothing = Endpoints.argumentsOf(endpoint).isEmpty();
+        int expected = wordsExpectedFor(endpoint);
         if (words.size() != expected)
             throw new IllegalArgumentException(cart
                 ? "Usage: call cart-pending-bookings <eventId> <documentId,documentId,...> (the cart uuid is asked"
                   + " for at a prompt)"
-                : "Usage: call " + endpoint.name() + " <value> — " + endpoint.summary());
+                : takesNothing
+                    ? "Usage: call " + endpoint.name() + " — it takes nothing. " + endpoint.summary()
+                    : "Usage: call " + endpoint.name() + " <value> — " + endpoint.summary());
 
         return withCaller(parsed, slot, (kind, timeoutMillis) -> {
             // THE SHAPE IS Endpoints', not this method's. The window asks for the same values at the
@@ -4205,7 +4208,8 @@ public final class KbsCli {
                 argument = Endpoints.argumentFor(endpoint,
                     List.of(cartUuid, words.get(1), "false", words.get(2)));
             } else
-                argument = Endpoints.argumentFor(endpoint, List.of(words.get(1)));
+                argument = Endpoints.argumentFor(endpoint,
+                                                 takesNothing ? List.of() : List.of(words.get(1)));
             System.out.println("endpoint " + endpoint.name() + " (" + endpoint.address() + ")");
             BusCallRunner.Outcome outcome = new BusCallRunner(timeoutMillis).call(endpoint.address(), argument);
             if (outcome.refused())
@@ -4214,6 +4218,23 @@ public final class KbsCli {
                 System.out.println("reply    " + Endpoints.render(outcome.reply()));
             return EXIT_NOTHING_EVALUATED;
         });
+    }
+
+    /**
+     * How many words {@code call} needs on the line for this endpoint, its name included.
+     *
+     * <p><b>Factored out so that what a check exercises and what the command line meets are one rule.</b>
+     * It used to be written inside {@code call} as {@code cart ? 3 : 2}, a number standing beside the
+     * endpoint rather than derived from it -- correct only while every endpoint but one took exactly one
+     * value. ENTRY_GUARD_PROBE takes none, which made that number wrong in a way no check could see,
+     * because nothing could reach it.
+     */
+    static int wordsExpectedFor(Endpoints.Endpoint endpoint) {
+        // The cart's four arguments are not four words: the uuid is read at a prompt like a password, and
+        // includeCancelled is not offered on the line at all.
+        if (endpoint == Endpoints.CART_PENDING_BOOKINGS)
+            return 3;
+        return Endpoints.argumentsOf(endpoint).isEmpty() ? 1 : 2;
     }
 
     /**

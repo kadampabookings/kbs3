@@ -90,8 +90,24 @@ public final class Endpoints {
         "a guest's read-back of the bookings it has just submitted. Arguments: <eventId> <id,id,...>;"
         + " the cart uuid is asked for at a prompt, never taken from the command line");
 
+    /**
+     * Mirrors the address {@code BusCallServerJob} registers through
+     * {@code BusCallService.registerEntryGuardProbeEndpoint()}. It has no endpoint class, which is why
+     * {@code check-endpoint-catalogue.py} lists it under OVERLOAD_REGISTERED.
+     *
+     * <p><b>The first endpoint here that takes nothing, and the first safe to ask about a write.</b> It
+     * dispatches to no address, so asking it about the 65 writing operations causes none of them -- the
+     * property the other four cannot have. Its answer is the entry listener's and nothing else: see
+     * {@code scope} in the reply, and section 16 of docs/security/bus-call-tier-seam.md.
+     */
+    public static final Endpoint ENTRY_GUARD_PROBE = new Endpoint("entry-guard-probe",
+        "service/buscall/probeEntryGuard",
+        "what the bus entry guard would decide for THIS caller on every declared address, without"
+        + " calling any of them. Takes nothing. Answers about the door, which is not an authorization");
+
     public static final List<Endpoint> ENDPOINTS =
-        List.of(CLAIMABLE_BOOKINGS, PUSH_SUBSCRIPTION_ID, LIVESTREAM_COUNTS, CART_PENDING_BOOKINGS);
+        List.of(CLAIMABLE_BOOKINGS, PUSH_SUBSCRIPTION_ID, LIVESTREAM_COUNTS, CART_PENDING_BOOKINGS,
+                ENTRY_GUARD_PROBE);
 
     // ---------------------------------------------------------------------------------------------------
     // The declared catalogue: every operation the server has, not only the four this tool calls
@@ -186,7 +202,15 @@ public final class Endpoints {
             return List.of(new Argument("Endpoint URL", "the https:// endpoint of a push subscription", Kind.TEXT));
         if (endpoint == LIVESTREAM_COUNTS)
             return List.of(new Argument("Scheduled item id", "the livestream's scheduled item", Kind.TEXT));
-        return List.of();
+        if (endpoint == ENTRY_GUARD_PROBE)
+            return List.of();   // takes nothing, and says so here rather than being fallen into
+        // EVERY ALLOW-LISTED ENDPOINT IS NAMED ABOVE. This used to end in `return List.of()`, which gave an
+        // endpoint nobody had declared the same answer as one that genuinely takes nothing -- the payload
+        // then built as null and the call went out argument-less, instead of failing where the omission
+        // was. ENTRY_GUARD_PROBE is the first that really takes nothing, so the two had to stop looking
+        // alike. Every caller resolves its endpoint through ENDPOINTS, so this is unreachable from the
+        // window and the command line both.
+        throw new IllegalArgumentException("no argument list declared for endpoint " + endpoint.name());
     }
 
     /**
@@ -208,6 +232,14 @@ public final class Endpoints {
             return new Object[] { values.get(0), typed(values.get(1)),
                                   Boolean.parseBoolean(values.get(2)), ids.toArray() };
         }
+        // NOTHING TO SEND, which is not the same as an empty array. ENTRY_GUARD_PROBE takes no values,
+        // and the line below used to be reached with an empty list: the size check passes (0 == 0) and
+        // then values.get(0) throws IndexOutOfBoundsException. null is what the bus wants for an
+        // argument-less call -- encodeToJson(null) returns null -- whereas new Object[0] would arrive
+        // as an empty array the far end has to ignore. Written against `wanted`, not against the
+        // endpoint, so the fifth endpoint taking nothing needs no arm of its own here.
+        if (wanted.isEmpty())
+            return null;
         return new Object[] { typed(values.get(0)) };
     }
 
@@ -354,6 +386,54 @@ public final class Endpoints {
         }
     }
 
+    /**
+     * The probe's reply, as section 16 of docs/security/bus-call-tier-seam.md declares it.
+     * {@code BusCallRunner.toPlain} has already turned the AST object into a LinkedHashMap and its array
+     * into a List, so this reads plain Java and the probe needs no codec of the application's.
+     */
+    static final Expect PROBE_SHAPE = answered(
+        "{scope, guardWired, caller, enforcing, addresses[{address, audience, outcome, refusedNow}], withheld}",
+        reply -> {
+            Map<?, ?> map = asMap(reply);
+            if (map == null)
+                return "expected an object, got " + summarise(reply);
+            for (String field : List.of("scope", "guardWired", "caller", "enforcing", "addresses", "withheld"))
+                if (!map.containsKey(field))
+                    return "no '" + field + "' in the reply";
+            // THE BACK-OFFICE FIELDS BELONG TO A BACK-OFFICE CALLER AND NOBODY ELSE, both ways round: the
+            // registered-endpoint list is withheld below that rank, and withholding it FROM a back office
+            // would be a different fault that an absence check alone would call clean.
+            //
+            // Keyed on what the REPLY says the caller is, not on this tool's three-way CallerKind. A
+            // back-office operator signs in here as a member -- the run prints "back-office, confirmed;
+            // member" -- so "kind is MEMBER" and "is not a back office" are different questions. Reading
+            // them as one passed every anonymous run and failed on the first back-office one, which is the
+            // whole argument for exercising a reply shape against a server instead of against its table.
+            boolean backOffice = "backoffice".equals(map.get("caller"));
+            for (String ofTheBackOffice : List.of("registered", "registeredByOverload"))
+                if (map.containsKey(ofTheBackOffice) != backOffice)
+                    return backOffice
+                        ? "no '" + ofTheBackOffice + "' for a back-office caller"
+                        : "'" + ofTheBackOffice + "' answered to a caller that is not a back office";
+            if (!(map.get("scope") instanceof String scope) || scope.isBlank())
+                return "no sentence saying what the answer covers";
+            if (!(map.get("addresses") instanceof List<?> addresses) || addresses.isEmpty())
+                return "addresses is not a non-empty list";
+            for (Object row : addresses) {
+                Map<?, ?> entry = asMap(row);
+                if (entry == null
+                    || !entry.keySet().containsAll(Set.of("address", "audience", "outcome", "refusedNow")))
+                    return "an address row is not {address, audience, outcome, refusedNow}: " + summarise(row);
+                // THE WORDING RULE, PINNED. An outcome that reads as permission would be a false assurance:
+                // the entry guard is a floor, and the per-target ownership checks run after it, with the
+                // argument this call never sends. The seam doc states the rule; this is what makes breaking
+                // it fail a run rather than quietly turn the panel into a claim it cannot support.
+                if (String.valueOf(entry.get("outcome")).toLowerCase(Locale.ROOT).contains("allow"))
+                    return "an outcome reads as permission, not as what the door found: " + entry.get("outcome");
+            }
+            return null;
+        });
+
     private static Map<CallerKind, Expect> memberElseRefused(Expect member) {
         Map<CallerKind, Expect> map = new LinkedHashMap<>();
         map.put(CallerKind.MEMBER, member);
@@ -404,7 +484,11 @@ public final class Endpoints {
         new EndpointCheck("cart-read-back-malformed", CART_PENDING_BOOKINGS,
             "three arguments instead of four are refused, to any caller",
             () -> new Object[] { UUID.randomUUID().toString(), 1, false },
-            everyone(refusedWith(INVALID_CART_REQUEST))));
+            everyone(refusedWith(INVALID_CART_REQUEST))),
+        new EndpointCheck("entry-guard-probe", ENTRY_GUARD_PROBE,
+            "the door's verdict on every declared address, to any caller, with no back-office rows and no"
+            + " outcome that reads as permission -- and nothing dispatched to any of them",
+            () -> null, everyone(PROBE_SHAPE)));
 
     public static List<EndpointCheck> checks() {
         return CHECKS;

@@ -103,8 +103,8 @@ public final class EndpointCatalogueCheck {
             names.add(e.name());
             addresses.add(e.address());
         }
-        check("four endpoints, names and addresses unique",
-              Endpoints.ENDPOINTS.size() == 4 && names.size() == 4 && addresses.size() == 4);
+        check("five endpoints, names and addresses unique",
+              Endpoints.ENDPOINTS.size() == 5 && names.size() == 5 && addresses.size() == 5);
         check("byName finds each, and nothing else", Endpoints.ENDPOINTS.stream().allMatch(e -> Endpoints.byName(e.name()) == e)
               && Endpoints.byName(Endpoints.CLAIMABLE_BOOKINGS.address()) == null
               && Endpoints.byName("modality/service/document/submitDocumentChanges") == null);
@@ -118,7 +118,11 @@ public final class EndpointCatalogueCheck {
             check(c.name() + " targets an allow-listed endpoint", Endpoints.ENDPOINTS.contains(c.endpoint()));
             check(c.name() + " has an expectation for every kind of caller",
                   c.expected().keySet().containsAll(List.of(Endpoints.CallerKind.values())));
-            check(c.name() + " builds an argument", c.argument().get() != null);
+            // The supplier must produce what its endpoint asks for: null for one that takes nothing, a
+            // payload for one that takes values. "Non-null" would fail the probe, whose argument IS null.
+            check(c.name() + " builds the argument its endpoint asks for",
+                  Endpoints.argumentsOf(c.endpoint()).isEmpty()
+                      ? c.argument().get() == null : c.argument().get() != null);
         }
         check("check names are unique", checkNames.size() == Endpoints.checks().size());
         check("every endpoint has at least one check", covered.containsAll(Endpoints.ENDPOINTS));

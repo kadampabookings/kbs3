@@ -13382,7 +13382,7 @@ public final class KbsCliUiApplication extends Application {
                 rows.add(new String[]{String.valueOf(entry.getKey()), cell(entry.getValue())});
             return Result.outcome(new String[]{"field", "value"}, rows, note, null);
         }
-        // A SCALAR IS STILL AN ANSWER, and it is the shape three of the four endpoints return. The
+        // A SCALAR IS STILL AN ANSWER, and it is the shape most of the allow-listed endpoints return. The
         // outcome is spelled rather than counted, because "1 row" would describe a table that is not
         // one and would read as a disclosure of one record.
         return Result.outcome(new String[]{endpoint.name()},

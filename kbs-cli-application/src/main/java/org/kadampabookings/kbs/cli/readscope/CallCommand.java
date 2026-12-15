@@ -100,7 +100,7 @@ public record CallCommand(String name, Endpoints.Endpoint endpoint, List<Slot> s
         while (rest.endsWith(";"))
             rest = rest.substring(0, rest.length() - 1).strip();
         if (rest.isEmpty())
-            return refused("", "call needs the name of an operation. " + theFour());
+            return refused("", "call needs the name of an operation. " + theAllowed());
 
         int open = rest.indexOf('(');
         if (open < 0)
@@ -114,17 +114,17 @@ public record CallCommand(String name, Endpoints.Endpoint endpoint, List<Slot> s
     /** Resolves the name through the allow-list, then reads the arguments against what it takes. */
     private static CallCommand named(String name, String inside) {
         if (name.isEmpty())
-            return refused(name, "call needs the name of an operation. " + theFour());
+            return refused(name, "call needs the name of an operation. " + theAllowed());
         if (name.indexOf('/') >= 0)
             // THE REFUSAL SAYS WHAT IS NOT ON OFFER, because an address that simply failed to resolve
             // would read as a typo and invite another go at spelling it.
             return refused(name, "call takes the NAME of an operation, never a bus address — this tool"
                                  + " sends four of the server's operations and reaches no others. "
-                                 + theFour());
+                                 + theAllowed());
         Endpoints.Endpoint endpoint = Endpoints.byName(name);
         if (endpoint == null)
             return refused(name, "there is no operation called \"" + name + "\" that this tool may"
-                                 + " send. " + theFour());
+                                 + " send. " + theAllowed());
 
         List<Endpoints.Argument> wanted = Endpoints.argumentsOf(endpoint);
         if (inside == null) {
@@ -233,8 +233,14 @@ public record CallCommand(String name, Endpoints.Endpoint endpoint, List<Slot> s
         return many == 1 ? "1 argument" : many + " arguments";
     }
 
-    /** The four, named in every refusal, because a fence that cannot be seen cannot be worked with. */
-    private static String theFour() {
+    /**
+     * The allow-list, named in every refusal, because a fence that cannot be seen cannot be worked with.
+     *
+     * <p>It was called {@code theFour} while there were four. The text always came from
+     * {@link Endpoints#ENDPOINTS} and so stayed right when the fifth arrived; only the name went stale,
+     * which is the argument for not counting them in a name.
+     */
+    private static String theAllowed() {
         StringBuilder sb = new StringBuilder("This tool sends: ");
         for (int i = 0; i < Endpoints.ENDPOINTS.size(); i++)
             sb.append(i == 0 ? "" : ", ").append(Endpoints.ENDPOINTS.get(i).name());
