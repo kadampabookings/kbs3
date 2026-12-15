@@ -18,6 +18,7 @@ import dev.webfx.stack.db.query.cli.DqlRunner;
 import dev.webfx.stack.db.query.cli.ResultPrinter;
 import dev.webfx.stack.db.query.cli.RunLog;
 import dev.webfx.stack.db.query.cli.Scratchpad;
+import dev.webfx.stack.db.query.cli.SecondFactorChallenge;
 import dev.webfx.stack.db.query.cli.SignIn;
 import dev.webfx.stack.orm.domainmodel.DomainClass;
 import dev.webfx.stack.db.query.cli.ServerEndpoint;
@@ -27,6 +28,7 @@ import org.kadampabookings.kbs.cli.analyze.DqlAnalyze;
 import dev.webfx.stack.db.query.cli.SlotNames;
 import one.modality.crm.shared.services.authn.ModalityUserPrincipal;
 import one.modality.crm.shared.services.authn.AuthenticateWithCartCredentials;
+import one.modality.crm.shared.services.authn.AuthenticateWithTotpCredentials;
 import one.modality.crm.shared.services.authn.RequestDeviceLoginCredentials;
 import org.jline.reader.Candidate;
 import org.jline.reader.Completer;
@@ -246,10 +248,23 @@ public final class KbsCli {
             }
             secret = ConsolePrompt.readPassword(
                 (withCode ? "Verification code for " : "Password for ") + username + ": ");
+            CallerSession session = withCode
+                ? CallerSession.signInWithVerificationCode(username, secret, audience, timeout(parsed))
+                : CallerSession.signIn(username, secret, audience, timeout(parsed));
+            // The password has done its work and the next thing this command may do is ask for a SECOND
+            // secret. Cleared here rather than only in the finally, so the two are never both in the heap
+            // while somebody reads six digits off a phone.
+            Arrays.fill(secret, '\0');
+            secret = null;
+            // A right password does not always sign anybody in: an account holding a confirmed factor gets
+            // the pending marker, and the login is finished on this same connection or not at all.
+            SecondFactorChallenge challenge = session.secondFactorChallenge();
+            if (challenge != null)
+                session = answerSecondFactor(challenge, username, audience, parsed);
             // The arm is confirmed and a wrong one signed out without being cached, in SignIn.accept,
-            // which is the same ending the window uses. See it for why that must not be written twice.
-            cache.store(slot, SignIn.withPassword(username, secret, withCode, audience,
-                                                  endpoint, timeout(parsed)));
+            // which is the same ending the window and device-login use. See it for why that must not be
+            // written twice.
+            cache.store(slot, SignIn.accept(session, username, audience, endpoint, timeout(parsed)));
             System.out.println("Signed in as " + username + ", confirmed " + audience.optionValue()
                                + " (read back from the server's own token signature).");
             System.out.println("Cached as '" + slot + "' for "
@@ -263,15 +278,182 @@ public final class KbsCli {
     }
 
     /**
+     * Finishes a password login that the server held for a second factor, with a code from the account's
+     * authenticator app.
+     *
+     * <h3>Why six digits are enough here and a passkey is not</h3>
+     *
+     * <p>The challenge lists the factors THIS ACCOUNT holds. {@code totp} is a number a person reads off a
+     * phone, and a terminal is a fine place to type one; {@code pk} is a WebAuthn assertion, which no Java
+     * client can produce and which this tool has never pretended to. So an account enrolled in TOTP signs in
+     * here, with an ORDINARY back-office session — not a device login, not restricted, able to write — and
+     * an account enrolled only in a passkey is told to use {@code device-login}, which still exists for
+     * exactly that and is unchanged. Nothing is relaxed to make this work: the server asks the same
+     * question it asks a browser, and this answers it.
+     *
+     * <h3>The code is typed, never passed</h3>
+     *
+     * <p>Read at a prompt like a password, into a {@code char[]} cleared on the way out, and deliberately
+     * NOT an option: an option lands in the shell history, in a script, in {@code ps}. It mints a session,
+     * so it is a credential; that it is six digits and dies in thirty seconds makes it short-lived, not
+     * harmless. It is not printed, not logged, not cached, and not put in any message this command raises —
+     * the only thing the operator is ever told back is whether it was accepted.
+     *
+     * <h3>Why the retries are the server's number and not ours</h3>
+     *
+     * <p>The held login carries its own budget and spends an attempt BEFORE it looks at the code, so a
+     * client cannot buy tries by hanging up. This loop asks for at most the attempts the challenge said were
+     * left, and stops at once when the server says they are gone: guessing past that point only lengthens
+     * the per-account lockout for whoever owns the phone. A mistyped code is otherwise the ordinary case,
+     * and making it cost the password again would be an invitation to put the password somewhere.
+     *
+     * <h3>Nothing is cancelled when this gives up</h3>
+     *
+     * <p>The held login is keyed by this run's id, so nobody else can reach it; it is spent, or it expires
+     * in the minutes the challenge named. A cancel call would be one more thing to get wrong on the path
+     * where something has already gone wrong.
+     *
+     * @return the signed-in session, whose arm the caller still has to confirm as every other way in does
+     */
+    private static CallerSession answerSecondFactor(SecondFactorChallenge challenge, String username,
+                                                    Audience audience, CliArgs parsed) {
+        String unanswerable = unanswerableSecondFactor(challenge);
+        if (unanswerable != null)
+            throw new IllegalStateException(unanswerable);
+        System.out.println();
+        System.out.println("The password was accepted. This account presents a second factor before it is signed"
+                           + " in, so nothing has been minted yet.");
+        System.out.println("Open the authenticator app for " + username + " and type the current code. It is not"
+                           + " echoed, not logged and not cached.");
+        // The held login's own deadline, said out loud: past it the codes stop being accepted and the
+        // password has to be typed again, and somebody hunting for a phone deserves to know they are on a
+        // clock. It is the server's number, clamped on the way in — which is what makes printing it safe.
+        System.out.println("This login is held for about " + challenge.expiresInSeconds() / 60 + " minutes;"
+                           + " after that it starts again from the password.");
+        int attempts = challenge.attemptsRemaining();
+        for (int attempt = attempts; attempt >= 1; attempt--) {
+            char[] code = ConsolePrompt.readPassword(
+                "Authenticator code (" + attempt + " attempt" + (attempt == 1 ? "" : "s") + " left): ");
+            // Captured BEFORE the call, for the reason awaitPushedSession's four-argument overload exists:
+            // the gateway mints and pushes within the same call, so the session can land before the wait
+            // begins, and a "before" read afterwards is already the new token.
+            String tokenBefore = CallerSession.currentToken();
+            boolean accepted = false;
+            try {
+                // The same run, the same connection, the same run id: the server looks the held login up by
+                // it, so this cannot be done by a second command and is not meant to be. The code reaches the
+                // wire as a String because the credentials record and the serial codec both require one —
+                // the same unavoidable window the password has, and no wider.
+                CallerSession.callWithAudience(new AuthenticateWithTotpCredentials(new String(code)), audience,
+                                               timeout(parsed), "Answering the second factor");
+                accepted = true;
+            } catch (RuntimeException e) {
+                // CONTAINS, not startsWith or equals: the bus prepends "Server error: " to every failure and
+                // this client wraps it again with what it was doing, so an anchored match would never fire
+                // and every refusal would read as retryable.
+                if (isSecondFactorAttemptsExhausted(e.getMessage()))
+                    throw new IllegalStateException(
+                        "That login has no attempts left. The account's codes are locked for a few minutes;"
+                        + " run 'signin' again after that.");
+                if (!isWrongSecondFactorCode(e.getMessage()))
+                    throw e; // a timeout, a transport failure, a server that does not know this credential
+                System.out.println("That code was not accepted. A code is good for about thirty seconds — wait"
+                                   + " for the next one rather than retyping this one.");
+            } finally {
+                // Cleared on every path out, accepted or refused: the window is the length of one call.
+                Arrays.fill(code, '\0');
+            }
+            if (accepted) {
+                // Outside the catch on purpose, so a delivery failure here is reported as itself rather than
+                // being read for a refusal code it will never carry.
+                CallerSession session = CallerSession.awaitPushedSession(username, audience, timeout(parsed),
+                                                                         tokenBefore);
+                if (session == null)
+                    throw new IllegalStateException(
+                        "The code was accepted but no session arrived. The gateway pushes it to this run's"
+                        + " address, so this is a delivery failure rather than a refusal — a refused code"
+                        + " fails the call with its reason.");
+                return session;
+            }
+        }
+        throw new IllegalStateException(
+            "That code was not accepted, and this login has no attempts left. Run 'signin' again.");
+    }
+
+    /**
+     * The two refusals the second-factor step answers with, as the server spells them
+     * ({@code ModalityAuthenticationI18nKeys}). One is "try again", the other is "stop", and telling them
+     * apart by their key is the only way: the sentences beside them are for a person to read and are
+     * translated, while the key is a wire constant the server's own comment calls fixed.
+     */
+    static final String SECOND_FACTOR_CODE_KEY = "AuthnSecondFactorCodeError";
+    static final String SECOND_FACTOR_ATTEMPTS_EXCEEDED_KEY = "AuthnSecondFactorAttemptsExceededError";
+
+    /**
+     * Whether a refusal means "that code was wrong, try another".
+     *
+     * <h3>CONTAINS, and the one line of this that has already cost a feature twice</h3>
+     *
+     * <p>The key arrives buried. The server fails with {@code "[AuthnSecondFactorCodeError] That code was
+     * not accepted"}, the bus prepends {@code "Server error: "} to every failure it carries, and this client
+     * wraps that again with what it was doing. An {@code equals} or a {@code startsWith} on the key would
+     * therefore never fire — and the failure is silent in the worst direction: every refusal would fall
+     * through to "a transport failure" and be rethrown, so a single mistyped digit would end the command
+     * instead of asking again.
+     */
+    static boolean isWrongSecondFactorCode(String refusal) {
+        return refusal != null && refusal.contains(SECOND_FACTOR_CODE_KEY);
+    }
+
+    /**
+     * Whether a refusal means "this login is finished, start again" — the per-account budget or the held
+     * login's own is gone. Matched the same way and for the same reason as {@link #isWrongSecondFactorCode}.
+     *
+     * <p>Checked FIRST, because guessing on past it is not merely useless: the per-account cap locks the
+     * account's codes for fifteen minutes, so retrying lengthens a lockout for whoever owns the phone.
+     */
+    static boolean isSecondFactorAttemptsExhausted(String refusal) {
+        return refusal != null && refusal.contains(SECOND_FACTOR_ATTEMPTS_EXCEEDED_KEY);
+    }
+
+    /**
+     * Why this terminal cannot answer this challenge, or null when it can.
+     *
+     * <p>The challenge lists the factors the ACCOUNT holds, not the kinds the server can verify, so this is
+     * a fact about who is signing in. A code can be typed; a passkey assertion cannot be produced by any
+     * Java client, and pretending otherwise would prompt for six digits that cannot be right, spend one of
+     * five attempts proving it, and report a wrong code to somebody who typed the only code they have.
+     */
+    static String unanswerableSecondFactor(SecondFactorChallenge challenge) {
+        if (challenge.offersTotp())
+            return null;
+        return "The password was accepted, and this account must present a second factor that is not a code: "
+               + challenge.methodsText() + ". No Java client can produce a passkey assertion. Run 'device-login'"
+               + " instead — the operator approves this terminal in a browser, where the passkey lives, and the"
+               + " server mints a separate read-only session for it.";
+    }
+
+    /**
      * Asks a person to approve this terminal in a browser, and waits for the session they grant.
      *
      * <h3>Why this exists when `signin` already works</h3>
      *
-     * <p>The accounts most worth probing are the ones a password cannot reach. No Java client can produce a
-     * WebAuthn assertion, and a mailbox is deliberately not a second factor — the server answers a factored
-     * account's emailed login with a recovery-only session, which the audience assertion then refuses to
-     * probe the back office with. So for those accounts this is the only route, and it works by having the
-     * operator authenticate where their factor lives.
+     * <p>The accounts most worth probing are the ones a password cannot reach. A mailbox is deliberately not
+     * a second factor — the server answers a factored account's emailed login with a recovery-only session,
+     * which the audience assertion then refuses to probe the back office with — so an account holding a
+     * factor has to present one, and what this tool can present depends on WHICH factor it is.
+     *
+     * <p><b>Since `signin` learned to answer a code, this is no longer the only route — and it is still the
+     * only one for a passkey.</b> {@code signin} now completes a login whose challenge offers {@code totp}:
+     * the operator types six digits and gets an ORDINARY session, able to write. No Java client can produce
+     * a WebAuthn assertion, so an account enrolled only in a passkey cannot be reached that way at all, and
+     * this command is how it is reached — by having the operator authenticate where their factor lives.
+     *
+     * <p>The two are not interchangeable where it matters. What this mints is a RESTRICTED principal:
+     * read-only at the gate every write passes through, thirty minutes, its own method code, revocable. A
+     * {@code signin} answered with a code is the account's own session with nothing taken away. So this
+     * stays the command for a passkey-only account, for a session deliberately limited, and for approving a
+     * terminal somebody else is sitting at — and none of that changed when the other one grew.
      *
      * <h3>Nothing is copied, and nothing is polled</h3>
      *
@@ -5017,9 +5199,11 @@ public final class KbsCli {
 
               signin   --server <url> --audience <front-office|back-office> [--username <u>] [--with-code]
                                        prompts for a password - or, with --with-code, asks the server to mail
-                                       a verification code and waits for it to be typed here. Confirms the
-                                       audience the server actually granted, and caches the session for 30
-                                       minutes (mode 600, in conf/)
+                                       a verification code and waits for it to be typed here. If the account
+                                       holds an authenticator app, prompts for its code too and completes the
+                                       login with it; a passkey-only account needs device-login (see SECOND
+                                       FACTORS below). Confirms the audience the server actually granted, and
+                                       caches the session for 30 minutes (mode 600, in conf/)
               status                   every identity cached, the current one marked - never a token
               forget-history           deletes everything this tool wrote down that you typed: the repl's
                                        history AND the window's saved statements. The repl keeps the last
@@ -5297,12 +5481,25 @@ public final class KbsCli {
               2  the run could not be made (usage, no session, a refused query, the wrong audience)
               3  nothing was asserted (no baseline recorded, or a probe/statement with no invariant)
 
-            LIMITATION, WRITTEN DOWN RATHER THAN WORKED AROUND
-              v1 signs in with a username and password only. No Java client can answer a second factor, so
-              this tool CANNOT be pointed at an account with a factor enrolled - it will fail at the login,
-              not do something subtle. v2, a device-authorisation grant in which the operator approves the CLI
-              from a browser (factor included) and the server mints a separate revocable session for it, is
-              sketched in docs/security/read-scope-test-tool-design.md and is not built.
+            SECOND FACTORS: WHICH ONES THIS CAN ANSWER
+              An account that holds a confirmed factor is not signed in by its password alone: the server
+              holds the proven login and asks for the factor. Which factor it asks for is the one THAT
+              ACCOUNT holds, so what this tool can do depends on which:
+
+                authenticator app (totp)  signin asks for the code at a prompt and completes the login. The
+                                          session is an ORDINARY one of the arm that was asked for - not a
+                                          device login, not restricted - so it can write wherever the caller
+                                          could in a browser. The code is typed, never an option: it mints a
+                                          session, so it must not sit in a shell history. It is not echoed,
+                                          not logged and not cached.
+                passkey (pk) only         signin cannot: no Java client can produce a WebAuthn assertion.
+                                          Use device-login, which has the operator approve this terminal in
+                                          a browser, where the passkey lives. That session is deliberately
+                                          READ-ONLY and lasts thirty minutes.
+
+              A mailed code (--with-code) is not a second factor either way: the server answers a factored
+              account's emailed login with a recovery-only session, and this tool refuses to probe the back
+              office with it rather than report the wrong arm's answers.
 
             BOUNDARIES
               Staging for agent runs; production probes are the maintainer's. A CLI holding a production
