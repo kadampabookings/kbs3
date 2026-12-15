@@ -54,6 +54,7 @@ import org.kadampabookings.kbs.cli.readscope.EntryGuardReport;
 import org.kadampabookings.kbs.cli.readscope.FieldCensus;
 import org.kadampabookings.kbs.cli.readscope.FieldSweep;
 import org.kadampabookings.kbs.cli.readscope.FieldSweepRunner;
+import org.kadampabookings.kbs.cli.readscope.HttpRouteDiff;
 import org.kadampabookings.kbs.cli.readscope.EntitySweep;
 import org.kadampabookings.kbs.cli.readscope.Invariant;
 import org.kadampabookings.kbs.cli.readscope.Probe;
@@ -4417,6 +4418,17 @@ public final class KbsCli {
                 // reply instead buries a four-line answer in 950 lines; --raw is there for the reply.
                 for (String line : EntryGuardReport.of(outcome.reply()).lines())
                     System.out.println(line);
+            else if (endpoint == Endpoints.HTTP_ROUTES && parsed.flag("diff")) {
+                // THE ONE PLACE THIS TOOL REPORTS A VERDICT RATHER THAN AN ANSWER, so it is the one
+                // place the exit code carries meaning: a deploy step wants 1 when a route it does not
+                // know about is serving traffic, and the printed lines for the person who then reads
+                // the log. EXIT_NOTHING_EVALUATED everywhere else in this method is right for "here is
+                // what came back"; it would be wrong here, because a disagreement IS the finding.
+                HttpRouteDiff.Report report = HttpRouteDiff.of(outcome.reply());
+                for (String line : report.lines())
+                    System.out.println(line);
+                return report.agrees() ? EXIT_OK : EXIT_VIOLATED;
+            }
             else
                 System.out.println("reply    " + Endpoints.render(outcome.reply()));
             return EXIT_NOTHING_EVALUATED;
@@ -4682,7 +4694,7 @@ public final class KbsCli {
             Map.entry("confirm-personal-data", Arity.FLAG), Map.entry("no-ids", Arity.FLAG),
             Map.entry("format", Arity.OPTION), Map.entry("confirm-export", Arity.FLAG)))),
         // Positional words carry the endpoint and its argument; nothing else is particular to it.
-        Map.entry("call", common(Map.of("anonymous", Arity.FLAG, "raw", Arity.FLAG))),
+        Map.entry("call", common(Map.of("anonymous", Arity.FLAG, "raw", Arity.FLAG, "diff", Arity.FLAG))),
         Map.entry("endpoints", common(Map.of("anonymous", Arity.FLAG, "run", Arity.FLAG))),
         // 'table' here is the one that was missing: the help said `repl --table entities` and the parser
         // refused it, which is the shape of fault this map exists to make impossible.
@@ -5469,6 +5481,13 @@ public final class KbsCli {
                            entry-guard-probe is summarised rather than printed: its reply is 133
                            address rows and about 950 lines, and the counts are the point. --raw
                            prints the reply itself instead.
+                           --diff, on http-routes, compares the table this server actually registers
+                           with http-route-catalogue.tsv, and names what one holds and the other
+                           does not. Exit 0 when they agree, 1 when they do not, so a deploy can run
+                           it. The catalogue is otherwise held to the SOURCE by CI, which cannot see
+                           a route the deployed server registers and the tree does not obviously
+                           contain -- a path built from a configuration key, a plugin one
+                           environment boots and another does not.
               endpoints [--run] [--as <slot> | --anonymous --server <url>]
                            lists the endpoints and what each must answer a member, a guest and a
                            caller with no session. --run calls them all as this caller and checks
