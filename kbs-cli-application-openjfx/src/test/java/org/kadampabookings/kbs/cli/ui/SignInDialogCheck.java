@@ -66,6 +66,16 @@ public final class SignInDialogCheck {
         + " connection — the held login belongs to this attempt and no other. A passkey still needs the"
         + " browser tab: no Java client can produce an assertion for one.";
 
+    /**
+     * The browser tab's read-only notice, which is the loudest thing on that tab on purpose: it is the
+     * route a super administrator is pushed towards, and the one whose session cannot write.
+     */
+    private static final String READ_ONLY_NOTICE =
+        "READ-ONLY. A session approved here can never write. The server registers a device-approved"
+        + " principal as restricted, and every write — client DML, documents, a credential change — is"
+        + " refused at the last point before SQL. To sign in as somebody who can write, use the Password"
+        + " tab.";
+
     private static final String WRITE_WARNING =
         "ALONE IN THIS TOOL, THIS CAN WRITE: the server mints and attaches a booking-access link when"
         + " the cart has none. Staging, not production. The address it belongs to is never shown or"
@@ -115,7 +125,10 @@ public final class SignInDialogCheck {
         for (Label label : all)
             if (text(label).length() > A_SENTENCE)
                 sentences.add(label);
-        check("it found every paragraph: " + sentences.size() + " of them", sentences.size() == 4);
+        // FIVE since 2026-12-15, when the browser tab gained its read-only notice. The number is pinned
+        // rather than derived so that a paragraph ADDED without being named below fails here — the named
+        // checks catch one that is dropped, and this catches one that arrives unwatched.
+        check("it found every paragraph: " + sentences.size() + " of them", sentences.size() == 5);
         for (Label sentence : sentences) {
             check("wraps: " + head(sentence), sentence.isWrapText());
             // The other half, and not belt and braces: a VBox short of room shrinks its children
@@ -126,8 +139,10 @@ public final class SignInDialogCheck {
                   sentence.getMinHeight() == Region.USE_PREF_SIZE);
         }
 
-        section("The four by name, so a paragraph silently dropped is a failure and not a smaller count");
+        section("The five by name, so a paragraph silently dropped is a failure and not a smaller count");
         check("the browser tab's — the one in the screenshot", wraps(all, BROWSER_PARAGRAPH));
+        check("and its read-only notice, which is the reason that tab needs reading before it is used",
+              wraps(all, READ_ONLY_NOTICE));
         check("the password tab's second-factor paragraph", wraps(all, SECOND_FACTOR_PARAGRAPH));
         check("the guest tab's 'this can write' WARNING", wraps(all, WRITE_WARNING));
         check("and what a guest is", wraps(all, GUEST_PARAGRAPH));

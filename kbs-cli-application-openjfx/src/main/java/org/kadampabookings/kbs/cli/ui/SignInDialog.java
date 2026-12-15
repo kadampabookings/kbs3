@@ -427,7 +427,48 @@ final class SignInDialog {
                 }
             });
         });
+        /*
+         * SAID BEFORE THE CODE IS ASKED FOR, and the loudest thing on the tab.
+         *
+         * <p>This is the tab that reaches the accounts worth probing — a passkey lives in a browser and
+         * nowhere this program can get at — so it is the tab a super administrator is pushed towards,
+         * and it is the one way in whose session CANNOT WRITE. Learning that from a refused write,
+         * after approving in a browser and setting up a run, is learning it at the worst moment.
+         *
+         * <p>The amber wash and not the red one: red is this window's colour for a refusal, and a
+         * read-only session is not a failure — it is what this route grants, every time, by design. The
+         * wash is documented to sit under ink that already has a meaning, which is exactly what is being
+         * asked of it here.
+         *
+         * <p><b>Measured on both washes rather than assumed</b>, as everything in {@link Theme} is: the
+         * ink that lands on it is #BBBBBB over #453613 in the dark theme (6.11:1) and #333333 over
+         * #FBEFCB in the light one (11.02:1), so the loudest paragraph in the dialog is also the one that
+         * clears AA by the widest margin. Sampled off a render, not computed from the constants — the
+         * ink is the theme's, and the style set here deliberately does not name it.
+         */
+        Label readOnly = prose("READ-ONLY. A session approved here can never write. The server registers"
+            + " a device-approved principal as restricted, and every write — client DML, documents, a"
+            + " credential change — is refused at the last point before SQL. To sign in as somebody who"
+            + " can write, use the Password tab.");
+        readOnly.setStyle("-fx-background-color: " + Theme.pendingCell() + "; -fx-font-weight: bold;"
+                          + " -fx-padding: 8; -fx-background-radius: 4;");
+        readOnly.setMaxWidth(Double.MAX_VALUE);
+        // The icon is the LABEL'S graphic rather than a node beside it, so the wash runs behind both and
+        // the block reads as one thing rather than as a picture next to a box.
+        //
+        // A Label centres its graphic against the whole wrapped text block, and setAlignment does not
+        // change that — it places the content within the label's bounds, which here are the content's own
+        // size, so asking for TOP_LEFT moved nothing and only looked like it had. Rendered and left
+        // centred, which is where it belongs beside three lines anyway.
+        //
+        // Icons.info takes Theme.INK, so it follows a theme flip. Measured on the wash it sits on:
+        // #C8C8C8 over #453613 is 7.01:1 dark, #333333 over #FBEFCB is 11.02:1 light.
+        readOnly.setGraphic(Icons.info(16));
+        readOnly.setGraphicTextGap(8);
+        readOnly.setContentDisplay(javafx.scene.control.ContentDisplay.LEFT);
+
         VBox box = new VBox(8,
+            readOnly,
             prose("Nothing is typed here. Open the link, enter the code, and approve it as the person"
                   + " whose session you want — including an account whose second factor is a passkey,"
                   + " which no password in this window can reach."),
