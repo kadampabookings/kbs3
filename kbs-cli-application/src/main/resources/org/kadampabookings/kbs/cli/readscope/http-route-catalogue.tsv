@@ -36,16 +36,20 @@
 #               signature:<..>  a cryptographic signature over the request, with its state in the summary
 #               path            only path containment (static file serving)
 #               infra           a global handler, not a callable endpoint
+#               n/a             no deployed route, so nothing establishes anything (the 'absent' rows)
 #               ?               nobody has worked it out yet
 #   binding   what ties that caller to the SPECIFIC object the call acts on. 'none' here is the
 #             lesson of two findings in two days: a verified caller is not an authorised one. Values:
 #             none | body | body-crc32 | body+object | slot | n/a (the call acts on no particular object).
 #   kind      read | write | write-3p (changes state at a third party, not in our DB) | proxy |
 #             redirect | static | infra | absent (registered by code that is NOT in the deployed jar) |
-#             ? = not worked out. A row says '?' rather than the likeliest answer. Today the only ones are
-#             the four 'absent' OAuth rows, which register nothing and so have no guard to read. The last
-#             DEPLOYED rows to carry one were the PayPal cancel routes: called "only redirects" by an early
-#             draft on nobody's authority, held at '?' once that was noticed, and now known to write.
+#             ? = not worked out. A row says '?' rather than the likeliest answer. NO ROW SAYS IT TODAY:
+#             the last four were the 'absent' OAuth rows, settled on 2026-12-15 when Bruno confirmed the
+#             SSO logins are removed and not deployed at all -- they carry 'n/a' now, because a route that
+#             does not exist has nothing to establish a caller WITH, which is a different statement from
+#             'none'. The last DEPLOYED rows to carry one were the PayPal cancel routes: called "only
+#             redirects" by an early draft on nobody's authority, held at '?' once that was noticed, and
+#             then known to write.
 #   summary   one line: what it does, what guards it, what it takes.
 #
 # HOW THE DEPLOYED SET WAS ESTABLISHED. Not from the source tree, which registers more than ships.
@@ -124,7 +128,7 @@
 # variants of '/*', and nothing else differed.
 # SIXTEEN OF THE 45 ESTABLISH NO CALLER AT ALL -- and six of those sixteen change state somewhere:
 # 4 write to our database, 2 write at a third party. The remaining ten are 4 reads, 5 proxies that
-# spend one of our API keys, and 1 redirect. The four 'absent' rows are the only ones that say '?'.
+# spend one of our API keys, and 1 redirect. NO ROW SAYS '?' ANY MORE (see the ceiling, below).
 #
 # IT WAS 53 ROWS, AND 26 WITHOUT A CALLER, UNTIL 2026-12-15. The ten /rest/videos/* routes were
 # deleted that day: the back office had moved to ten authenticated bus endpoints a release earlier
@@ -140,7 +144,10 @@
 # is often not in the source at all: four come from a config key, two from a literal prefix plus a
 # loop variable, and the four OAuth paths from config as well. Every router.route*() call in a class
 # that boots must therefore either resolve to a declared path or be listed as config-driven with the
-# key it reads. The '?' ceiling is 4 and may only fall.
+# key it reads. THE '?' CEILING IS NOW 0, down from 4 on 2026-12-15, and may only fall -- so a new route
+# cannot arrive without its caller column filled in, and no existing one can quietly regress to '?'.
+# Reviving the OAuth plugins is the one change that may legitimately need it raised again, and doing so
+# is a deliberate act with a sentence attached rather than a number nudged.
 #
 # WHY THE HAND-READ MISSED THE PASSKEY ROUTE, since the mechanism is the transferable part:
 # VertxHttpRouterConfigurator registers most of its routes in one visible chain inside
@@ -214,7 +221,7 @@ path	methods	module	caller	binding	kind	summary
 (global)	any	webfx-stack-http-server-vertx-plugin	infra	n/a	infra	Failure handler: a body Netty cannot decode answers 400 and stays out of the error log; everything else passes to the default.
 #
 ## Not deployed -- 4 routes webfx-stack-fork would register if either login plugin shipped. Neither class is in the jar.
-/login/google	any	webfx-stack-authn-login-server-gateway-google-plugin	?	?	absent	Would serve the Google Identity Services login page into a web view, templated with ?sessionId.
-/login/google/callback	any	webfx-stack-authn-login-server-gateway-google-plugin	?	?	absent	Would verify the Google ID token in ?credential and push the resulting userId to the session named by ?sessionId -- BOTH from request parameters. Settle that before it ships.
-/login/facebook	any	webfx-stack-authn-login-server-gateway-facebook-plugin	?	?	absent	Would serve the Facebook login page into a web view, templated with ?sessionId.
-/login/facebook/callback	any	webfx-stack-authn-login-server-gateway-facebook-plugin	?	?	absent	Would complete the Facebook login. Not read in detail: the plugin does not ship.
+/login/google	any	webfx-stack-authn-login-server-gateway-google-plugin	n/a	n/a	absent	Would serve the Google Identity Services login page into a web view, templated with ?sessionId. NOT DEPLOYED AT ALL: the SSO logins were removed, confirmed by Bruno 2026-12-15, and the plugin is absent from the jar -- so there is no handler whose caller could be worked out. Were it ever revived, this column goes back to '?' until somebody reads it.
+/login/google/callback	any	webfx-stack-authn-login-server-gateway-google-plugin	n/a	n/a	absent	Would verify the Google ID token in ?credential and push the resulting userId to the session named by ?sessionId -- BOTH from request parameters. NOT DEPLOYED AT ALL: removed, confirmed by Bruno 2026-12-15. SETTLE THAT BEFORE IT SHIPS, which is why this row stays in the catalogue rather than being deleted with the plugin: a path that establishes a session from two request parameters is the finding, and it would arrive with the plugin rather than after it.
+/login/facebook	any	webfx-stack-authn-login-server-gateway-facebook-plugin	n/a	n/a	absent	Would serve the Facebook login page into a web view, templated with ?sessionId. NOT DEPLOYED AT ALL: removed, confirmed by Bruno 2026-12-15.
+/login/facebook/callback	any	webfx-stack-authn-login-server-gateway-facebook-plugin	n/a	n/a	absent	Would complete the Facebook login. Not read in detail: the plugin does not ship. NOT DEPLOYED AT ALL: removed, confirmed by Bruno 2026-12-15 -- so it never was read, and the row records that rather than implying it was cleared.
