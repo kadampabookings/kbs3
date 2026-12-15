@@ -150,7 +150,10 @@ public class HttpRoutesCheck {
             long distinctPaths = live.stream().map(HttpRoutes.Route::path).distinct().count();
             System.out.println("  --   " + open + " of " + live.size()
                                + " are unauthenticated writes, as the catalogue stands today");
-            System.out.println("  --   " + live.size() + " registration sites over " + distinctPaths
+            // ROWS, not registration sites: one site registering a literal prefix in a loop emits two
+            // rows (ServerDeeplModuleBooter), so the row count is not the site count. Calling them
+            // the same thing is the error that reached docs/README.md.
+            System.out.println("  --   " + live.size() + " rows over " + distinctPaths
                                + " distinct paths");
         }
 

@@ -195,18 +195,204 @@ public class EndpointPanelCheck {
         List<String> tabs = new ArrayList<>();
         for (javafx.scene.control.Tab tab : drill.getTabs())
             tabs.add(tab.getText());
-        check("the drill-down carries three views of one selection: " + tabs,
-              tabs.equals(List.of("Endpoint", "Checks", "About")));
+        check("the drill-down carries four views of one selection: " + tabs,
+              tabs.equals(List.of("Endpoint", "Checks", "Door", "About")));
         // UNCLOSABLE: they are views, not documents, and a tab shut by accident has no way back short
         // of restarting the window.
-        check("none of the three can be closed",
+        check("none of the four can be closed",
               drill.getTabClosingPolicy() == javafx.scene.control.TabPane.TabClosingPolicy.UNAVAILABLE);
         // THE EXPLANATION MOVED, AND DID NOT SHRINK ON THE WAY. It was six wrapped lines above the list
         // and is now behind the third tab; a check that it is still REACHABLE is what stops "it was in
         // the way" from quietly becoming "it was deleted". Asked of the node, not of a copy of the
         // words, so it is the panel's own label that has to be in there.
+        // FOUND BY ITS NAME, not by its position. It was get(2) until the Door tab went in front of it,
+        // and an index is a claim about the order of the tabs made inside a check about their contents:
+        // the one it broke on was the arrival of a tab, which is not what this is asking about.
+        javafx.scene.control.Tab about = drill.getTabs().stream()
+            .filter(t -> "About".equals(t.getText())).findFirst().orElseThrow();
         check("and the About tab still holds the panel's own explanation",
-              drill.getTabs().get(2).getContent().lookupAll(".label").contains(field(app, "endpointsNote")));
+              about.getContent().lookupAll(".label").contains(field(app, "endpointsNote")));
+
+        section("The door is asked about every address and sends to none");
+        javafx.scene.control.Tab door = drill.getTabs().stream()
+            .filter(t -> "Door".equals(t.getText())).findFirst().orElseThrow();
+        check("the Door tab holds the summary label",
+              door.getContent().lookupAll(".label").contains(field(app, "endpointsDoor")));
+        // A TAB GRAPHIC MUST FOLLOW THE THEME. The one-argument Icons calls do; the two-argument ones
+        // keep the colour they were given, which in a flipped theme is the tab-strip bug this window
+        // has written down twice. Two glyphs were rejected here before one fitted.
+        check("and carries a graphic", door.getGraphic() != null);
+        // MEASURED, NOT ASSUMED. The brightening is a stylesheet rule keyed on .tab-content-area; a
+        // selector that matches nothing fails silently, leaving Modena's derived grey and no error
+        // anywhere. So the check reads the ink the label actually resolved to, with the tab selected
+        // so that CSS has run on it at all.
+        drill.getSelectionModel().select(door);
+        settle(stage);
+        stage.getScene().getRoot().snapshot(null, null);
+        Label doorInk = (Label) field(app, "endpointsDoor");
+        check("a tab's contents resolve to the plain ink, not Modena's derived grey: "
+              + doorInk.getTextFill(), Theme.plain().equals(doorInk.getTextFill()));
+        // THE THEME THE OPERATOR ACTUALLY RUNS. This suite runs light, so the light half is the only
+        // one a check sees unless it asks; the rule has a dark half written separately, and a sheet
+        // that never matched would look identical from here.
+        boolean doorWasDark = Theme.DARK.get();
+        Theme.DARK.set(true);
+        settle(stage);
+        stage.getScene().getRoot().snapshot(null, null);
+        check("and in the dark theme it is the dark plain ink, not the light one: "
+              + doorInk.getTextFill(), Theme.plain().equals(doorInk.getTextFill()));
+        Theme.DARK.set(doorWasDark);
+        settle(stage);
+        // SEMI-BOLD IS A FAMILY HERE, never a weight -- JavaFX has nothing between regular and BOLD,
+        // so "-fx-font-weight: 600" would have been a silent no-op.
+        check("the summary is drawn in the bundled face, semi-bold when it loaded: "
+              + doorInk.getFont().getFamily(),
+              Fonts.bundled()
+                  ? Fonts.semiBold().equals(doorInk.getFont().getFamily())
+                  : doorInk.getFont().getFamily() != null);
+
+        section("The other text tabs are brightened too, without repainting what a colour means");
+        drill.getSelectionModel().select(about);
+        settle(stage);
+        stage.getScene().getRoot().snapshot(null, null);
+        Label aboutInk = (Label) field(app, "endpointsNote");
+        check("the About tab's explanation is in the plain ink: " + aboutInk.getTextFill(),
+              Theme.plain().equals(aboutInk.getTextFill()));
+        // A BOX, NOT A LABEL, which is the whole reason this tab needed a second rule: the class the
+        // wrapper puts on the content styles that node, and -fx-text-fill does not inherit from it.
+        javafx.scene.layout.VBox detailBox = (javafx.scene.layout.VBox) field(app, "endpointDetail");
+        Label prose = new Label("a line of the detail");
+        Label mutedOnPurpose = new Label("a line that is muted on purpose");
+        mutedOnPurpose.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+        detailBox.getChildren().addAll(prose, mutedOnPurpose);
+        drill.getSelectionModel().select(drill.getTabs().get(0));
+        settle(stage);
+        stage.getScene().getRoot().snapshot(null, null);
+        check("a plain label inside the Endpoint tab's box takes the plain ink: " + prose.getTextFill(),
+              Theme.plain().equals(prose.getTextFill()));
+        // THE ONE THAT GUARDS THE REST. A descendant selector is how the first attempt at this repainted
+        // the field table's muted dash; this rule is survivable only because an inline style outranks a
+        // stylesheet. If that ever stopped being true, every muted line in these two boxes would go
+        // white and say something the panel does not mean.
+        check("and a label muted with an inline style keeps its own ink: " + mutedOnPurpose.getTextFill(),
+              !Theme.plain().equals(mutedOnPurpose.getTextFill()));
+        detailBox.getChildren().removeAll(prose, mutedOnPurpose);
+        javafx.scene.control.Button ask =
+            (javafx.scene.control.Button) field(app, "endpointsAsk");
+        check("the button says what it asks", ask.getText().toLowerCase(java.util.Locale.ROOT).contains("door"));
+        check("and says in its tooltip that it calls none of them",
+              ask.getTooltip() != null && ask.getTooltip().getText().contains("calls none"));
+        // NOTHING IS CLAIMED BEFORE IT IS ASKED. A panel that showed a verdict column filled in from
+        // the catalogue would be presenting a declaration as a measurement, which is the confusion the
+        // whole tab exists to end.
+        boolean emptyUntilAsked = true;
+        for (Object row : list.getItems())
+            if (!((java.util.Map<?, ?>) field(app, "doorByAddress")).isEmpty())
+                emptyUntilAsked = false;
+        check("and no verdict is shown until the door has answered", emptyUntilAsked);
+
+        section("An answer fills the column, and the panel says who it was asked as");
+        // A SYNTHETIC ANSWER, because this suite has no server. What it exercises is the window's half
+        // -- the label, the column, and the forgetting -- while the reading of a real reply is
+        // EntryGuardReportCheck's and the reply itself is judged by endpoints --run against staging.
+        all.setSelected(true);
+        call(app, "showEndpointList");
+        settle(stage);
+        String refusedAddress = ((Endpoints.Declared) list.getItems().get(0)).address();
+        String belowAddress = ((Endpoints.Declared) list.getItems().get(1)).address();
+        String admittedAddress = ((Endpoints.Declared) list.getItems().get(2)).address();
+        // THE THREE STATES THE COLUMN HAS INK FOR. Two of them share their wording, which is why the
+        // colours below are looked up by address and not by the text in the cell.
+        java.util.Map<String, Object> refusedRow = new java.util.LinkedHashMap<>();
+        refusedRow.put("address", refusedAddress);
+        refusedRow.put("audience", "bo");
+        refusedRow.put("outcome", "caller below declared audience");
+        refusedRow.put("refusedNow", true);
+        java.util.Map<String, Object> onlyRow = new java.util.LinkedHashMap<>();
+        onlyRow.put("address", belowAddress);
+        onlyRow.put("audience", "bo");
+        onlyRow.put("outcome", "caller below declared audience");
+        onlyRow.put("refusedNow", false);
+        java.util.Map<String, Object> admittedRow = new java.util.LinkedHashMap<>();
+        admittedRow.put("address", admittedAddress);
+        admittedRow.put("audience", "public");
+        admittedRow.put("outcome", "not refused at entry");
+        admittedRow.put("refusedNow", false);
+        java.util.Map<String, Object> reply = new java.util.LinkedHashMap<>();
+        reply.put("scope", "It is not an authorization.");
+        reply.put("guardWired", true);
+        reply.put("caller", "anonymous");
+        reply.put("enforcing", false);
+        reply.put("addresses", List.of(refusedRow, onlyRow, admittedRow));
+        reply.put("withheld", 0);
+        Object report = org.kadampabookings.kbs.cli.readscope.EntryGuardReport.of(reply);
+        call(app, "showDoorAnswer", report, "no session at all");
+        settle(stage);
+        Label doorText = (Label) field(app, "endpointsDoor");
+        // WHO ASKED IS PART OF THE ANSWER. A verdict with no caller on it is a sentence about nobody,
+        // and this panel can be looking at one caller while the header names another.
+        check("the summary names the caller it was asked as",
+              doorText.getText().contains("asked as") && doorText.getText().contains("no session at all"));
+        check("and carries the counts", doorText.getText().contains("caller below declared audience"));
+        check("and prints the scope sentence rather than leaving it to documentation",
+              doorText.getText().contains("It is not an authorization."));
+
+        // FORCES CSS AND LAYOUT, as DomainRowCheck's note explains: without it the table holds items
+        // and no cells, and a column checked before layout reads as empty whatever it would draw.
+        stage.getScene().getRoot().snapshot(null, null);
+        boolean drawn = false;
+        for (Node cell : list.lookupAll(".table-cell"))
+            if (cell instanceof javafx.scene.control.TableCell<?, ?> tableCell
+                && "caller below declared audience".equals(tableCell.getText()))
+                drawn = true;
+        check("the verdict is drawn in the table beside the declared audience", drawn);
+
+        section("The ink says what the door is DOING, and never that a caller is safe");
+        java.util.Map<String, String> inkByAddress = new java.util.HashMap<>();
+        for (Node cell : list.lookupAll(".table-cell"))
+            if (cell instanceof javafx.scene.control.TableCell<?, ?> tableCell
+                && tableCell.getItem() instanceof Endpoints.Declared itsRow)
+                inkByAddress.put(itsRow.address(), tableCell.getStyle());
+        String shut = Theme.css(Theme.shutMark());
+        String information = Theme.css(Theme.unjudged());
+        String open = Theme.css(Theme.openMark());
+        check("a door that IS refusing this caller is red, the colour shutMark is documented for",
+              inkByAddress.getOrDefault(refusedAddress, "").contains(shut));
+        // THE DISTINCTION THE WHOLE COLUMN EXISTS FOR. While the stage observes, every address comes
+        // back refusedNow=false; red on these would report a refusal that is not happening.
+        check("one that merely sits below the audience is NOT red -- nothing is refusing it yet",
+              !inkByAddress.getOrDefault(belowAddress, "").contains(shut)
+              && inkByAddress.getOrDefault(belowAddress, "").contains(information));
+        // NO GREEN ANYWHERE. openMark means "a root the caller COULD read"; the door is a floor, and
+        // some addresses it admits are writes. A green cell would read as "safe for this caller".
+        check("and an admitted address takes no ink at all, least of all the open green",
+              inkByAddress.getOrDefault(admittedAddress, "x").isBlank());
+        boolean noGreen = true;
+        for (String ink : inkByAddress.values())
+            if (ink != null && ink.contains(open))
+                noGreen = false;
+        check("no cell in the column is painted the open-padlock green", noGreen);
+
+        // DRIVEN THROUGH THE PICKER, not by calling the method. Calling it directly passed while the
+        // line that calls it was deleted from the picker's handler -- every check in this suite still
+        // green -- so the method was covered and the thing that invokes it was not. ComboBox fires its
+        // action handler SYNCHRONOUSLY from setValue, as that handler's own comment says, which is what
+        // makes the real path reachable from here.
+        @SuppressWarnings("unchecked")
+        javafx.scene.control.ComboBox<Object> picker =
+            (javafx.scene.control.ComboBox<Object>) field(app, "slotPicker");
+        // A REAL TRANSITION. The window already selects the anonymous row at startup, so setting it
+        // again changes nothing and ComboBox fires no action at all -- the first attempt at this check
+        // failed for that reason and not because the wiring was missing. Anonymous to a signed-in slot
+        // is the switch an operator actually makes.
+        Object anonymousRow = WindowCheckSupport.staticField(KbsCliUiApplication.class, "ANONYMOUS");
+        Object slotRow = backOfficeSlot();
+        picker.getItems().setAll(anonymousRow, slotRow);
+        picker.setValue(slotRow);
+        settle(stage);
+        check("and moving the caller picker takes the answer away again",
+              ((java.util.Map<?, ?>) field(app, "doorByAddress")).isEmpty()
+              && doorText.getText().contains("Ask the door again"));
 
         section("The box above the table narrows it, over the name and the address");
         javafx.scene.control.TextField filter =
@@ -338,27 +524,49 @@ public class EndpointPanelCheck {
         call(app, "restyleChrome");
         settle(stage);
         String darkMuted = Theme.muted();
+        // THE EXPLANATION LEFT THIS SET on 2026-12-15 and is asked the opposite question now: it is a
+        // whole tab of prose, so it takes the PLAIN ink and has no baked style to go stale. The guard
+        // itself stays, re-pointed at the labels that are still quiet -- the bug it was written for
+        // (a style string built under one theme, kept under the other) is theirs as much as it ever
+        // was, and deleting the section along with the label would have taken the guard with it.
         Label note = (Label) field(app, "endpointsNote");
-        check("the explanation takes the dark theme's muted ink: " + note.getStyle(),
-              note.getStyle().contains(darkMuted));
-        check("and not the light theme's #555555", !note.getStyle().contains("#555555"));
-        check("the caller line too: " + caller.getStyle(), caller.getStyle().contains(darkMuted));
-        // AND THE DRILL-DOWN, which is not a cell and not a kept label: a VBox of labels built once
-        // per selection, each with the quiet ink baked into a style string. Nothing redraws it on a
-        // flip unless restyleChrome rebuilds it, which is what this asks.
+        check("the explanation carries no baked muted style at all: \"" + note.getStyle() + "\"",
+              !note.getStyle().contains(darkMuted) && !note.getStyle().contains("#555555"));
+        stage.getScene().getRoot().snapshot(null, null);
+        check("and resolves to the dark theme's plain ink: " + note.getTextFill(),
+              Theme.plain().equals(note.getTextFill()));
+        check("the caller line is still quiet, in THIS theme's quiet: " + caller.getStyle(),
+              caller.getStyle().contains(darkMuted));
+        check("and not the light theme's #555555", !caller.getStyle().contains("#555555"));
+        // AND THE DRILL-DOWN, which stopped baking an ink on 2026-12-15 and is therefore asked a
+        // stronger question than it used to be. It was a VBox of labels each carrying the quiet ink in
+        // a style string, correct only while something remembered to rebuild it on a flip; its lines
+        // now carry no fill at all and take the plain ink from the sheet, which is re-resolved by the
+        // flip itself. So: no baked ink anywhere in it, and the right one resolved regardless.
         list.getSelectionModel().select(list.getItems().stream()
             .filter(Endpoints.Declared::callable).findFirst().orElseThrow());
-        call(app, "restyleChrome");
         settle(stage);
-        boolean quietIsDark = false;
+        stage.getScene().getRoot().snapshot(null, null);
+        int lines = 0;
+        boolean noneBaked = true, allPlain = true;
         for (Node piece : detail.getChildren())
-            quietIsDark |= piece instanceof Label line && line.getStyle().contains(darkMuted);
-        check("and the drill-down's own lines, rebuilt in the theme it is now in", quietIsDark);
+            if (piece instanceof Label line && !line.getStyle().contains("bold")) {
+                lines++;
+                noneBaked &= !line.getStyle().contains("-fx-text-fill");
+                allPlain &= Theme.plain().equals(line.getTextFill());
+            }
+        check("the drill-down built its lines: " + lines, lines > 0);
+        check("none of them bakes an ink into a style string", noneBaked);
+        check("and every one resolves to the dark theme's plain ink, with no rebuild asked for",
+              allPlain);
         Theme.DARK.set(false);
         call(app, "restyleChrome");
         settle(stage);
-        check("and back the other way when the theme goes light: " + note.getStyle(),
-              note.getStyle().contains(Theme.muted()));
+        check("and back the other way when the theme goes light: " + caller.getStyle(),
+              caller.getStyle().contains(Theme.muted()));
+        stage.getScene().getRoot().snapshot(null, null);
+        check("while the explanation follows the theme through the sheet, not a style string: "
+              + note.getTextFill(), Theme.plain().equals(note.getTextFill()));
         Theme.DARK.set(wasDark);
         call(app, "restyleChrome");
 
@@ -391,6 +599,27 @@ public class EndpointPanelCheck {
             if (piece instanceof Label label && label.getText() != null)
                 said.add(label.getText());
         return said;
+    }
+
+    /** A live back-office slot, wrapped as the window's own private Caller, as CensusFollowsSessionCheck does. */
+    private static Object backOfficeSlot() throws Exception {
+        String host = "wss://example.invalid:443";
+        dev.webfx.stack.db.query.cli.SessionCache.Entry entry =
+            new dev.webfx.stack.db.query.cli.SessionCache.Entry("not-a-token", "bo@example.invalid",
+                dev.webfx.stack.db.query.cli.Audience.BACK_OFFICE, host, System.currentTimeMillis());
+        dev.webfx.stack.db.query.cli.SessionCache.Identity identity =
+            new dev.webfx.stack.db.query.cli.SessionCache.Identity(entry.username(),
+                dev.webfx.stack.db.query.cli.Audience.BACK_OFFICE, host, entry.storedAtMillis());
+        dev.webfx.stack.db.query.cli.SessionCache.Slot slot =
+            new dev.webfx.stack.db.query.cli.SessionCache.Slot("bo", false, entry, identity);
+        Class<?> callerClass = Class.forName(KbsCliUiApplication.class.getName() + "$Caller");
+        Class<?> kindClass = Class.forName(KbsCliUiApplication.class.getName() + "$Kind");
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        Object kindSlot = Enum.valueOf((Class) kindClass, "SLOT");
+        java.lang.reflect.Constructor<?> constructor = callerClass.getDeclaredConstructor(
+            String.class, dev.webfx.stack.db.query.cli.SessionCache.Slot.class, boolean.class, kindClass);
+        constructor.setAccessible(true);
+        return constructor.newInstance("bo", slot, false, kindSlot);
     }
 
     private static void settle(Stage stage) {

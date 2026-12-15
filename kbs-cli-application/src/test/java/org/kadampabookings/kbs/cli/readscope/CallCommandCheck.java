@@ -156,7 +156,13 @@ public class CallCommandCheck {
             List<String> values = parsed.values(filler(parsed.slots().size()));
             boolean built;
             try {
-                built = Endpoints.argumentFor(endpoint, values) != null;
+                Object payload = Endpoints.argumentFor(endpoint, values);
+                // NULL IS THE PAYLOAD for an endpoint that takes nothing, not a failure to build one: the
+                // bus wants null there, and an empty array would arrive as an argument the far end has to
+                // ignore. So this asks the question the name promises -- did a payload build, in the shape
+                // this endpoint asks for -- rather than the weaker "is it non-null". A null for one of the
+                // four that take values is still the failure it always was.
+                built = Endpoints.argumentsOf(endpoint).isEmpty() ? payload == null : payload != null;
             } catch (RuntimeException e) {
                 built = false;
             }

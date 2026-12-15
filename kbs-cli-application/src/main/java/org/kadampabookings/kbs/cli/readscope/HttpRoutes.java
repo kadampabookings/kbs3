@@ -61,17 +61,30 @@ public final class HttpRoutes {
      *                 -- or {@code (global)} for a handler that runs on every request, or
      *                 {@code (regex .*)} for a route matched by pattern. Those are part of the
      *                 surface and have no literal path, so this column is a NAME, not a URL.
-     *                 <b>Nor is it a key</b>: four paths appear on more than one row, because a row is
-     *                 a REGISTRATION SITE. A reader that kept one row per path would report a surface
-     *                 smaller than the one that exists -- and the two reasons a path repeats are not
-     *                 the same finding, so neither is the thing such a reader would drop.
+     *                 <b>Nor is it a key</b>: three paths appear on more than one row. A row is ONE
+     *                 PATH AS ONE REGISTRATION ESTABLISHES IT, which is neither a path nor a
+     *                 registration site -- the row count sits between the two, and equals neither.
+     *                 A path gains a row when a second site registers it; a single site emits TWO
+     *                 rows when it registers a literal prefix in a loop, which
+     *                 {@code ServerDeeplModuleBooter} does for {@code /rest/deepl/translate*} and
+     *                 {@code /rest/deepl/usage*} from one {@code router.route()}. Saying "a row is a
+     *                 registration site" is therefore wrong in both directions, and it has already
+     *                 put a wrong sentence into docs/README.md once. A reader that kept one row per
+     *                 path would report a surface smaller than the one that exists -- and the two
+     *                 reasons a path repeats are not the same finding, so neither is the thing such
+     *                 a reader would drop.
      *                 {@code /rest/audio/upload} is registered twice with IDENTICAL columns: an
      *                 admission guard that spends the upload ticket before the body is read, and the
-     *                 handler that then takes the body -- two sites behind one guard.
-     *                 {@code /rest/videos/library-video} is one path registered under two METHODS, and
-     *                 its rows differ where it counts: {@code GET}/{@code read} against
-     *                 {@code DELETE}/{@code write-3p}. So "registered twice" means "the same guard,
-     *                 twice" in the first case and "one of these two is a delete" in the second
+     *                 handler that then takes the body -- two sites behind one guard. The second
+     *                 reason is ONE PATH UNDER TWO METHODS, whose rows differ where it counts, and
+     *                 <b>no surviving row demonstrates it</b>: the example was
+     *                 {@code /rest/videos/library-video}, {@code GET}/{@code read} against
+     *                 {@code DELETE}/{@code write-3p}, and it left with the ten {@code /rest/videos/*}
+     *                 routes when they moved onto the bus. The parser must still keep both rows when
+     *                 it comes back, which is why this is written as a rule and not as a description
+     *                 of today's file -- a reader rebuilt around "every repeat is the same guard
+     *                 twice" would be right about all three repeats now and wrong about the first
+     *                 route that answers two verbs
      * @param methods  what it answers to -- {@code any} where the route is registered without one
      * @param module   the plugin that registers it, so a row can be traced to the code
      * @param caller   how the caller is established: {@code none}, {@code infra}, {@code bearer:...},

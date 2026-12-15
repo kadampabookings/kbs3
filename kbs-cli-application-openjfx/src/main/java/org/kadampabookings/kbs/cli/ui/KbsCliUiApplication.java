@@ -37,8 +37,10 @@ import org.kadampabookings.kbs.cli.analyze.DqlAnalyze;
 import dev.webfx.stack.db.query.cli.BusCallRunner;
 import org.kadampabookings.kbs.cli.readscope.ColumnRules;
 import org.kadampabookings.kbs.cli.readscope.CallCommand;
+import org.kadampabookings.kbs.cli.readscope.HttpRouteDiff;
 import org.kadampabookings.kbs.cli.readscope.HttpRoutes;
 import org.kadampabookings.kbs.cli.readscope.Endpoints;
+import org.kadampabookings.kbs.cli.readscope.EntryGuardReport;
 import org.kadampabookings.kbs.cli.writescope.WriteColumnRules;
 import org.kadampabookings.kbs.cli.readscope.Invariant;
 import org.kadampabookings.kbs.cli.readscope.Probe;
@@ -449,6 +451,23 @@ public final class KbsCliUiApplication extends Application {
     private List<HttpRoutes.Route> routes = List.of();
     private String routesProblem;
 
+    /** Asks a running server what it actually registers, and compares that with the rows above. */
+    private Button routesCompare;
+    /** What the last comparison said, or why there is none to show. Never empty. */
+    private Label routesDiff;
+    /** One comparison at a time, as the door's own flag does the same job beside it. */
+    private boolean routesComparing;
+    /**
+     * The last comparison's findings, by the name the route goes by, so the table can mark the rows a
+     * server disagrees about.
+     *
+     * <p>IT CANNOT MARK THEM ALL, and that is the point of the text beside it. A route the server
+     * registers and the catalogue never mentions has NO ROW HERE to colour -- it is precisely the row
+     * that does not exist. Marking what can be marked and leaving the rest to a quiet label would hide
+     * the one finding worth the button.
+     */
+    private java.util.Map<String, HttpRouteDiff.Finding> routeDiffByName = java.util.Map.of();
+
     /** The Endpoints panel's parts: the catalogue, who a run would go out as, and what it found. */
     private TableView<Endpoints.Declared> endpointList;
     /** The box above the table: a word from any column of a row finds it. */
@@ -464,6 +483,20 @@ public final class KbsCliUiApplication extends Application {
     private SplitPane endpointsSplit;
     private final Button endpointsRun = new Button("Run checks");
     private final Button endpointsCall = new Button("Call…");
+    private final Button endpointsAsk = new Button("Ask the door");
+    /** The summary of the last door answer, laid out by {@link EntryGuardReport#lines()}. */
+    private Label endpointsDoor;
+    private boolean doorRunning;
+    /**
+     * The last answer and the caller it was obtained as, or nulls.
+     *
+     * <p>THE TWO ARE ONE FACT. A verdict is only ever about a caller, and the column below draws it
+     * beside a declared audience that never changes -- so an answer kept after the picker moved would
+     * read as this caller's. {@link #forgetDoorAnswer} drops both wherever the picker is touched.
+     */
+    private EntryGuardReport doorReport;
+    private String doorReportCaller;
+    private java.util.Map<String, EntryGuardReport.Row> doorByAddress = java.util.Map.of();
 
     /** Read once, written at several different moments — see {@link WindowLayout#saveDarkMode}. */
     private final WindowLayout layout = new WindowLayout(Path.of("conf"));
@@ -1476,6 +1509,15 @@ public final class KbsCliUiApplication extends Application {
                     serverBox.setValue(chosen.identity().server());
                 if (switched)
                     followCensusCallerWanted();
+                // The door answered the caller that WAS selected. Keeping it here would put one
+                // caller's verdicts beside another's name, in a column whose whole claim is "for you".
+                forgetDoorAnswer("The caller changed. Ask the door again to see what it decides for"
+                                 + " this one.");
+                // AND THE ROUTE COMPARISON, for a reason the door's does not have: the picker chooses
+                // the SERVER as well as the caller, and a table compared against staging says nothing
+                // about production. Red rows left over from the other one would be read as findings.
+                forgetRouteDiff("The caller changed, and with it possibly the server. Compare again to"
+                                + " see what THIS one registers.");
             }
             showCaller();
         });
@@ -3652,6 +3694,13 @@ public final class KbsCliUiApplication extends Application {
      * invisible, and a transparent override would be a rule to maintain for no change on screen.
      */
     private static javafx.scene.Node scrollable(javafx.scene.Node content) {
+        // THE PROSE OF A TAB, MARKED AS SUCH. Everything wrapped here is an explanation or a summary
+        // meant to be read, and Modena derives its ink from the background through a ladder that lands
+        // on a mid grey -- fine on a diagram, thin for a paragraph, thinner for a monospaced table of
+        // counts. The class is put on the CONTENT and styles that node alone: -fx-text-fill does not
+        // inherit in JavaFX, so a container passed here is unaffected and so is everything inside it,
+        // which is what keeps a table's cells out of it.
+        content.getStyleClass().add("readable-prose");
         javafx.scene.control.ScrollPane scroll = new javafx.scene.control.ScrollPane(content);
         scroll.setFitToWidth(true);
         scroll.setHbarPolicy(javafx.scene.control.ScrollPane.ScrollBarPolicy.NEVER);
@@ -5059,6 +5108,106 @@ public final class KbsCliUiApplication extends Application {
         return id;
     }
 
+    /** Drops the door's answer, and says in the tab why there is nothing to read. */
+    private void forgetDoorAnswer(String why) {
+        doorReport = null;
+        doorReportCaller = null;
+        doorByAddress = java.util.Map.of();
+        if (endpointsDoor != null)
+            endpointsDoor.setText(why);
+        if (endpointList != null)
+            endpointList.refresh();
+    }
+
+    /**
+     * Asks the entry guard what it would decide for this caller, on every declared address.
+     *
+     * <p><b>It calls one address and none of the others.</b> That is the whole reason this button can
+     * exist beside a catalogue of 133 operations, 65 of which write: the answer is computed from the
+     * caller and the address, and nothing is dispatched. Run checks, next to it, may only touch the
+     * handful in the allow-list, for exactly the reason this one is not bound by it.
+     *
+     * <p>On one connection inside {@link #asCaller}, and one run at a time, for the reason
+     * {@link #runEndpointChecks} gives: a second run would be answered as the other run's caller, and
+     * an answer about the wrong caller is the one output this panel must never produce.
+     */
+    private void askTheDoor() {
+        if (doorRunning || endpointsRunning || sweepRunning || scenarioRunning) {
+            endpointsProgress.setText("✖ Another run is in flight. One at a time: they share a"
+                                      + " connection, and an answer about the other run's caller would"
+                                      + " be read as this one's.");
+            return;
+        }
+        Endpoints.CallerKind kind;
+        try {
+            kind = callerKind();
+        } catch (RuntimeException | java.io.IOException noSession) {
+            endpointsProgress.setText("✖ " + noSession.getMessage());
+            return;
+        }
+        doorRunning = true;
+        endpointsAsk.setDisable(true);
+        endpointsProgress.setText(callingAs(kind) + ": asking the door…");
+        // THE LABEL THE ANSWER WILL CARRY, read now rather than when the reply lands. The picker can
+        // move while the call is in flight, and the caller this ran as is the one that asked.
+        String askedAs = callerLabelForDoor(kind);
+        long timeout = timeoutMillis;
+        Thread worker = new Thread(() -> {
+            EntryGuardReport[] answer = {null};
+            String failure = null;
+            try {
+                asCaller(() -> {
+                    BusCallRunner.Outcome outcome = new BusCallRunner(timeout)
+                        .call(Endpoints.ENTRY_GUARD_PROBE.address(), null);
+                    if (outcome.refused())
+                        throw new IllegalStateException("The door refused the question: \""
+                                                        + outcome.refusal() + "\"");
+                    answer[0] = EntryGuardReport.of(outcome.reply());
+                    return null;
+                });
+            } catch (Exception broke) {
+                failure = broke.getMessage() == null ? broke.toString() : broke.getMessage();
+            }
+            String couldNotRun = failure;
+            javafx.application.Platform.runLater(() -> {
+                doorRunning = false;
+                endpointsAsk.setDisable(false);
+                if (couldNotRun != null) {
+                    forgetDoorAnswer("Nothing to read: " + couldNotRun);
+                    endpointsProgress.setText("✖ " + couldNotRun);
+                    return;
+                }
+                showDoorAnswer(answer[0], askedAs);
+            });
+        }, "kbs-cli-door");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    /** What the door's answer is labelled as, so a reader never has to remember who asked. */
+    private String callerLabelForDoor(Endpoints.CallerKind kind) {
+        if (anonymousCaller)
+            return "no session at all";
+        return selectedSlot == null ? kind.label() : selectedSlot;
+    }
+
+    /** Lays the answer out, and lets the table draw a verdict beside each declared audience. */
+    private void showDoorAnswer(EntryGuardReport report, String askedAs) {
+        doorReport = report;
+        doorReportCaller = askedAs;
+        java.util.Map<String, EntryGuardReport.Row> byAddress = new java.util.HashMap<>();
+        for (EntryGuardReport.Row row : report.rows())
+            byAddress.put(row.address(), row);
+        doorByAddress = byAddress;
+        StringBuilder text = new StringBuilder("asked as  ").append(askedAs).append('\n');
+        for (String line : report.lines())
+            text.append(line).append('\n');
+        endpointsDoor.setText(text.toString());
+        endpointsProgress.setText("The door answered about " + report.rows().size() + " addresses,"
+                                  + " and was asked to call none of them.");
+        endpointList.refresh();
+    }
+
     /** True while a run of the endpoint checks is in flight — one at a time, as the sweeps are. */
     private boolean endpointsRunning;
 
@@ -5199,11 +5348,16 @@ public final class KbsCliUiApplication extends Application {
      * <h3>What it does NOT do</h3>
      *
      * <p>It sends nothing. The endpoints panel can call four operations; this one calls none. The
-     * reason is in the catalogue itself: fourteen rows write, and the method does not say which --
-     * {@code GET /rest/videos/status} inserts a Media row and publishes a scheduled item, and the
-     * PayPal cancel route takes any method, needs no session and flips a payment to unpaid. A sweep
-     * that "only sent GETs" would corrupt data on its first run. Probing can be added, over an
-     * explicit allow-list like {@link Endpoints#ENDPOINTS}, once there is one.
+     * reason is in the catalogue itself: fifteen rows change something, and the method does not say
+     * which. TWELVE OF THOSE FIFTEEN ARE REGISTERED FOR {@code any} METHOD, which includes GET -- so
+     * a sweep that "only sent GETs" would still reach them. The PayPal cancel route is one: any
+     * method, no session, and a successful call flips a payment to unpaid. Until the ten
+     * {@code /rest/videos/*} routes moved onto the bus there was a blunter example still,
+     * {@code GET /rest/videos/status}, which inserted a Media row and published a scheduled item
+     * under a verb that reads; it is gone, and the catalogue now has no GET row that writes at all.
+     * That makes the point narrower to state and no weaker to act on, because {@code any} is where
+     * the danger actually lives. Probing can be added, over an explicit allow-list like
+     * {@link Endpoints#ENDPOINTS}, once there is one.
      */
     private javafx.scene.Node buildRoutesPanel() {
         Label title = new Label("The HTTP routes this server registers: who may reach each one,"
@@ -5221,7 +5375,22 @@ public final class KbsCliUiApplication extends Application {
         routesOpenOnly.setTooltip(new Tooltip("Only the rows where BOTH are true: nobody has to be"
             + " anybody to send it, and a successful call changes stored data."));
         routesOpenOnly.selectedProperty().addListener((o, was, is) -> showRouteList());
-        HBox filterRow = new HBox(8, routeFilter, routesOpenOnly);
+        // "Compare with the server" TRUNCATED TO "Compare with t…" when this was rendered: the panel
+        // is a side column about 344 points wide, sharing one row with a filter field and a checkbox.
+        // The short word plus a tooltip says more than a long label nobody can read the end of.
+        routesCompare = new Button("Compare");
+        // AND IT STOPS SHRINKING THERE. A short label is not enough on its own: an HBox hands its
+        // children their minimum when the row is narrow, and a Button's minimum is small enough to
+        // reduce even "Compare" to "Com…" -- which is what the panel did at its narrowest. Pinning the
+        // minimum to the preferred width makes the filter field beside it give up the space instead,
+        // which is the right one to lose it: a prompt reads fine half-shown, a verb does not.
+        routesCompare.setMinWidth(javafx.scene.layout.Region.USE_PREF_SIZE);
+        routesCompare.setTooltip(new Tooltip("Asks the running server for the table its router"
+            + " actually holds, and compares it with these rows. The catalogue is held to the SOURCE"
+            + " by CI, which cannot see a route only the deployed server has — a path built from a"
+            + " configuration key, a plugin one environment boots and another does not. This can."));
+        routesCompare.setOnAction(e -> compareRoutesWithServer());
+        HBox filterRow = new HBox(8, routeFilter, routesOpenOnly, routesCompare);
         filterRow.setAlignment(Pos.CENTER_LEFT);
 
         routeList = new TableView<>();
@@ -5231,7 +5400,13 @@ public final class KbsCliUiApplication extends Application {
             // THE PATH TAKES WHAT IS LEFT. Four PayPal routes differ only in their last two
             // segments, so a Route column squeezed to a hundred pixels draws four identical rows --
             // which is what the first photograph of this panel showed.
-            routeColumn("Route", 320, route -> route.path(), route -> Theme.plain()),
+            // THE ROUTE COLUMN IS WHERE A DISAGREEMENT BELONGS, because the disagreement is about the
+            // route's existence, not about who may reach it. The other three columns judge a row the
+            // server has agreed exists; red here says the server and this file do not even agree on
+            // that, which is the more basic fault and the one that makes the rest unreadable.
+            routeColumn("Route", 320, route -> route.path(),
+                        route -> routeDiffByName.containsKey(route.path()) ? Theme.badMark()
+                                 : Theme.plain()),
             routeColumn("Caller", 95, HttpRoutes.Route::caller,
                         // THE COMBINATION, not either half: an open READ is a finding of a different
                         // size, and a webhook with no session is how webhooks work. Red is kept for
@@ -5253,6 +5428,7 @@ public final class KbsCliUiApplication extends Application {
         });
 
         routeDetail = new VBox(6);
+        routeDetail.getStyleClass().add("readable-prose-tree");
         routeDetail.setPadding(new Insets(8));
         routeDetail.setMinWidth(0);
 
@@ -5265,7 +5441,22 @@ public final class KbsCliUiApplication extends Application {
         routesCount.setWrapText(true);
         routesCount.setStyle("-fx-text-fill: " + Theme.muted() + ";");
 
-        VBox body = new VBox(8, title, filterRow, routesSplit, routesCount);
+        routesDiff = new Label();
+        routesDiff.setWrapText(true);
+        routesDiff.setMaxWidth(Double.MAX_VALUE);
+        forgetRouteDiff("Not compared with any server yet. These rows are what the catalogue SAYS;"
+                        + " the button above asks a server what it holds.");
+        // IT ASKS FOR THE HEIGHT ITS WORDS NEED, and the split above gives it up. A VBox hands a child
+        // at the bottom whatever is left after a VGrow sibling has taken everything, which here was
+        // 55 points -- enough for one line of a two-line verdict, with the rest simply not drawn. That
+        // is the same silent truncation as the first version of this label, arriving by a second route:
+        // then the text was too long for the box, now the box was too short for the text. A wrapped
+        // label computes its preferred height from its width, so pinning the minimum to it makes the
+        // SplitPane shrink by those few points instead. It is short now because the findings went to
+        // the result tab; what stays here is a headline and one sentence saying where they went.
+        routesDiff.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
+
+        VBox body = new VBox(8, title, filterRow, routesSplit, routesCount, routesDiff);
         body.setPadding(new Insets(10));
         body.setMinWidth(0);
         VBox.setVgrow(routesSplit, Priority.ALWAYS);
@@ -5280,11 +5471,187 @@ public final class KbsCliUiApplication extends Application {
      * unwrapped tooltip of that length draws as a single line wider than the screen, which is how the
      * one piece of knowledge the row carries becomes unreadable.
      */
-    private static Tooltip routeTooltip(HttpRoutes.Route route) {
-        Tooltip said = new Tooltip(route.module() + "\n\n" + route.summary());
+    private Tooltip routeTooltip(HttpRoutes.Route route) {
+        // WHAT THE SERVER SAID GOES FIRST, when it said anything. A row the deployed server does not
+        // register is describing something that is not there, and a reader who starts with the summary
+        // has already believed a paragraph about it before reaching the correction.
+        HttpRouteDiff.Finding finding = routeDiffByName.get(route.path());
+        Tooltip said = new Tooltip((finding == null ? "" : "✖ " + finding.says() + "\n\n")
+                                   + route.module() + "\n\n" + route.summary());
         said.setWrapText(true);
         said.setMaxWidth(520);
         return said;
+    }
+
+    /**
+     * Drops the last comparison, saying why in the one place a reader looks for it.
+     *
+     * <p>Called wherever the answer could have gone stale without being wrong on screen: a different
+     * caller, a different server. A verdict left beside rows it was not computed against is worse than
+     * no verdict, because it still reads as one -- the same reason the door forgets its own answer when
+     * the picker moves.
+     */
+    private void forgetRouteDiff(String why) {
+        routeDiffByName = java.util.Map.of();
+        if (routesDiff != null) {
+            routesDiff.setText(why);
+            routesDiff.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+        }
+        if (routeList != null)
+            routeList.refresh();
+    }
+
+    /**
+     * Asks a running server for the table its router holds, and compares it with the bundled catalogue.
+     *
+     * <p><b>It calls one address and nothing else.</b> {@code http-routes} reads the live router's own
+     * table and sends no request at any of the routes it names -- most of them accept any method, so
+     * probing them would run their handlers. The comparison happens here, on what comes back.
+     *
+     * <p>The caller is read before the call goes out, for the reason the door's own note gives: the
+     * picker can move while a call is in flight, and the answer belongs to whoever asked.
+     */
+    private void compareRoutesWithServer() {
+        if (routesComparing)
+            return;
+        if (routes.isEmpty()) {
+            forgetRouteDiff("✖ There is nothing to compare: no catalogue rows were read.");
+            return;
+        }
+        Endpoints.CallerKind kind;
+        try {
+            kind = callerKind();
+        } catch (RuntimeException | java.io.IOException noSession) {
+            forgetRouteDiff("✖ " + noSession.getMessage());
+            return;
+        }
+        routesComparing = true;
+        routesCompare.setDisable(true);
+        // READ NOW, not when the reply lands, for the reason the door's own note gives: the picker can
+        // move while the call is in flight, and the answer belongs to whoever asked for it.
+        String askedAs = callerLabelForDoor(kind);
+        forgetRouteDiff(callingAs(kind) + ": asking the server what it registers…");
+        long timeout = timeoutMillis;
+        Thread worker = new Thread(() -> {
+            HttpRouteDiff.Report[] answer = {null};
+            String failure = null;
+            try {
+                asCaller(() -> {
+                    BusCallRunner.Outcome outcome = new BusCallRunner(timeout)
+                        .call(Endpoints.HTTP_ROUTES.address(), null);
+                    if (outcome.refused())
+                        throw new IllegalStateException("The server refused the question: \""
+                                                        + outcome.refusal() + "\"");
+                    answer[0] = HttpRouteDiff.of(outcome.reply());
+                    return null;
+                });
+            } catch (Exception broke) {
+                failure = broke.getMessage() == null ? broke.toString() : broke.getMessage();
+            }
+            String couldNotRun = failure;
+            javafx.application.Platform.runLater(() -> {
+                routesComparing = false;
+                routesCompare.setDisable(false);
+                if (couldNotRun != null) {
+                    forgetRouteDiff("✖ " + couldNotRun);
+                    return;
+                }
+                showRouteDiff(answer[0], askedAs);
+            });
+        }, "kbs-cli-route-diff");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    /** The findings of a comparison, as a result grid reads them. */
+    static final String[] ROUTE_DIFF_COLUMNS = {"finding", "route", "live", "rows", "what it means"};
+
+    /** The column whose mark colours it: every finding is a problem, so every cell here is red. */
+    static final int ROUTE_DIFF_VERDICT_COLUMN = List.of(ROUTE_DIFF_COLUMNS).indexOf("finding");
+
+    /**
+     * Lays the comparison out: the verdict in the panel, the findings in a result tab.
+     *
+     * <h3>Why the findings leave the panel</h3>
+     *
+     * <p>The panel is a side column. Two findings are five wrapped lines in it and twenty would be
+     * fifty, and the first version put them in a label at the bottom that silently cut the second one
+     * off mid-word. A scroll pane stopped the truncation without fixing the real problem: a list of
+     * things to go and read does not belong in the narrowest part of the window while the widest part
+     * says "Nothing run yet."
+     *
+     * <p>So a disagreement lands where every other list of verdicts in this window lands — a result
+     * tab, with the sweep's own machinery: a marked column, Copy, a tab that can be pinned and set
+     * beside the next one. The panel keeps the headline, because the counts are what the button was
+     * pressed for and they belong next to the rows they are about.
+     *
+     * <p><b>AGREEMENT OPENS NO TAB.</b> A green one-liner in the panel is the whole answer, and a tab
+     * holding an empty grid would be a result to close rather than a result to read.
+     */
+    private void showRouteDiff(HttpRouteDiff.Report report, String askedAs) {
+        java.util.Map<String, HttpRouteDiff.Finding> byName = new java.util.HashMap<>();
+        for (HttpRouteDiff.Finding finding : report.findings())
+            byName.put(finding.name(), finding);
+        routeDiffByName = java.util.Map.copyOf(byName);
+        // THE RED VERDICT BELONGS TO THE RESULT STATUS, not to this panel, which is how every other
+        // run in this window reports one: describe() puts it on the bar, the bar follows the tab, and
+        // styleStatus() reddens it off the mark it already starts with. A red slab here as well would
+        // say the same thing twice, a foot apart, on a screen that shows both at once -- and the panel
+        // would be shouting about a list it is not holding. What is left here is the panel's own job:
+        // where the findings went, so the marked rows below have an explanation beside them.
+        routesDiff.setText(report.agrees()
+            ? report.headline()
+            : "Compared as " + askedAs + ": " + report.findings().size()
+              + (report.findings().size() == 1 ? " disagreement, listed" : " disagreements, listed")
+              + " in the result tab, where the rows can be copied and kept.");
+        routesDiff.setStyle(report.agrees()
+            // THE GREEN STAYS HERE, and that asymmetry is deliberate rather than an oversight. An
+            // agreement has nothing to list, so it opens no tab -- and with no tab there is no status
+            // bar of its own to carry it. The panel is the only place it can live.
+            ? "-fx-background-color: " + Theme.successBackground() + "; -fx-padding: 8;"
+              + " -fx-background-radius: 4;"
+            : "-fx-text-fill: " + Theme.muted() + ";");
+        routeList.refresh();
+        if (!report.agrees())
+            landRouteDiff(report, askedAs);
+    }
+
+    /** Puts the findings in a result tab, the way every other run of this window puts its verdicts. */
+    private void landRouteDiff(HttpRouteDiff.Report report, String askedAs) {
+        List<String[]> rows = new ArrayList<>();
+        for (HttpRouteDiff.Finding finding : report.findings())
+            rows.add(new String[] {
+                PROBLEM_MARK + " " + switch (finding.kind()) {
+                    case UNDECLARED -> "live, not declared";
+                    case NOT_REGISTERED -> "declared, not registered";
+                    case ABSENT_BUT_LIVE -> "declared absent, but live";
+                },
+                finding.name(),
+                // A COUNT OF ZERO IS WRITTEN, not left blank: "the server registers this none times"
+                // is the finding for a NOT_REGISTERED row, and an empty cell reads as unmeasured.
+                String.valueOf(finding.liveCount()),
+                String.valueOf(finding.declaredRows()),
+                finding.says()});
+        ResultView view = targetView(false);
+        view.statement = "http-routes — the table this server's router actually holds, compared with "
+            + HttpRoutes.CATALOGUE + " as it is built into this tool, asked as " + askedAs
+            + "\n\nNothing was sent at any of the routes named below: the server read its own router"
+            + " and answered. " + report.headline();
+        view.statementIsExecutable = false;
+        view.origin = ResultOrigin.NONE;
+        view.originLive = false;
+        view.showStatement(showStatement.isSelected());
+        String tally = rows.size() + (rows.size() == 1 ? " disagreement" : " disagreements");
+        // IN FRONT BEFORE THE VERDICT IS WRITTEN: describe() only reaches the bar when its view is the
+        // one showing, so a tab landed behind another would set a message nobody would see until they
+        // clicked -- and the bar would meanwhile be saying whatever it said last, which in the first
+        // run of this was a sign-in notice sitting under a table of findings.
+        results.getSelectionModel().select(view.tab);
+        show(view, new Result(ROUTE_DIFF_COLUMNS, rows, tally, ROUTE_DIFF_VERDICT_COLUMN));
+        settled(view, "http-routes", tally);
+        // AFTER settled(), which writes its own tally to the bar. The verdict is the thing worth
+        // reading, and it goes on last for the same reason the sweep's does.
+        describe(view, report.headline());
     }
 
     /** One column of the route table, in the ink its own answer deserves. */
@@ -5565,6 +5932,67 @@ public final class KbsCliUiApplication extends Application {
         forWhom.setMinWidth(40);
         forWhom.setPrefWidth(58);
 
+        // THE MEASURED HALF OF THE COLUMN BEFORE IT. "For" is what the catalogue DECLARES an address is
+        // for; this is what the entry listener says it would do about THIS caller, which is a different
+        // claim and belongs beside it rather than instead of it. Blank until the door has been asked,
+        // and emptied the moment the picker moves -- a verdict under another caller's name is the one
+        // thing this column could say that would be worse than saying nothing.
+        TableColumn<Endpoints.Declared, Endpoints.Declared> atTheDoor = new TableColumn<>("At the door");
+        atTheDoor.setCellValueFactory(f -> new SimpleObjectProperty<>(f.getValue()));
+        atTheDoor.setMinWidth(40);
+        atTheDoor.setPrefWidth(150);
+        atTheDoor.setCellFactory(column -> new TableCell<>() {
+            @Override
+            protected void updateItem(Endpoints.Declared declared, boolean empty) {
+                super.updateItem(declared, empty);
+                EntryGuardReport.Row row = empty || declared == null
+                    ? null : doorByAddress.get(declared.address());
+                setText(row == null ? null : row.outcome());
+                setTooltip(row == null ? null : new Tooltip(
+                    (row.belowAudience()
+                         ? "The entry listener places this caller below the declared audience."
+                         : "The entry listener does not refuse this caller at the door.")
+                    + (row.refusedNow() ? " It is refusing it now."
+                                        : " It is NOT refusing it now — the stage is observing.")
+                    + "\nThis is the door only. The endpoint still applies its own checks to a call's"
+                    + " argument, and this question sent none."));
+                paint();
+            }
+
+            // REPAINTED ON SELECTION, as the "write" cell two columns along does: a selected row draws
+            // its own background, and an ink picked against the table's own loses contrast on it.
+            @Override
+            public void updateSelected(boolean selected) {
+                super.updateSelected(selected);
+                paint();
+            }
+
+            private void paint() {
+                Endpoints.Declared declared = getItem();
+                EntryGuardReport.Row row = isEmpty() || isSelected() || declared == null
+                    ? null : doorByAddress.get(declared.address());
+                // RED ONLY WHERE THE DOOR IS ACTUALLY SHUT. Theme.shutMark is documented as "a root the
+                // server REFUSED that caller", and while the stage is observing it refuses nobody -- all
+                // 133 rows come back refusedNow=false. Painting the 101 below-audience rows red would
+                // state a refusal that is not happening, on the one screen built to tell what is
+                // declared apart from what is done. Those take the information blue instead, which
+                // Theme.unjudged is for: a fact worth knowing that is not a verdict. The day ENFORCING
+                // goes true, the rows that start being refused turn red here on their own.
+                //
+                // NO GREEN ON THE ADMITTED ROWS, deliberately, and this is the one that matters.
+                // Theme.openMark means "a root the caller COULD read". The door is a floor, not a
+                // permission: submitDocumentChanges sits at public here and WRITES, and the endpoint's
+                // own checks still run on an argument this question never sent. Green would read as
+                // "safe for this caller", the single thing this column must never say -- so admitted
+                // rows keep the table's own ink and make their point in words.
+                String ink = row == null ? null
+                    : row.refusedNow() ? Theme.css(Theme.shutMark())
+                    : row.belowAudience() ? Theme.css(Theme.unjudged())
+                    : null;
+                setStyle(ink == null ? "" : "-fx-text-fill: " + ink + ";");
+            }
+        });
+
         TableColumn<Endpoints.Declared, String> doesWhat = new TableColumn<>("Does");
         doesWhat.setCellValueFactory(f -> new SimpleStringProperty(f.getValue().kind()));
         doesWhat.setMinWidth(40);
@@ -5597,7 +6025,7 @@ public final class KbsCliUiApplication extends Application {
         // IN ONE GO, for the reason the field table's note gives: a constrained policy runs on every
         // change to the column list, so adding them one at a time stretches the first to fill the pane
         // and starves the rest.
-        endpointList.getColumns().addAll(java.util.List.of(sends, operation, forWhom, doesWhat));
+        endpointList.getColumns().addAll(java.util.List.of(sends, operation, forWhom, atTheDoor, doesWhat));
         endpointList.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
         // THE ADDRESS AND THE SUMMARY, ON THE ROW. The list this table replaced printed both under
         // every name and the table has room for neither, which is the one thing the table lost. The
@@ -5630,10 +6058,19 @@ public final class KbsCliUiApplication extends Application {
         // was reachable only by pressing Call on it.
         endpointDetailPlaceholder = new Label("Pick an operation.");
         endpointDetail = new VBox(6);
+        // BY HAND, not through scrollable(). This tab's content is a box of labels, and the class the
+        // wrapper adds styles the node it is put on and nothing below it. Named here so the descendant
+        // rule reaches only the two boxes that hold prose -- the panels scrollable() also wraps hold
+        // tables, where an ink is a fact about the row and not decoration.
+        endpointDetail.getStyleClass().add("readable-prose-tree");
         endpointDetail.setPadding(new Insets(8));
         endpointDetail.setMinWidth(0);
 
         endpointsRun.setOnAction(event -> runEndpointChecks());
+        endpointsAsk.setOnAction(event -> askTheDoor());
+        endpointsAsk.setTooltip(new Tooltip("What the entry listener would decide for this caller on"
+            + " every declared address. It calls none of them, so it may ask about the ones that"
+            + " write — which the allow-list beside it cannot."));
         endpointsCall.setOnAction(event -> callEndpoint(endpointList.getSelectionModel().getSelectedItem()));
         endpointsCall.setTooltip(new Tooltip("Call the selected endpoint with values you give, as the"
             + " caller in the header, and show what comes back."));
@@ -5697,6 +6134,25 @@ public final class KbsCliUiApplication extends Application {
         javafx.scene.control.Tab detailTab =
             new javafx.scene.control.Tab("Endpoint", scrollable(endpointDetail));
         javafx.scene.control.Tab checksTab = new javafx.scene.control.Tab("Checks", endpointChecks);
+        endpointsDoor = new Label("Nothing asked yet. \u2018Ask the door\u2019 answers, for this caller,"
+            + " what the bus entry listener would decide on every declared address \u2014 without calling"
+            + " any of them, which is why it may ask about the ones that write.");
+        endpointsDoor.setWrapText(true);
+        endpointsDoor.setMinHeight(Region.USE_PREF_SIZE);
+        endpointsDoor.setPadding(new Insets(8));
+        // MONOSPACED, because the summary is a table of counts and a proportional font turns its
+        // columns into a paragraph. The placeholder above wraps; once an answer lands the lines are
+        // preformatted and wrapping them would do the same damage.
+        // SEMI-BOLD THROUGH THE FAMILY, which is the only way to reach it here. The first attempt was
+        // "-fx-font-weight: 600", which does nothing: JavaFX has no weight between regular and BOLD,
+        // as DqlSyntaxDecorator found when the editor's comments were asked for the same thing. The
+        // third weight exists only because JetBrains Mono SemiBold is bundled and JavaFX files it
+        // under its own family name. Fonts.semiBold() is null when that bundle did not load, and then
+        // this falls to the regular mono rather than faking a weight the window cannot draw.
+        String summaryFamily = Fonts.semiBold() != null ? Fonts.semiBold() : Fonts.mono();
+        endpointsDoor.setStyle("-fx-font-family: '" + summaryFamily + "';");
+        javafx.scene.control.Tab doorTab =
+            new javafx.scene.control.Tab("Door", scrollable(endpointsDoor));
         javafx.scene.control.Tab aboutTab =
             new javafx.scene.control.Tab("About", scrollable(endpointsNote));
         // THE RAIL'S OWN GLYPHS, at a tab label's own height: one mark, one meaning, wherever it is
@@ -5706,9 +6162,16 @@ public final class KbsCliUiApplication extends Application {
         // written down twice already.
         detailTab.setGraphic(Icons.list(13));
         checksTab.setGraphic(Icons.flask(13));
+        // THE MARK OF SOMEBODY COMING IN, which is what the entry listener judges. Two glyphs were
+        // wrong before this one: the padlock reads better but lockClosed takes a colour, and an icon
+        // given a colour keeps it when the theme flips — the tab-strip bug written down twice here
+        // already, so a tab graphic must be one of the one-argument calls. The server mark was free
+        // of that fault and already means this whole panel, on the rail at 18px; one mark, one
+        // meaning, so it could not also mean a tab inside it.
+        doorTab.setGraphic(Icons.signIn(13));
         aboutTab.setGraphic(Icons.help(13));
         javafx.scene.control.TabPane drill =
-            new javafx.scene.control.TabPane(detailTab, checksTab, aboutTab);
+            new javafx.scene.control.TabPane(detailTab, checksTab, doorTab, aboutTab);
         // UNCLOSABLE, all three: they are views of one selection, not documents. A tab closed by
         // accident has no way back short of restarting the window.
         drill.setTabClosingPolicy(javafx.scene.control.TabPane.TabClosingPolicy.UNAVAILABLE);
@@ -5725,7 +6188,7 @@ public final class KbsCliUiApplication extends Application {
         HBox filterRow = new HBox(6, endpointFilter, endpointsAll);
         filterRow.setAlignment(Pos.CENTER_LEFT);
         VBox body = new VBox(8, title, filterRow, endpointsSplit, endpointsCount, endpointsCaller,
-                             new HBox(6, endpointsRun, endpointsCall), endpointsProgress);
+                             new HBox(6, endpointsRun, endpointsCall, endpointsAsk), endpointsProgress);
         body.setPadding(new Insets(10));
         // Without this the box is as wide as its widest child wants to be and the divider clips it --
         // the trap the domain browser's note describes, undone by the same one line.
@@ -5814,11 +6277,11 @@ public final class KbsCliUiApplication extends Application {
         name.setStyle("-fx-font-weight: bold; -fx-text-fill: "
                       + (endpoint != null ? Theme.css(Theme.syntax().entity()) : Theme.css(Theme.plain()))
                       + ";");
-        endpointDetail.getChildren().addAll(name, quietLine(row.address()));
+        endpointDetail.getChildren().addAll(name, detailLine(row.address()));
         // WHO IT IS FOR, IN WORDS. The column has room for `bo` and nothing else, and `bo` is the
         // catalogue's vocabulary rather than English: it means nothing to a reader who has not read
         // that file's header, which is most readers of this window.
-        endpointDetail.getChildren().add(quietLine(row.classified()
+        endpointDetail.getChildren().add(detailLine(row.classified()
             ? "Meant for " + audienceInWords(row.audience()) + ". It " + kindInWords(row.kind()) + "."
             : "Nobody has classified this one yet — neither who it is for, nor whether it writes. The"
               + " catalogue says so rather than guessing, and a check fails if that number goes up."));
@@ -5828,7 +6291,7 @@ public final class KbsCliUiApplication extends Application {
         endpointDetail.getChildren().add(says);
 
         if (endpoint == null) {
-            endpointDetail.getChildren().add(quietLine("Call does not reach this one. It is drawn so the"
+            endpointDetail.getChildren().add(detailLine("Call does not reach this one. It is drawn so the"
                 + " surface can be seen; the four this tool may send carry the ▶ mark in the list."));
             return;
         }
@@ -5841,7 +6304,7 @@ public final class KbsCliUiApplication extends Application {
             // THE CREDENTIAL IS NAMED AS ONE. The cart uuid is not a parameter — it is the whole of a
             // guest's claim to those bookings — and a pane listing it beside "Event id" as though the
             // two were the same kind of thing would teach the wrong lesson about it.
-            endpointDetail.getChildren().add(quietLine("·  " + argument.label() + " — " + argument.hint()
+            endpointDetail.getChildren().add(detailLine("·  " + argument.label() + " — " + argument.hint()
                 + (argument.secret() ? "  (a credential: never echoed, never saved)" : "")));
 
         List<Endpoints.EndpointCheck> about = new ArrayList<>();
@@ -5860,25 +6323,45 @@ public final class KbsCliUiApplication extends Application {
             Label named = new Label(check.name());
             named.setWrapText(true);
             named.setMinHeight(Region.USE_PREF_SIZE);
-            endpointDetail.getChildren().addAll(named, quietLine(check.summary()));
+            endpointDetail.getChildren().addAll(named, detailLine(check.summary()));
             // EVERY KIND, INCLUDING THE ONES IT SAYS NOTHING ABOUT. A check that declares nothing for a
             // caller is not run as that caller at all, and a pane that silently left the line out would
             // leave a reader to conclude the opposite — that it had been asked and had passed.
             for (Endpoints.CallerKind kind : Endpoints.CallerKind.values()) {
                 Endpoints.Expect expect = check.expectationFor(kind);
-                endpointDetail.getChildren().add(quietLine("     " + kind.label() + " → "
+                endpointDetail.getChildren().add(detailLine("     " + kind.label() + " → "
                     + (expect == null ? "nothing declared, so it is not asked as this caller"
                                       : expect.description())));
             }
         }
     }
 
-    /** One wrapped line in the theme's quiet ink, which is most of what the drill-down is made of. */
-    private static Label quietLine(String words) {
+    /**
+     * One wrapped line of the drill-down, which is most of what the drill-down is made of.
+     *
+     * <h3>It stopped being quiet on 2026-12-15</h3>
+     *
+     * <p>These lines were {@link Theme#muted()}, and that is the right ink for a note under a control:
+     * the eye is on the control and the note is there if wanted. It is the wrong ink for this, because
+     * here there is no control -- an endpoint's address, what it is meant for, what Call sends and what
+     * every check asserts about it ARE the tab, and a reader who opened it is reading nothing else. The
+     * quiet ink measures 4.63:1 on the panel in the dark theme: over the line for AA and still hard
+     * going for a page of small dense text, which is what the window reported twice.
+     *
+     * <p>The structure survives without it. The headings are bold, the name carries the entity colour,
+     * and the per-caller lines are indented; none of that was ever the colour's work.
+     *
+     * <h3>And no style string at all</h3>
+     *
+     * <p>The ink comes from the {@code readable-prose-tree} rule on the box, not from a fill written
+     * here. A baked string is what left this panel's explanation at the light theme's #555555 on a dark
+     * #3c3f41 -- 1.42:1 -- until something rebuilt it, and the rebuild is only as reliable as somebody
+     * remembering to ask for one. A sheet is re-resolved on the flip itself.
+     */
+    private static Label detailLine(String words) {
         Label line = new Label(words);
         line.setWrapText(true);
         line.setMinHeight(Region.USE_PREF_SIZE);
-        line.setStyle("-fx-text-fill: " + Theme.muted() + ";");
         return line;
     }
 
@@ -9237,11 +9720,19 @@ public final class KbsCliUiApplication extends Application {
                                        sweepAgainst, sweepDeclaredNote,
                                        writeNote, writeRefusal, historyNote, savedNote,
                                        classHistoryNote, classSavedNote,
-                                       // Built during a LIGHT startup like the rest: without these two
-                                       // the panel's explanation and its caller line kept #555555 on
-                                       // #3c3f41 -- 1.42:1, measured off a screenshot, the same number
-                                       // this comment was written for the first time.
-                                       endpointsNote, endpointsCaller, endpointsCount})
+                                       // Built during a LIGHT startup like the rest: without this the
+                                       // panel's caller line kept #555555 on #3c3f41 -- 1.42:1,
+                                       // measured off a screenshot, the same number this comment was
+                                       // written for the first time.
+                                       //
+                                       // endpointsNote LEFT THIS LIST on 2026-12-15. Every other label
+                                       // here is a line under a control, where quiet is right: the eye
+                                       // is on the control and the note is there if wanted. That one is
+                                       // the entire content of the About tab -- somebody who opened it
+                                       // is reading nothing else -- and muted ink on a page of prose is
+                                       // just a page that is hard to read. Reported from the window.
+                                       // It takes the plain ink through .readable-prose instead.
+                                       endpointsCaller, endpointsCount})
             if (quiet != null)
                 quiet.setStyle("-fx-text-fill: " + Theme.muted() + ";");
     }
@@ -10891,16 +11382,29 @@ public final class KbsCliUiApplication extends Application {
     /**
      * Whether that statement only reads, asked of the compiler the server itself runs.
      *
-     * <p>Not a keyword match on the text. {@link StatementShape} parses it, and its fallback for a
-     * statement it cannot parse is deliberately asymmetric: only {@code select} or {@code with} makes
-     * something a read, so a half-typed statement, a transaction command and anything strange all land
-     * on the careful side of this question rather than in the list whose rows look safe to repeat.
+     * <p>Not a keyword match on the text, with one exception that exists to keep the compiler quiet
+     * rather than to decide anything: a {@code call} is recognised by its verb and answered without a
+     * parse, because it is not DQL and the parser reports every failure before it throws. Everything
+     * else goes to {@link StatementShape}, whose fallback for a statement it cannot parse is
+     * deliberately asymmetric: only {@code select} or {@code with} makes something a read, so a
+     * half-typed statement, a transaction command and anything strange all land on the careful side of
+     * this question rather than in the list whose rows look safe to repeat. The call lands there too,
+     * which is where the fallback was already putting it.
      *
      * <p>Memoised, because the filter re-reads the whole history on every keystroke and the verb
      * depends on nothing but the text.
      */
     private boolean onlyReads(StatementHistory.Entry entry) {
         return historyReadness.computeIfAbsent(entry.statement(), text -> {
+            // A CALL IS ASKED ABOUT FIRST, because the DQL compiler is not quiet about text it cannot
+            // parse: ExpressionParser.parseStatement writes "Error while parsing statement" through
+            // Console.error and THEN throws, so the catch below silences the failure without silencing
+            // the report of it. A window holding one `call` in its history therefore printed a stack
+            // trace on every launch, about a statement that was never meant to be DQL. CallCommand.of
+            // is pure string work -- no parse, no log -- so asking it costs nothing per history row.
+            // The answer it gives is the one the fallback already gave: a call is not provably a read.
+            if (CallCommand.of(text) != null)
+                return false;
             try {
                 return StatementShape.of(KbsDataSource.ID, text).verb() == StatementShape.Verb.SELECT;
             } catch (Exception cannotTell) {
@@ -13364,7 +13868,7 @@ public final class KbsCliUiApplication extends Application {
                 rows.add(new String[]{String.valueOf(entry.getKey()), cell(entry.getValue())});
             return Result.outcome(new String[]{"field", "value"}, rows, note, null);
         }
-        // A SCALAR IS STILL AN ANSWER, and it is the shape three of the four endpoints return. The
+        // A SCALAR IS STILL AN ANSWER, and it is the shape most of the allow-listed endpoints return. The
         // outcome is spelled rather than counted, because "1 row" would describe a table that is not
         // one and would read as a disclosure of one record.
         return Result.outcome(new String[]{endpoint.name()},

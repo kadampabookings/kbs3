@@ -5,6 +5,7 @@ import dev.webfx.stack.db.query.cli.CallerSession;
 import dev.webfx.stack.db.query.cli.ClientRuntime;
 import dev.webfx.stack.db.query.cli.DeviceLoginApproval;
 import dev.webfx.stack.db.query.cli.DeviceLoginTicket;
+import dev.webfx.stack.db.query.cli.SecondFactorChallenge;
 import dev.webfx.stack.db.query.cli.ServerEndpoint;
 import dev.webfx.stack.db.query.cli.SessionCache;
 import dev.webfx.stack.db.query.cli.SlotNames;
@@ -31,9 +32,13 @@ import org.kadampabookings.kbs.cli.config.KbsDataSource;
 
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 import one.modality.crm.shared.services.authn.AuthenticateWithCartCredentials;
+import one.modality.crm.shared.services.authn.AuthenticateWithTotpCredentials;
 import one.modality.crm.shared.services.authn.RequestDeviceLoginCredentials;
 
 /**
@@ -182,6 +187,31 @@ final class SignInDialog {
     /** Set when the operator closes or cancels, so a wait that finishes afterwards stores nothing. */
     private volatile boolean abandoned;
 
+    /**
+     * The second factor's own controls, hidden until a login actually owes one.
+     *
+     * <h3>Why the code is handed over a queue instead of being read from the field</h3>
+     *
+     * <p>The login that asks for a code and the call that answers it MUST be the same run on the same
+     * connection: the server looks the held login up by the run id that asked, which is what stops two
+     * people sharing six digits in the same minute and what makes the attempt cap mean anything. So the
+     * sign-in thread cannot finish the password step, return, and come back when somebody has typed — it
+     * has to stay inside its try-with-resources, holding the connection, while the window collects the
+     * digits.
+     *
+     * <p>That is a background thread waiting on a person. It parks on this queue; the Submit button, on the
+     * FX thread, puts a {@code char[]} into it. One slot is enough, and {@code offer} rather than {@code put}
+     * means a second click while a code is in flight is dropped rather than queued behind it — clicking
+     * twice must not spend two of the five attempts on the same six digits.
+     */
+    private final BlockingQueue<char[]> typedCodes = new ArrayBlockingQueue<>(1);
+
+    /** The field, the button and the row they sit in — fields so the sign-in thread can show and hide them. */
+    private final PasswordField factorCode = new PasswordField();
+    private final Button submitCode = new Button("Submit code");
+    private final Label factorPrompt = new Label();
+    private final VBox factorBox = new VBox(6, factorPrompt, new HBox(8, factorCode, submitCode));
+
     SignInDialog(Stage owner, ServerEndpoint server, Consumer<String> onSignedIn,
                  Consumer<String> openInBrowser) {
         this.onSignedIn = onSignedIn;
@@ -255,7 +285,14 @@ final class SignInDialog {
         stage.setTitle("Sign in");
         stage.initOwner(owner);
         stage.initModality(Modality.WINDOW_MODAL);
-        stage.setScene(new Scene(root, 620, 460));
+        // 520 AND NOT 460, because the password tab can grow by a row it did not have before: the field and
+        // button that answer a second factor. Growing the window when they appear is what sizeToScene()
+        // asks for where the row is shown, and on a real desktop that is enough — but a stage's size does
+        // not reach the scene under the headless toolkit the checks run on, so a dialog that depended on it
+        // would be right on a screen and clipped in every check, which is the wrong way round for a fault
+        // that draws as half a sentence. The room is reserved here instead, where both agree, and the row
+        // still asks for the window to fit itself.
+        stage.setScene(new Scene(root, 620, 520));
         Theme.applyOnce(stage.getScene());
         stage.setOnHidden(e -> abandoned = true);
     }
@@ -390,10 +427,51 @@ final class SignInDialog {
                 }
             });
         });
+        /*
+         * SAID BEFORE THE CODE IS ASKED FOR, and the loudest thing on the tab.
+         *
+         * <p>This is the tab that reaches the accounts worth probing — a passkey lives in a browser and
+         * nowhere this program can get at — so it is the tab a super administrator is pushed towards,
+         * and it is the one way in whose session CANNOT WRITE. Learning that from a refused write,
+         * after approving in a browser and setting up a run, is learning it at the worst moment.
+         *
+         * <p>The amber wash and not the red one: red is this window's colour for a refusal, and a
+         * read-only session is not a failure — it is what this route grants, every time, by design. The
+         * wash is documented to sit under ink that already has a meaning, which is exactly what is being
+         * asked of it here.
+         *
+         * <p><b>Measured on both washes rather than assumed</b>, as everything in {@link Theme} is: the
+         * ink that lands on it is #BBBBBB over #453613 in the dark theme (6.11:1) and #333333 over
+         * #FBEFCB in the light one (11.02:1), so the loudest paragraph in the dialog is also the one that
+         * clears AA by the widest margin. Sampled off a render, not computed from the constants — the
+         * ink is the theme's, and the style set here deliberately does not name it.
+         */
+        Label readOnly = prose("READ-ONLY. A session approved here can never write. The server registers"
+            + " a device-approved principal as restricted, and every write — client DML, documents, a"
+            + " credential change — is refused at the last point before SQL. To sign in as somebody who"
+            + " can write, use the Password tab.");
+        readOnly.setStyle("-fx-background-color: " + Theme.pendingCell() + "; -fx-font-weight: bold;"
+                          + " -fx-padding: 8; -fx-background-radius: 4;");
+        readOnly.setMaxWidth(Double.MAX_VALUE);
+        // The icon is the LABEL'S graphic rather than a node beside it, so the wash runs behind both and
+        // the block reads as one thing rather than as a picture next to a box.
+        //
+        // A Label centres its graphic against the whole wrapped text block, and setAlignment does not
+        // change that — it places the content within the label's bounds, which here are the content's own
+        // size, so asking for TOP_LEFT moved nothing and only looked like it had. Rendered and left
+        // centred, which is where it belongs beside three lines anyway.
+        //
+        // Icons.info takes Theme.INK, so it follows a theme flip. Measured on the wash it sits on:
+        // #C8C8C8 over #453613 is 7.01:1 dark, #333333 over #FBEFCB is 11.02:1 light.
+        readOnly.setGraphic(Icons.info(16));
+        readOnly.setGraphicTextGap(8);
+        readOnly.setContentDisplay(javafx.scene.control.ContentDisplay.LEFT);
+
         VBox box = new VBox(8,
+            readOnly,
             prose("Nothing is typed here. Open the link, enter the code, and approve it as the person"
-                  + " whose session you want — including an account with a second factor, which no"
-                  + " password in this window could reach."),
+                  + " whose session you want — including an account whose second factor is a passkey,"
+                  + " which no password in this window can reach."),
             new HBox(8, start, copyLink, copyCode),
             link, code, hedge);
         box.setPadding(new Insets(10));
@@ -470,24 +548,72 @@ final class SignInDialog {
             signIn.setDisable(true);
             run(() -> {
                 try (ClientRuntime runtime = KbsCliUiVariablesResolver.connect(endpoint, TIMEOUT_MILLIS)) {
-                    SessionCache.Entry entry =
-                        SignIn.withPassword(name, typed, code, arm, endpoint, TIMEOUT_MILLIS);
-                    store(slotName, entry);
+                    // The three steps SignIn.withPassword cannot take for us, because the middle one needs a
+                    // window: sign in, see what is still owed, and only then confirm the arm and cache. The
+                    // ending is still SignIn.accept, the same one the browser tab and the terminal reach.
+                    CallerSession session = code
+                        ? CallerSession.signInWithVerificationCode(name, typed, arm, TIMEOUT_MILLIS)
+                        : CallerSession.signIn(name, typed, arm, TIMEOUT_MILLIS);
+                    // The password is spent, and the next thing this may do is ask for a SECOND secret.
+                    // Cleared here rather than only in the finally, so the two are never both in the heap
+                    // while somebody reads six digits off a phone.
+                    Arrays.fill(typed, '\0');
+                    SecondFactorChallenge challenge = session.secondFactorChallenge();
+                    if (challenge != null)
+                        session = answerSecondFactor(challenge, name, arm);
+                    store(slotName, SignIn.accept(session, name, arm, endpoint, TIMEOUT_MILLIS));
                 } catch (Exception failure) {
                     fail(failure);
                 } finally {
                     Arrays.fill(typed, '\0');
-                    Platform.runLater(() -> signIn.setDisable(false));
+                    Platform.runLater(() -> {
+                        signIn.setDisable(false);
+                        hideSecondFactor();
+                    });
                 }
             });
         });
+
+        // Enter submits the code too, for the same reason it submits the password: this is a secret being
+        // typed from a phone against a thirty-second clock. It is NOT a default button — this tab already
+        // has one, and a second would be ambiguous — so the field's own action is used, which fires only
+        // while the field has focus, which is exactly when a code has just been typed into it.
+        factorCode.setOnAction(e -> submitCode.fire());
+        factorCode.setPromptText("6 digits");
+        factorCode.setMaxWidth(140);
+        submitCode.setOnAction(e -> {
+            String digits = factorCode.getText();
+            if (digits == null || digits.isBlank())
+                return;
+            char[] attempt = digits.toCharArray();
+            factorCode.clear();
+            // Dropped rather than queued if a code is already in flight: clicking twice must not spend two
+            // of the five attempts on the same six digits. See typedCodes. Said out loud rather than
+            // swallowed — the field has just emptied itself, and an operator owed an explanation for that
+            // is an operator about to type it again.
+            if (typedCodes.offer(attempt)) {
+                message.setText("Checking that code…");
+            } else {
+                Arrays.fill(attempt, '\0');
+                message.setText("A code is already being checked — wait for that answer before sending"
+                                + " another.");
+            }
+        });
+        // A hidden node that is still managed leaves its gap behind, so the tab would keep a blank strip
+        // where the code will go. Managed follows visible, and both start false.
+        factorBox.managedProperty().bind(factorBox.visibleProperty());
+        factorBox.setVisible(false);
+        factorPrompt.setWrapText(true);
+        factorPrompt.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
 
         VBox box = new VBox(8,
             labelled("Username", username),
             new HBox(8, new VBox(4, secretLabel, secret), new VBox(4, new Label(" "), sendCode)),
             signIn,
-            prose("A second factor cannot be answered here. An account that has one must use the"
-                  + " browser tab; this will fail at the login rather than do something subtle."));
+            factorBox,
+            prose("An account that answers with an authenticator code is asked for one here, on this same"
+                  + " connection — the held login belongs to this attempt and no other. A passkey still"
+                  + " needs the browser tab: no Java client can produce an assertion for one."));
         box.setPadding(new Insets(10));
         return new Tab("Password", box);
     }
@@ -639,6 +765,124 @@ final class SignInDialog {
     }
 
     // ------------------------------------------------------------------ the shared ending
+
+    /**
+     * Completes a login the password alone did not finish, with a code typed into this window.
+     *
+     * <p>Runs on the sign-in thread, inside the connection the password opened, because the server ties the
+     * held login to the run that asked for it. So this parks on {@link #typedCodes} while a person reads
+     * their phone, and every refusal it can tell apart is told apart by key rather than by sentence —
+     * {@link SignIn#isWrongSecondFactorCode} and its neighbour, shared with the terminal precisely because
+     * that rule is easy to get silently wrong.
+     *
+     * <p><b>A passkey is refused here rather than attempted.</b> No Java client can produce an assertion,
+     * and this window has a tab that does not need one.
+     */
+    private CallerSession answerSecondFactor(SecondFactorChallenge challenge, String username, Audience arm)
+            throws InterruptedException {
+        if (!challenge.offersTotp())
+            throw new IllegalStateException(
+                "The password was accepted, and this account must present a second factor that is not a code: "
+                + challenge.methodsText() + ". No Java client can produce a passkey assertion. Use the"
+                + " \"Approve in a browser\" tab instead — the passkey lives there, and the server mints a"
+                + " separate read-only session for what it approves.");
+        // Nothing typed before this login may answer it: a code left in the queue by an attempt that failed
+        // would otherwise be spent against this one, silently, before anybody had looked at their phone.
+        drainCodes();
+        long deadline = System.currentTimeMillis() + challenge.expiresInSeconds() * 1000L;
+        int attempts = challenge.attemptsRemaining();
+        Platform.runLater(() -> {
+            factorBox.setVisible(true);
+            factorPrompt.setText("The password was accepted; nothing has been minted yet. Open the"
+                + " authenticator app for " + username + " and type the current code — " + attempts
+                + " attempt" + (attempts == 1 ? "" : "s") + ", and this login is held for about "
+                + challenge.expiresInSeconds() / 60 + " minutes.");
+            message.setText("Waiting for the authenticator code.");
+            factorCode.requestFocus();
+            // THE DIALOG GROWS, or the paragraph below the row is cut in half.
+            //
+            // Found by rendering it rather than by reasoning: this row appears INSIDE a TabPane, and a
+            // TabPane clips its content rather than compressing it, so two new controls do not push the
+            // window taller — they push the sentence under them past the edge, which draws as a row of
+            // half-letters. The suite's own clipping sweep was green throughout, because it measured the
+            // dialog in the state where this row is hidden, which is every state it could reach before
+            // today. It now sweeps this one too.
+            stage.sizeToScene();
+        });
+        for (int attempt = attempts; attempt >= 1; attempt--) {
+            char[] code = awaitCode(deadline);
+            // Captured BEFORE the call: the gateway mints and pushes within it, so a session can land before
+            // the wait below begins, and a "before" read afterwards would already be the new token.
+            String tokenBefore = CallerSession.currentToken();
+            boolean accepted = false;
+            try {
+                // The code reaches the wire as a String because the credentials record and its serial codec
+                // both require one — the same unavoidable window the password has, and no wider.
+                CallerSession.callWithAudience(new AuthenticateWithTotpCredentials(new String(code)), arm,
+                                               TIMEOUT_MILLIS, "Answering the second factor");
+                accepted = true;
+            } catch (RuntimeException e) {
+                if (SignIn.isSecondFactorAttemptsExhausted(e.getMessage()))
+                    throw new IllegalStateException("That login has no attempts left. The account's codes are"
+                        + " locked for a few minutes; sign in again after that.");
+                if (!SignIn.isWrongSecondFactorCode(e.getMessage()))
+                    throw e;   // a timeout, a transport failure, a server that does not know this credential
+                int left = attempt - 1;
+                Platform.runLater(() -> message.setText("✖ That code was not accepted. A code is good for"
+                    + " about thirty seconds — wait for the next one rather than retyping this one. " + left
+                    + " attempt" + (left == 1 ? "" : "s") + " left."));
+            } finally {
+                // Cleared on every path out, accepted or refused: the window is the length of one call.
+                Arrays.fill(code, '\0');
+            }
+            if (accepted) {
+                // Outside the catch on purpose, so a delivery failure here is reported as itself rather than
+                // being read for a refusal code it will never carry.
+                CallerSession session =
+                    CallerSession.awaitPushedSession(username, arm, TIMEOUT_MILLIS, tokenBefore);
+                if (session == null)
+                    throw new IllegalStateException("The code was accepted but no session arrived. The"
+                        + " gateway pushes it to this run's address, so this is a delivery failure rather"
+                        + " than a refusal — a refused code fails the call with its reason.");
+                return session;
+            }
+        }
+        throw new IllegalStateException("That code was not accepted, and this login has no attempts left."
+                                        + " Sign in again.");
+    }
+
+    /**
+     * Waits for the next code the window hands over, or gives up for a reason worth saying.
+     *
+     * <p>Polls rather than blocking outright so that two things can end the wait besides a code: the
+     * operator closing the dialog, and the held login running out. Without the first, a closed window would
+     * leave this thread parked on a queue nobody will ever post to, holding a connection open behind it.
+     */
+    private char[] awaitCode(long deadline) throws InterruptedException {
+        while (true) {
+            if (abandoned)
+                throw new IllegalStateException("The sign-in was closed before the code was answered.");
+            if (System.currentTimeMillis() > deadline)
+                throw new IllegalStateException("This login was held for as long as the server offered and"
+                    + " has now expired. It starts again from the password.");
+            char[] code = typedCodes.poll(500, TimeUnit.MILLISECONDS);
+            if (code != null)
+                return code;
+        }
+    }
+
+    /** Puts the code row away and leaves nothing typed behind it. */
+    private void hideSecondFactor() {
+        factorBox.setVisible(false);
+        factorCode.clear();
+        drainCodes();
+    }
+
+    /** Empties the queue, wiping anything still in it rather than only dropping the reference. */
+    private void drainCodes() {
+        for (char[] left = typedCodes.poll(); left != null; left = typedCodes.poll())
+            Arrays.fill(left, '\0');
+    }
 
     private void store(String slotName, SessionCache.Entry entry) {
         if (abandoned)

@@ -399,6 +399,18 @@ final class Icons {
      * or that the caller on screen is one the declaration does not judge for this root yet. A gap in
      * the file and a deliberate abstention must not look alike.
      */
+    /**
+     * The letter i in a circle: lucide's "info", the same circle the two above draw.
+     *
+     * <p>The dot is a zero-length segment — "h.01" — and not a tiny circle, which is how lucide draws
+     * every dot in this set; it survives scaling because the stroke cap rounds it, so the glyph does not
+     * need a second shape for one pixel.
+     */
+    private static final String[] CIRCLE_INFO = {
+        "M22 12 a10 10 0 1 1 -20 0 a10 10 0 1 1 20 0",
+        "M12 16v-4",
+        "M12 8h.01"};
+
     private static final String[] CIRCLE_MINUS = {
         "M22 12 a10 10 0 1 1 -20 0 a10 10 0 1 1 20 0",
         "M8 12h8"};
@@ -661,6 +673,17 @@ final class Icons {
      */
     static Node help(double size) {
         return icon(size, false, CIRCLE_HELP);
+    }
+
+    /**
+     * The i in a circle: a standing fact about what you are looking at, not a verdict on it.
+     *
+     * <p>Takes {@link Theme#INK} like the other chrome icons rather than an ink of its own, for the
+     * reason spelled out on {@link #help}: a colour passed in here would be frozen at the moment it was
+     * read, and would keep the light theme's ink on a dark panel after a flip.
+     */
+    static Node info(double size) {
+        return icon(size, false, CIRCLE_INFO);
     }
 
     /** No row in the declaration at all. */

@@ -1,5 +1,7 @@
 package org.kadampabookings.kbs.cli;
 
+import org.kadampabookings.kbs.cli.readscope.Endpoints;
+
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -221,6 +223,27 @@ public final class OptionSurfaceCheck {
         // would read like a guard and catch nothing.
         check("the two caller flags still contradict each other",
               sweepRefuses("--anonymous-only", "--signed-in-only").contains("contradict"));
+
+        section("The words 'call' needs come from the endpoint, not a number written beside it");
+        // THE FAULT THIS CLASS EXISTS FOR, in the positional words rather than the options: the usage
+        // message, the arity and Endpoints' argument list all had to agree and nothing made them. The
+        // arity read `cart ? 3 : 2`, right only while every endpoint but one took exactly one value.
+        check("an endpoint that takes nothing needs its name and nothing else",
+              KbsCli.wordsExpectedFor(Endpoints.ENTRY_GUARD_PROBE) == 1);
+        check("one that takes a value needs the value too",
+              KbsCli.wordsExpectedFor(Endpoints.CLAIMABLE_BOOKINGS) == 2
+              && KbsCli.wordsExpectedFor(Endpoints.PUSH_SUBSCRIPTION_ID) == 2
+              && KbsCli.wordsExpectedFor(Endpoints.LIVESTREAM_COUNTS) == 2);
+        check("the cart asks for three, because its uuid is prompted and its flag is not offered",
+              KbsCli.wordsExpectedFor(Endpoints.CART_PENDING_BOOKINGS) == 3);
+        // Being DERIVED is the property, not the three numbers above: this fails if anyone writes the
+        // count beside the endpoint again, whatever number they choose.
+        boolean derived = true;
+        for (Endpoints.Endpoint endpoint : Endpoints.ENDPOINTS)
+            if (endpoint != Endpoints.CART_PENDING_BOOKINGS
+                && KbsCli.wordsExpectedFor(endpoint) != 1 + Endpoints.argumentsOf(endpoint).size())
+                derived = false;
+        check("and every other endpoint's count is its argument list's, plus the name", derived);
 
         System.out.println("OptionSurfaceCheck: " + pass + " passed, " + fail + " failed");
         System.exit(fail == 0 ? 0 : 1);
