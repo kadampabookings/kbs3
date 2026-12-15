@@ -37,6 +37,7 @@ import org.kadampabookings.kbs.cli.analyze.DqlAnalyze;
 import dev.webfx.stack.db.query.cli.BusCallRunner;
 import org.kadampabookings.kbs.cli.readscope.ColumnRules;
 import org.kadampabookings.kbs.cli.readscope.CallCommand;
+import org.kadampabookings.kbs.cli.readscope.HttpRouteDiff;
 import org.kadampabookings.kbs.cli.readscope.HttpRoutes;
 import org.kadampabookings.kbs.cli.readscope.Endpoints;
 import org.kadampabookings.kbs.cli.readscope.EntryGuardReport;
@@ -449,6 +450,23 @@ public final class KbsCliUiApplication extends Application {
      */
     private List<HttpRoutes.Route> routes = List.of();
     private String routesProblem;
+
+    /** Asks a running server what it actually registers, and compares that with the rows above. */
+    private Button routesCompare;
+    /** What the last comparison said, or why there is none to show. Never empty. */
+    private Label routesDiff;
+    /** One comparison at a time, as the door's own flag does the same job beside it. */
+    private boolean routesComparing;
+    /**
+     * The last comparison's findings, by the name the route goes by, so the table can mark the rows a
+     * server disagrees about.
+     *
+     * <p>IT CANNOT MARK THEM ALL, and that is the point of the text beside it. A route the server
+     * registers and the catalogue never mentions has NO ROW HERE to colour -- it is precisely the row
+     * that does not exist. Marking what can be marked and leaving the rest to a quiet label would hide
+     * the one finding worth the button.
+     */
+    private java.util.Map<String, HttpRouteDiff.Finding> routeDiffByName = java.util.Map.of();
 
     /** The Endpoints panel's parts: the catalogue, who a run would go out as, and what it found. */
     private TableView<Endpoints.Declared> endpointList;
@@ -1495,6 +1513,11 @@ public final class KbsCliUiApplication extends Application {
                 // caller's verdicts beside another's name, in a column whose whole claim is "for you".
                 forgetDoorAnswer("The caller changed. Ask the door again to see what it decides for"
                                  + " this one.");
+                // AND THE ROUTE COMPARISON, for a reason the door's does not have: the picker chooses
+                // the SERVER as well as the caller, and a table compared against staging says nothing
+                // about production. Red rows left over from the other one would be read as findings.
+                forgetRouteDiff("The caller changed, and with it possibly the server. Compare again to"
+                                + " see what THIS one registers.");
             }
             showCaller();
         });
@@ -5352,7 +5375,22 @@ public final class KbsCliUiApplication extends Application {
         routesOpenOnly.setTooltip(new Tooltip("Only the rows where BOTH are true: nobody has to be"
             + " anybody to send it, and a successful call changes stored data."));
         routesOpenOnly.selectedProperty().addListener((o, was, is) -> showRouteList());
-        HBox filterRow = new HBox(8, routeFilter, routesOpenOnly);
+        // "Compare with the server" TRUNCATED TO "Compare with t…" when this was rendered: the panel
+        // is a side column about 344 points wide, sharing one row with a filter field and a checkbox.
+        // The short word plus a tooltip says more than a long label nobody can read the end of.
+        routesCompare = new Button("Compare");
+        // AND IT STOPS SHRINKING THERE. A short label is not enough on its own: an HBox hands its
+        // children their minimum when the row is narrow, and a Button's minimum is small enough to
+        // reduce even "Compare" to "Com…" -- which is what the panel did at its narrowest. Pinning the
+        // minimum to the preferred width makes the filter field beside it give up the space instead,
+        // which is the right one to lose it: a prompt reads fine half-shown, a verb does not.
+        routesCompare.setMinWidth(javafx.scene.layout.Region.USE_PREF_SIZE);
+        routesCompare.setTooltip(new Tooltip("Asks the running server for the table its router"
+            + " actually holds, and compares it with these rows. The catalogue is held to the SOURCE"
+            + " by CI, which cannot see a route only the deployed server has — a path built from a"
+            + " configuration key, a plugin one environment boots and another does not. This can."));
+        routesCompare.setOnAction(e -> compareRoutesWithServer());
+        HBox filterRow = new HBox(8, routeFilter, routesOpenOnly, routesCompare);
         filterRow.setAlignment(Pos.CENTER_LEFT);
 
         routeList = new TableView<>();
@@ -5362,7 +5400,13 @@ public final class KbsCliUiApplication extends Application {
             // THE PATH TAKES WHAT IS LEFT. Four PayPal routes differ only in their last two
             // segments, so a Route column squeezed to a hundred pixels draws four identical rows --
             // which is what the first photograph of this panel showed.
-            routeColumn("Route", 320, route -> route.path(), route -> Theme.plain()),
+            // THE ROUTE COLUMN IS WHERE A DISAGREEMENT BELONGS, because the disagreement is about the
+            // route's existence, not about who may reach it. The other three columns judge a row the
+            // server has agreed exists; red here says the server and this file do not even agree on
+            // that, which is the more basic fault and the one that makes the rest unreadable.
+            routeColumn("Route", 320, route -> route.path(),
+                        route -> routeDiffByName.containsKey(route.path()) ? Theme.badMark()
+                                 : Theme.plain()),
             routeColumn("Caller", 95, HttpRoutes.Route::caller,
                         // THE COMBINATION, not either half: an open READ is a finding of a different
                         // size, and a webhook with no session is how webhooks work. Red is kept for
@@ -5397,7 +5441,22 @@ public final class KbsCliUiApplication extends Application {
         routesCount.setWrapText(true);
         routesCount.setStyle("-fx-text-fill: " + Theme.muted() + ";");
 
-        VBox body = new VBox(8, title, filterRow, routesSplit, routesCount);
+        routesDiff = new Label();
+        routesDiff.setWrapText(true);
+        routesDiff.setMaxWidth(Double.MAX_VALUE);
+        forgetRouteDiff("Not compared with any server yet. These rows are what the catalogue SAYS;"
+                        + " the button above asks a server what it holds.");
+        // IT ASKS FOR THE HEIGHT ITS WORDS NEED, and the split above gives it up. A VBox hands a child
+        // at the bottom whatever is left after a VGrow sibling has taken everything, which here was
+        // 55 points -- enough for one line of a two-line verdict, with the rest simply not drawn. That
+        // is the same silent truncation as the first version of this label, arriving by a second route:
+        // then the text was too long for the box, now the box was too short for the text. A wrapped
+        // label computes its preferred height from its width, so pinning the minimum to it makes the
+        // SplitPane shrink by those few points instead. It is short now because the findings went to
+        // the result tab; what stays here is a headline and one sentence saying where they went.
+        routesDiff.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
+
+        VBox body = new VBox(8, title, filterRow, routesSplit, routesCount, routesDiff);
         body.setPadding(new Insets(10));
         body.setMinWidth(0);
         VBox.setVgrow(routesSplit, Priority.ALWAYS);
@@ -5412,11 +5471,187 @@ public final class KbsCliUiApplication extends Application {
      * unwrapped tooltip of that length draws as a single line wider than the screen, which is how the
      * one piece of knowledge the row carries becomes unreadable.
      */
-    private static Tooltip routeTooltip(HttpRoutes.Route route) {
-        Tooltip said = new Tooltip(route.module() + "\n\n" + route.summary());
+    private Tooltip routeTooltip(HttpRoutes.Route route) {
+        // WHAT THE SERVER SAID GOES FIRST, when it said anything. A row the deployed server does not
+        // register is describing something that is not there, and a reader who starts with the summary
+        // has already believed a paragraph about it before reaching the correction.
+        HttpRouteDiff.Finding finding = routeDiffByName.get(route.path());
+        Tooltip said = new Tooltip((finding == null ? "" : "✖ " + finding.says() + "\n\n")
+                                   + route.module() + "\n\n" + route.summary());
         said.setWrapText(true);
         said.setMaxWidth(520);
         return said;
+    }
+
+    /**
+     * Drops the last comparison, saying why in the one place a reader looks for it.
+     *
+     * <p>Called wherever the answer could have gone stale without being wrong on screen: a different
+     * caller, a different server. A verdict left beside rows it was not computed against is worse than
+     * no verdict, because it still reads as one -- the same reason the door forgets its own answer when
+     * the picker moves.
+     */
+    private void forgetRouteDiff(String why) {
+        routeDiffByName = java.util.Map.of();
+        if (routesDiff != null) {
+            routesDiff.setText(why);
+            routesDiff.setStyle("-fx-text-fill: " + Theme.muted() + ";");
+        }
+        if (routeList != null)
+            routeList.refresh();
+    }
+
+    /**
+     * Asks a running server for the table its router holds, and compares it with the bundled catalogue.
+     *
+     * <p><b>It calls one address and nothing else.</b> {@code http-routes} reads the live router's own
+     * table and sends no request at any of the routes it names -- most of them accept any method, so
+     * probing them would run their handlers. The comparison happens here, on what comes back.
+     *
+     * <p>The caller is read before the call goes out, for the reason the door's own note gives: the
+     * picker can move while a call is in flight, and the answer belongs to whoever asked.
+     */
+    private void compareRoutesWithServer() {
+        if (routesComparing)
+            return;
+        if (routes.isEmpty()) {
+            forgetRouteDiff("✖ There is nothing to compare: no catalogue rows were read.");
+            return;
+        }
+        Endpoints.CallerKind kind;
+        try {
+            kind = callerKind();
+        } catch (RuntimeException | java.io.IOException noSession) {
+            forgetRouteDiff("✖ " + noSession.getMessage());
+            return;
+        }
+        routesComparing = true;
+        routesCompare.setDisable(true);
+        // READ NOW, not when the reply lands, for the reason the door's own note gives: the picker can
+        // move while the call is in flight, and the answer belongs to whoever asked for it.
+        String askedAs = callerLabelForDoor(kind);
+        forgetRouteDiff(callingAs(kind) + ": asking the server what it registers…");
+        long timeout = timeoutMillis;
+        Thread worker = new Thread(() -> {
+            HttpRouteDiff.Report[] answer = {null};
+            String failure = null;
+            try {
+                asCaller(() -> {
+                    BusCallRunner.Outcome outcome = new BusCallRunner(timeout)
+                        .call(Endpoints.HTTP_ROUTES.address(), null);
+                    if (outcome.refused())
+                        throw new IllegalStateException("The server refused the question: \""
+                                                        + outcome.refusal() + "\"");
+                    answer[0] = HttpRouteDiff.of(outcome.reply());
+                    return null;
+                });
+            } catch (Exception broke) {
+                failure = broke.getMessage() == null ? broke.toString() : broke.getMessage();
+            }
+            String couldNotRun = failure;
+            javafx.application.Platform.runLater(() -> {
+                routesComparing = false;
+                routesCompare.setDisable(false);
+                if (couldNotRun != null) {
+                    forgetRouteDiff("✖ " + couldNotRun);
+                    return;
+                }
+                showRouteDiff(answer[0], askedAs);
+            });
+        }, "kbs-cli-route-diff");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    /** The findings of a comparison, as a result grid reads them. */
+    static final String[] ROUTE_DIFF_COLUMNS = {"finding", "route", "live", "rows", "what it means"};
+
+    /** The column whose mark colours it: every finding is a problem, so every cell here is red. */
+    static final int ROUTE_DIFF_VERDICT_COLUMN = List.of(ROUTE_DIFF_COLUMNS).indexOf("finding");
+
+    /**
+     * Lays the comparison out: the verdict in the panel, the findings in a result tab.
+     *
+     * <h3>Why the findings leave the panel</h3>
+     *
+     * <p>The panel is a side column. Two findings are five wrapped lines in it and twenty would be
+     * fifty, and the first version put them in a label at the bottom that silently cut the second one
+     * off mid-word. A scroll pane stopped the truncation without fixing the real problem: a list of
+     * things to go and read does not belong in the narrowest part of the window while the widest part
+     * says "Nothing run yet."
+     *
+     * <p>So a disagreement lands where every other list of verdicts in this window lands — a result
+     * tab, with the sweep's own machinery: a marked column, Copy, a tab that can be pinned and set
+     * beside the next one. The panel keeps the headline, because the counts are what the button was
+     * pressed for and they belong next to the rows they are about.
+     *
+     * <p><b>AGREEMENT OPENS NO TAB.</b> A green one-liner in the panel is the whole answer, and a tab
+     * holding an empty grid would be a result to close rather than a result to read.
+     */
+    private void showRouteDiff(HttpRouteDiff.Report report, String askedAs) {
+        java.util.Map<String, HttpRouteDiff.Finding> byName = new java.util.HashMap<>();
+        for (HttpRouteDiff.Finding finding : report.findings())
+            byName.put(finding.name(), finding);
+        routeDiffByName = java.util.Map.copyOf(byName);
+        // THE RED VERDICT BELONGS TO THE RESULT STATUS, not to this panel, which is how every other
+        // run in this window reports one: describe() puts it on the bar, the bar follows the tab, and
+        // styleStatus() reddens it off the mark it already starts with. A red slab here as well would
+        // say the same thing twice, a foot apart, on a screen that shows both at once -- and the panel
+        // would be shouting about a list it is not holding. What is left here is the panel's own job:
+        // where the findings went, so the marked rows below have an explanation beside them.
+        routesDiff.setText(report.agrees()
+            ? report.headline()
+            : "Compared as " + askedAs + ": " + report.findings().size()
+              + (report.findings().size() == 1 ? " disagreement, listed" : " disagreements, listed")
+              + " in the result tab, where the rows can be copied and kept.");
+        routesDiff.setStyle(report.agrees()
+            // THE GREEN STAYS HERE, and that asymmetry is deliberate rather than an oversight. An
+            // agreement has nothing to list, so it opens no tab -- and with no tab there is no status
+            // bar of its own to carry it. The panel is the only place it can live.
+            ? "-fx-background-color: " + Theme.successBackground() + "; -fx-padding: 8;"
+              + " -fx-background-radius: 4;"
+            : "-fx-text-fill: " + Theme.muted() + ";");
+        routeList.refresh();
+        if (!report.agrees())
+            landRouteDiff(report, askedAs);
+    }
+
+    /** Puts the findings in a result tab, the way every other run of this window puts its verdicts. */
+    private void landRouteDiff(HttpRouteDiff.Report report, String askedAs) {
+        List<String[]> rows = new ArrayList<>();
+        for (HttpRouteDiff.Finding finding : report.findings())
+            rows.add(new String[] {
+                PROBLEM_MARK + " " + switch (finding.kind()) {
+                    case UNDECLARED -> "live, not declared";
+                    case NOT_REGISTERED -> "declared, not registered";
+                    case ABSENT_BUT_LIVE -> "declared absent, but live";
+                },
+                finding.name(),
+                // A COUNT OF ZERO IS WRITTEN, not left blank: "the server registers this none times"
+                // is the finding for a NOT_REGISTERED row, and an empty cell reads as unmeasured.
+                String.valueOf(finding.liveCount()),
+                String.valueOf(finding.declaredRows()),
+                finding.says()});
+        ResultView view = targetView(false);
+        view.statement = "http-routes — the table this server's router actually holds, compared with "
+            + HttpRoutes.CATALOGUE + " as it is built into this tool, asked as " + askedAs
+            + "\n\nNothing was sent at any of the routes named below: the server read its own router"
+            + " and answered. " + report.headline();
+        view.statementIsExecutable = false;
+        view.origin = ResultOrigin.NONE;
+        view.originLive = false;
+        view.showStatement(showStatement.isSelected());
+        String tally = rows.size() + (rows.size() == 1 ? " disagreement" : " disagreements");
+        // IN FRONT BEFORE THE VERDICT IS WRITTEN: describe() only reaches the bar when its view is the
+        // one showing, so a tab landed behind another would set a message nobody would see until they
+        // clicked -- and the bar would meanwhile be saying whatever it said last, which in the first
+        // run of this was a sign-in notice sitting under a table of findings.
+        results.getSelectionModel().select(view.tab);
+        show(view, new Result(ROUTE_DIFF_COLUMNS, rows, tally, ROUTE_DIFF_VERDICT_COLUMN));
+        settled(view, "http-routes", tally);
+        // AFTER settled(), which writes its own tally to the bar. The verdict is the thing worth
+        // reading, and it goes on last for the same reason the sweep's does.
+        describe(view, report.headline());
     }
 
     /** One column of the route table, in the ink its own answer deserves. */

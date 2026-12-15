@@ -4,6 +4,7 @@ import javafx.scene.control.*;
 import javafx.scene.paint.Color;
 import javafx.scene.text.Text;
 import javafx.scene.text.TextFlow;
+import org.kadampabookings.kbs.cli.readscope.HttpRouteDiff;
 import org.kadampabookings.kbs.cli.readscope.HttpRoutes;
 
 import javafx.stage.Stage;
@@ -255,6 +256,161 @@ public class RoutesPanelCheck {
               "the resource is not there".equals(
                   WindowCheckSupport.call(app, "problemWords",
                                           new IllegalStateException("the resource is not there"))));
+
+        section("Compared with a server that registers something else");
+        // The fabricated rows again, and a live table that disagrees with them twice: one declared
+        // route the server does not register, and one the server serves that no row names.
+        install(CATALOGUE);
+        List<HttpRoutes.Route> declared = HttpRoutes.parse(CATALOGUE);
+        List<Object> liveTable = new java.util.ArrayList<>();
+        for (HttpRoutes.Route route : declared)
+            if (!"/rest/images/delete".equals(route.path()))
+                liveTable.add(liveRow(route.path()));
+        liveTable.add(liveRow("/rest/secret/backdoor"));
+        WindowCheckSupport.call(app, "showRouteDiff",
+                                HttpRouteDiff.compare(liveTable, declared), "super");
+        settle();
+        String verdict = diffText();
+        // THE RED VERDICT IS THE RESULT STATUS'S, as it is for every other run in this window. The bar
+        // reddens itself off the mark the message starts with, and it follows the tab, so the verdict
+        // travels with the findings rather than staying behind in a panel that is not holding them.
+        check("the verdict is on the result status: " + clip(statusText()),
+              statusText().startsWith("✖ 2 disagreement(s)"));
+        check("and it carries the counts, so 'disagrees' cannot mean 'compared nothing'",
+              statusText().contains("name(s) live"));
+        check("the panel does not shout the same thing a foot away",
+              !verdict.startsWith("✖"));
+        check("what the panel says is where the findings went, beside the rows it marked",
+              verdict.contains("result tab"));
+        check("and who it was compared as", verdict.contains("super"));
+        // THE PANEL IS A SIDE COLUMN. Two findings are five wrapped lines in it and twenty would be
+        // fifty; an earlier version put them here and cut the second one off mid-word.
+        check("the findings themselves are NOT crammed into the panel",
+              !verdict.contains("the server registers it and no catalogue row names it"));
+
+        section("The findings land in a result tab, as every other run's verdicts do");
+        List<String[]> landed = resultRows();
+        check("two rows, one per finding", landed.size() == 2);
+        check("each is marked, so the column is coloured as a problem",
+              landed.stream().allMatch(row -> row[0].startsWith("✖")));
+        check("the route the server serves and no row declares is one of them",
+              landed.stream().anyMatch(row -> "/rest/secret/backdoor".equals(row[1])));
+        check("the row the server does not register is the other",
+              landed.stream().anyMatch(row -> "/rest/images/delete".equals(row[1])));
+        // A COUNT OF ZERO IS WRITTEN. "Live 0" is the finding for a declared-but-unregistered route,
+        // and a blank cell there reads as something nobody measured.
+        check("a route the server does not register says live 0, rather than leaving it blank",
+              landed.stream().anyMatch(row -> "/rest/images/delete".equals(row[1])
+                                              && "0".equals(row[2])));
+        check("the tab's statement says what was compared and against what",
+              statementOf().contains(HttpRoutes.CATALOGUE));
+        check("and that nothing was sent at the routes it names",
+              statementOf().contains("Nothing was sent"));
+        check("and who asked", statementOf().contains("super"));
+        // THE ROW THAT CANNOT BE MARKED IS THE DANGEROUS ONE: an undeclared route has no row in the
+        // catalogue table to colour, so the grid is the only place it can be seen at all.
+        check("the undeclared route is not in the catalogue table",
+              !paths().contains("/rest/secret/backdoor"));
+
+        section("The table marks the row it can, in the column the disagreement is about");
+        check("the row the server does not register is marked",
+              Theme.badMark().equals(ink("Route", "/rest/images/delete")));
+        check("a row the server agreed exists is not marked",
+              Theme.plain().equals(ink("Route", "/health")));
+        // The other columns keep judging what they judged: an open write is still an open write.
+        check("the open-write mark is untouched by the comparison",
+              Theme.badMark().equals(callerInk("/rest/images/upload")));
+        check("the disagreement is first in that row's tooltip, before the summary it contradicts",
+              rowTooltip("/rest/images/delete").startsWith("✖ the catalogue describes it as deployed"));
+
+        section("A comparison that could have gone stale is dropped, not left to be read as current");
+        WindowCheckSupport.call(app, "forgetRouteDiff", "The caller changed.");
+        settle();
+        check("the words say why: " + clip(diffText()), "The caller changed.".equals(diffText()));
+        check("and the mark goes with them", Theme.plain().equals(ink("Route", "/rest/images/delete")));
+        check("so does the tooltip's correction",
+              !rowTooltip("/rest/images/delete").startsWith("✖"));
+
+        section("And when the two agree it says so, rather than saying nothing");
+        List<Object> matching = new java.util.ArrayList<>();
+        for (HttpRoutes.Route route : declared)
+            matching.add(liveRow(route.path()));
+        int tabsBefore = tabCount();
+        WindowCheckSupport.call(app, "showRouteDiff",
+                                HttpRouteDiff.compare(matching, declared), "super");
+        settle();
+        // AND THE GREEN STAYS IN THE PANEL, because an agreement opens no tab and so has no status bar
+        // of its own to go to. The asymmetry is the point: each verdict is in the only place it has.
+        check("it says they agree: " + clip(diffText()), diffText().startsWith("✓ the live router"));
+        check("and opens no further tab", tabCount() == tabsBefore);
+        // THE COUNT ALONE WOULD NOT CATCH IT, which a mutation proved: targetView REUSES the tab in
+        // front unless it is pinned, so landing an agreement would fill the existing tab rather than
+        // add one and the count would not move. What it would do is replace two findings with an
+        // empty grid -- a result to close, where a moment ago there was one to read. So the rows are
+        // what this asserts.
+        check("and does not replace the findings already in the tab with an empty grid",
+              resultRows().size() == 2);
+        check("nor does it send the reader looking for one", !diffText().contains("result tab"));
+        check("it says how many were compared, so 'agreed' cannot mean 'compared nothing'",
+              diffText().contains("name(s) live"));
+        check("nothing is marked", Theme.plain().equals(ink("Route", "/rest/images/delete")));
+    }
+
+    /**
+     * One row of a live route table, named the way the server names it.
+     *
+     * <p>{@code (global)} goes back to a row carrying NEITHER a path nor a regex, which is what the
+     * catalogue's notation stands for and what a Vert.x {@code route()} actually is. Writing it
+     * through as a literal path would make the check agree with a bug that spelled it that way.
+     */
+    private static java.util.Map<String, Object> liveRow(String name) {
+        java.util.Map<String, Object> row = new java.util.HashMap<>();
+        if ("(global)".equals(name))
+            row.put("shape", "all");
+        else if (name.startsWith("(regex ")) {
+            row.put("regex", name.substring(7, name.length() - 1));
+            row.put("shape", "regex");
+        } else {
+            row.put("path", name);
+            row.put("shape", "exact");
+        }
+        return row;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<String[]> resultRows() throws Exception {
+        javafx.scene.control.TabPane tabs =
+            (javafx.scene.control.TabPane) field(app, "results");
+        Object view = tabs.getSelectionModel().getSelectedItem().getUserData();
+        TableView<String[]> grid = (TableView<String[]>) WindowCheckSupport.field(view, "table");
+        return List.copyOf(grid.getItems());
+    }
+
+    private static String statementOf() throws Exception {
+        javafx.scene.control.TabPane tabs =
+            (javafx.scene.control.TabPane) field(app, "results");
+        Object view = tabs.getSelectionModel().getSelectedItem().getUserData();
+        return String.valueOf(WindowCheckSupport.field(view, "statement"));
+    }
+
+    private static int tabCount() throws Exception {
+        return ((javafx.scene.control.TabPane) field(app, "results")).getTabs().size();
+    }
+
+    private static String statusText() throws Exception {
+        return ((Label) field(app, "status")).getText();
+    }
+
+    private static String diffText() throws Exception {
+        return ((Label) field(app, "routesDiff")).getText();
+    }
+
+    private static String rowTooltip(String path) throws Exception {
+        for (javafx.scene.Node node : table().lookupAll(".table-row-cell"))
+            if (node instanceof TableRow<?> row && row.getItem() != null
+                && path.equals(((HttpRoutes.Route) row.getItem()).path()))
+                return row.getTooltip() == null ? "" : row.getTooltip().getText();
+        throw new IllegalStateException("no rendered row for " + path);
     }
 
     /** What the count line says when hovered: where to edit, and that this copy ages. */
@@ -301,6 +457,11 @@ public class RoutesPanelCheck {
      * not applied looks exactly like no colour at all.
      */
     private static Color callerInk(String path) throws Exception {
+        return ink("Caller", path);
+    }
+
+    /** The ink of a named column's cell in a named row, read off what was actually drawn. */
+    private static Color ink(String column, String path) throws Exception {
         TableView<HttpRoutes.Route> list = table();
         for (javafx.scene.Node node : list.lookupAll(".table-row-cell")) {
             if (!(node instanceof TableRow<?> row) || row.getItem() == null)
@@ -310,9 +471,9 @@ public class RoutesPanelCheck {
             for (javafx.scene.Node inside : row.lookupAll(".table-cell"))
                 if (inside instanceof TableCell<?, ?> cell
                     && cell.getTableColumn() != null
-                    && "Caller".equals(cell.getTableColumn().getText()))
+                    && column.equals(cell.getTableColumn().getText()))
                     return (Color) cell.getTextFill();
         }
-        throw new IllegalStateException("no rendered Caller cell for " + path);
+        throw new IllegalStateException("no rendered " + column + " cell for " + path);
     }
 }

@@ -112,13 +112,24 @@ public final class HttpRouteDiff {
          * before it reaches here, so the counts are a second statement of the same guarantee rather
          * than the only one.
          */
+        /**
+         * The one line that says whether they agree and how much was compared.
+         *
+         * <p>Its own method because two callers want it without the findings: the window puts the
+         * findings in a result grid and keeps this in the panel, and a caller reaching for
+         * {@code lines().get(0)} would be depending on an ordering nothing promises.
+         */
+        public String headline() {
+            return (agrees() ? "✓ the live router and the catalogue agree"
+                             : "✖ " + findings.size() + " disagreement(s) between the live router"
+                               + " and the catalogue")
+                   + ": " + liveNames + " name(s) live, " + declared + " declared deployed, "
+                   + absent + " declared absent.";
+        }
+
         public List<String> lines() {
             List<String> lines = new ArrayList<>();
-            lines.add((agrees() ? "✓ the live router and the catalogue agree"
-                                : "✖ " + findings.size() + " disagreement(s) between the live router"
-                                  + " and the catalogue")
-                      + ": " + liveNames + " name(s) live, " + declared + " declared deployed, "
-                      + absent + " declared absent.");
+            lines.add(headline());
             for (Finding finding : findings) {
                 lines.add("  " + switch (finding.kind()) {
                     case UNDECLARED -> "LIVE BUT NOT DECLARED";
