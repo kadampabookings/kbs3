@@ -105,9 +105,51 @@ public final class Endpoints {
         "what the bus entry guard would decide for THIS caller on every declared address, without"
         + " calling any of them. Takes nothing. Answers about the door, which is not an authorization");
 
+    /**
+     * Mirrors {@code HttpRouteBus.LIST_ADDRESS} in the webfx-stack HTTP plugin. Like the entry-guard
+     * probe it has no endpoint class in modality-fork: the plugin registers it as its own
+     * {@code BusCallEndpoint} service.
+     *
+     * <p><b>Behind a door no other endpoint here uses.</b> Both route operations go through
+     * {@code MonitorAccess.whenReadOnly}: a platform super administrator on a verified back-office
+     * session, with NO second factor asked and restricted principals NOT refused. That last pair is
+     * the only reason this tool can reach them at all -- a device-login session carries
+     * {@code DEVICE_APPROVAL} alone and can never answer a factor, and it is restricted besides. The
+     * nine /monitor addresses keep the strict door.
+     *
+     * <p><b>The catalogue says {@code bo}, and the door is narrower.</b> Its vocabulary stops there,
+     * as it already does for the /monitor rows, so an endpoints run will show these two as admitted
+     * for any back-office caller the server then refuses. That gap is declared, not an error.
+     */
+    public static final Endpoint HTTP_ROUTES = new Endpoint("http-routes",
+        "service/http/listRoutes",
+        "every route the HTTP router offers, in match order. Takes nothing. Platform super"
+        + " administrators only, on a back-office session");
+
+    /**
+     * Mirrors {@code HttpRouteBus.PROBE_ADDRESS}. The same door as {@link #HTTP_ROUTES}.
+     *
+     * <p><b>ONE value, not two.</b> The server's {@code words()} splits a lone string found inside
+     * the array, so "POST /health" arrives as a method and a path with no arm of its own needed in
+     * {@link #argumentFor}. A host and an Accept may follow as further words in the same value. That
+     * split was added after this tool's shape was checked against it: the first cut read only a Java
+     * array, and what the bus delivers is an AST array.
+     *
+     * <p><b>It refuses by REPLYING, not by failing.</b> A malformed method, an over-long host or
+     * Accept, and a path that normalisation would change all come back as a successful reply whose
+     * {@code probe} holds {@code refused}. An expectation waiting for a thrown error waits for ever.
+     *
+     * <p>It dispatches nothing -- like the entry-guard probe, and unlike the first four, it is safe
+     * to point at an address that writes.
+     */
+    public static final Endpoint HTTP_ROUTE_PROBE = new Endpoint("http-route-probe",
+        "service/http/probeRoute",
+        "which routes a request would be offered to, and what answers if none does. Argument:"
+        + " \"<METHOD> <path> [host] [accept]\" as ONE quoted value. Dispatches nothing");
+
     public static final List<Endpoint> ENDPOINTS =
         List.of(CLAIMABLE_BOOKINGS, PUSH_SUBSCRIPTION_ID, LIVESTREAM_COUNTS, CART_PENDING_BOOKINGS,
-                ENTRY_GUARD_PROBE);
+                ENTRY_GUARD_PROBE, HTTP_ROUTES, HTTP_ROUTE_PROBE);
 
     // ---------------------------------------------------------------------------------------------------
     // The declared catalogue: every operation the server has, not only the four this tool calls
@@ -204,6 +246,12 @@ public final class Endpoints {
             return List.of(new Argument("Scheduled item id", "the livestream's scheduled item", Kind.TEXT));
         if (endpoint == ENTRY_GUARD_PROBE)
             return List.of();   // takes nothing, and says so here rather than being fallen into
+        if (endpoint == HTTP_ROUTES)
+            return List.of();   // the server ignores any argument; declare nothing rather than rely on that
+        if (endpoint == HTTP_ROUTE_PROBE)
+            return List.of(new Argument("Request",
+                                        "\"<METHOD> <path> [host] [accept]\" -- one value, split server-side",
+                                        Kind.TEXT));
         // EVERY ALLOW-LISTED ENDPOINT IS NAMED ABOVE. This used to end in `return List.of()`, which gave an
         // endpoint nobody had declared the same answer as one that genuinely takes nothing -- the payload
         // then built as null and the call went out argument-less, instead of failing where the omission
@@ -365,10 +413,102 @@ public final class Endpoints {
         return m.find() ? "the reply names '" + m.group() + "'" : null;
     });
 
+    /**
+     * What the two route operations answer, where this tool's three caller kinds cannot tell the
+     * callers apart.
+     *
+     * <p>Their door is {@code MonitorAccess.whenReadOnly}: a PLATFORM SUPER ADMINISTRATOR on a verified
+     * back-office session. That is a property of the account, not of the session kind, so it sits
+     * inside MEMBER beside every ordinary operator. Declaring MEMBER refused would fail on a super
+     * administrator's slot; declaring it answered would fail on everybody else's.
+     *
+     * <p>So both are accepted, and each is judged STRICTLY on its own terms: a refusal must carry the
+     * server's exact sentence, an answer must match the declared shape. What stays ruled out is a THIRD
+     * thing -- another refusal sentence, a half-built reply, a crash -- which is most of what a run is
+     * for. This is weaker than every other expectation here, and says so rather than pretending
+     * otherwise. A caller kind for "super administrator" would be the fix, and it is not one to invent
+     * for two endpoints.
+     */
+    static Expect refusedOrShaped(String sentence, Expect shape) {
+        return new Expect("refused: \"" + sentence + "\" (below the door), or " + shape.description()
+                          + " (a platform super administrator)",
+                          outcome -> outcome.refused()
+                              ? outcome.refusal().contains(sentence) ? null
+                                : "refused, but with another reason: \"" + outcome.refusal() + "\""
+                              : shape.judge(outcome));
+    }
+
     static Expect answered(String description, java.util.function.Function<Object, String> shape) {
         return new Expect("answered: " + description, outcome ->
             outcome.refused() ? "refused: \"" + outcome.refusal() + "\"" : shape.apply(outcome.reply()));
     }
+
+    /** {scope, routes:[{index, shape, path|regex, methods[]}]} — the router's table in match order. */
+    static final Expect ROUTES_SHAPE = answered(
+        "{scope, routes:[{index, shape, path|regex (neither when shape is all), methods[]}]}",
+        reply -> {
+            Map<?, ?> map = asMap(reply);
+            if (map == null)
+                return "expected an object, got " + summarise(reply);
+            if (!(map.get("scope") instanceof String scope) || scope.isBlank())
+                return "no sentence saying what the answer covers";
+            if (!(map.get("routes") instanceof List<?> routes) || routes.isEmpty())
+                return "routes is not a non-empty list";
+            for (Object row : routes) {
+                Map<?, ?> entry = asMap(row);
+                if (entry == null || !entry.containsKey("index") || !entry.containsKey("shape"))
+                    return "a route row is not {index, shape, ...}: " + summarise(row);
+                // A ROUTE IS NAMED BY A PATH OR BY A REGEX, AND A MATCH-ALL ROUTE BY NEITHER. The join
+                // with http-route-catalogue.tsv is on exactly this field, so a row naming itself twice
+                // or not at all would have nothing to join on -- except for shape "all", which really
+                // does carry neither, being the Vert.x route() that matches every request. The first
+                // run of this against a real server failed here, on index 0, "passes on: request log":
+                // the rule was written from the shapes that HAVE a path and never asked what the
+                // catalogue's own (global) rows look like.
+                boolean matchesEverything = "all".equals(entry.get("shape"));
+                boolean named = entry.containsKey("path") != entry.containsKey("regex");
+                if (matchesEverything ? named
+                                      : !named)
+                    return matchesEverything
+                        ? "a match-all route names a path or a regex, which it cannot match on: " + summarise(row)
+                        : "a route row has both a path and a regex, or neither: " + summarise(row);
+                // An EMPTY list means any method, so emptiness is not an error here -- only absence is.
+                if (!(entry.get("methods") instanceof List<?>))
+                    return "a route row's methods is not a list: " + summarise(row);
+            }
+            return null;
+        });
+
+    /** {scope, probe:{method, path, offeredTo[], ifNothingAnswers}} — or a probe that holds {refused}. */
+    static final Expect PROBE_ROUTE_SHAPE = answered(
+        "{scope, probe:{method, path, offeredTo[], ifNothingAnswers}} or {scope, probe:{refused}}",
+        reply -> {
+            Map<?, ?> map = asMap(reply);
+            if (map == null)
+                return "expected an object, got " + summarise(reply);
+            if (!(map.get("scope") instanceof String scope) || scope.isBlank())
+                return "no sentence saying what the answer covers";
+            Map<?, ?> probe = asMap(map.get("probe"));
+            if (probe == null)
+                return "no 'probe' object in the reply";
+            // A PROBE'S REFUSAL ARRIVES AS A SUCCESSFUL REPLY, not as a failure: a malformed method, an
+            // over-long host or Accept, and a path that normalisation would change are all answered.
+            // A judgement that only looked for the full shape would read every one of those as broken.
+            if (probe.containsKey("refused"))
+                return probe.get("refused") instanceof String why && !why.isBlank() ? null
+                    : "the probe refused without saying why";
+            for (String field : List.of("method", "path", "offeredTo", "ifNothingAnswers"))
+                if (!probe.containsKey(field))
+                    return "no '" + field + "' in the probe";
+            if (!(probe.get("offeredTo") instanceof List<?>))
+                return "offeredTo is not a list";
+            // 404 or 405 and nothing else: what is left when no route answers depends on whether a route
+            // that matched the path but not the method came after the last one offered.
+            if (!(probe.get("ifNothingAnswers") instanceof Number code)
+                || (code.intValue() != 404 && code.intValue() != 405))
+                return "ifNothingAnswers is neither 404 nor 405: " + summarise(probe.get("ifNothingAnswers"));
+            return null;
+        });
 
     // ---------------------------------------------------------------------------------------------------
     // Checks
@@ -488,7 +628,16 @@ public final class Endpoints {
         new EndpointCheck("entry-guard-probe", ENTRY_GUARD_PROBE,
             "the door's verdict on every declared address, to any caller, with no back-office rows and no"
             + " outcome that reads as permission -- and nothing dispatched to any of them",
-            () -> null, everyone(PROBE_SHAPE)));
+            () -> null, everyone(PROBE_SHAPE)),
+        new EndpointCheck("http-routes", HTTP_ROUTES,
+            "the router's own table to a platform super administrator, every row named by a path or by a"
+            + " regex -- and the door's refusal to everyone else, in the server's exact words",
+            () -> null, everyone(refusedOrShaped(NOT_AVAILABLE, ROUTES_SHAPE))),
+        new EndpointCheck("http-route-probe", HTTP_ROUTE_PROBE,
+            "which routes GET /health would be offered to and what answers if none does, with no request"
+            + " sent -- or the door's refusal, and a dispatch in neither case",
+            () -> new Object[] { "GET /health" },
+            everyone(refusedOrShaped(NOT_AVAILABLE, PROBE_ROUTE_SHAPE))));
 
     public static List<EndpointCheck> checks() {
         return CHECKS;

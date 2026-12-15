@@ -103,8 +103,8 @@ public final class EndpointCatalogueCheck {
             names.add(e.name());
             addresses.add(e.address());
         }
-        check("five endpoints, names and addresses unique",
-              Endpoints.ENDPOINTS.size() == 5 && names.size() == 5 && addresses.size() == 5);
+        check("seven endpoints, names and addresses unique",
+              Endpoints.ENDPOINTS.size() == 7 && names.size() == 7 && addresses.size() == 7);
         check("byName finds each, and nothing else", Endpoints.ENDPOINTS.stream().allMatch(e -> Endpoints.byName(e.name()) == e)
               && Endpoints.byName(Endpoints.CLAIMABLE_BOOKINGS.address()) == null
               && Endpoints.byName("modality/service/document/submitDocumentChanges") == null);
