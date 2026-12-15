@@ -5199,11 +5199,16 @@ public final class KbsCliUiApplication extends Application {
      * <h3>What it does NOT do</h3>
      *
      * <p>It sends nothing. The endpoints panel can call four operations; this one calls none. The
-     * reason is in the catalogue itself: fourteen rows write, and the method does not say which --
-     * {@code GET /rest/videos/status} inserts a Media row and publishes a scheduled item, and the
-     * PayPal cancel route takes any method, needs no session and flips a payment to unpaid. A sweep
-     * that "only sent GETs" would corrupt data on its first run. Probing can be added, over an
-     * explicit allow-list like {@link Endpoints#ENDPOINTS}, once there is one.
+     * reason is in the catalogue itself: fifteen rows change something, and the method does not say
+     * which. TWELVE OF THOSE FIFTEEN ARE REGISTERED FOR {@code any} METHOD, which includes GET -- so
+     * a sweep that "only sent GETs" would still reach them. The PayPal cancel route is one: any
+     * method, no session, and a successful call flips a payment to unpaid. Until the ten
+     * {@code /rest/videos/*} routes moved onto the bus there was a blunter example still,
+     * {@code GET /rest/videos/status}, which inserted a Media row and published a scheduled item
+     * under a verb that reads; it is gone, and the catalogue now has no GET row that writes at all.
+     * That makes the point narrower to state and no weaker to act on, because {@code any} is where
+     * the danger actually lives. Probing can be added, over an explicit allow-list like
+     * {@link Endpoints#ENDPOINTS}, once there is one.
      */
     private javafx.scene.Node buildRoutesPanel() {
         Label title = new Label("The HTTP routes this server registers: who may reach each one,"
