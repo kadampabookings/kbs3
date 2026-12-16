@@ -53,14 +53,23 @@ import one.modality.crm.shared.services.authn.RequestDeviceLoginCredentials;
  * <h3>Each way, and what it costs</h3>
  *
  * <ul>
- *   <li><b>Approve in a browser</b> — the one to prefer. No password is typed into this window at all:
- *       the operator authenticates where their factor lives, and the server pushes the session here. It
- *       is the only way in for an account with a second factor enrolled.</li>
- *   <li><b>Password</b> — for accounts with no factor, and for staging. It is the weaker path HERE and
- *       deliberately second: a JavaFX {@link PasswordField} hands back an immutable String, so unlike the
- *       terminal's {@code char[]} the password cannot be wiped and lives in the heap until the garbage
- *       collector gets to it. The characters are copied into a {@code char[]} and that copy IS cleared,
- *       which is worth doing and is not the same as the terminal's guarantee.</li>
+ *   <li><b>Password</b> — FIRST, since 2026-12-16, because it is the one actually used: accounts with no
+ *       second factor, and staging, which is most of what this tool does. The order says what is common,
+ *       not what is safest, and the reason it used to be second did not go away with it: a JavaFX
+ *       {@link PasswordField} hands back an immutable String, so unlike the terminal's {@code char[]} the
+ *       password cannot be wiped and lives in the heap until the garbage collector gets to it. The
+ *       characters are copied into a {@code char[]} and that copy IS cleared, which is worth doing and is
+ *       not the same as the terminal's guarantee. Being first also makes it the tab the dialog OPENS on,
+ *       so this window now opens on the path that can write rather than on the read-only one. It also
+ *       ANSWERS A SECOND FACTOR, which it did not when this list was first written: a TOTP challenge is
+ *       answered here, in the row that appears when a login turns out to owe one.</li>
+ *   <li><b>Approve in a browser</b> — the one to prefer wherever the choice is free. No password is typed
+ *       into this window at all: the operator authenticates where their factor lives, and the server
+ *       pushes the session here. It is the only way in for an account whose second factor is a PASSKEY
+ *       -- not for a second factor as such, which was true before this dialog could answer a TOTP code
+ *       and stayed written here afterwards: no Java client can produce a passkey assertion, which is why
+ *       the password tab refuses that one case and names this tab. The session it mints can never write,
+ *       which its own tab says at length.</li>
  *   <li><b>Guest</b> — a cart uuid, read into a password field because it mints a session and must not sit
  *       in a screenshot or a log. It is the one path in this tool that can cause a write (the server
  *       attaches a booking-access link when the cart has none), which is why it says so on the tab.</li>
@@ -240,7 +249,13 @@ final class SignInDialog {
         // it left this bar for the picker above: "guest" answers "signing in as what", and the tabs answer
         // "with what", which are different questions that shared one control for as long as there were
         // three tabs.
-        TabPane methods = new TabPane(browserTab(), passwordTab());
+        // PASSWORD FIRST, so it is also the tab this opens on: it is the one reached for, and the order
+        // of two tabs is read as which is ordinary rather than which is safest. The browser path remains
+        // the better one where there is a choice, and is the ONLY one for an account with a second
+        // factor -- neither of which a position can convey, so both are said in words on the tabs
+        // themselves. Asserted in SignInDialogCheck, because an order chosen for a reason and recorded
+        // nowhere is an order that comes back the next time these two lines are touched.
+        TabPane methods = new TabPane(passwordTab(), browserTab());
         methods.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
         VBox guest = guestBox();
         VBox methodArea = new VBox();

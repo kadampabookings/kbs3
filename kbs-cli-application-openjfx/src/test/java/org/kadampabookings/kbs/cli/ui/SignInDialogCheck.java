@@ -99,6 +99,13 @@ public final class SignInDialogCheck {
         WindowCheckSupport.run("SignInDialogCheck", SignInDialogCheck::checks);
     }
 
+    /** Every Label under one node, for an assertion about a single tab rather than the whole dialog. */
+    private static List<Label> labelsUnder(javafx.scene.Node node) {
+        List<Label> found = new ArrayList<>();
+        collect(node, found);
+        return found;
+    }
+
     private static void checks() throws Exception {
         Stage owner = new Stage();
         owner.setScene(new javafx.scene.Scene(new javafx.scene.layout.StackPane(), 100, 100));
@@ -108,6 +115,35 @@ public final class SignInDialogCheck {
         Stage stage = (Stage) field(dialog, "stage");
         dialog.show();
         Parent root = stage.getScene().getRoot();
+
+        section("Password is the first tab, and so the one the dialog opens on");
+        // THE ORDER IS A DECISION, not an accident of how the constructor reads. Password went first on
+        // 2026-12-16 because it is the tab actually used -- accounts with no second factor, and staging.
+        // It had been second on purpose, for a reason that still holds (a PasswordField's String cannot
+        // be wiped), so this is a trade and not a correction, and a trade nobody recorded is one that
+        // quietly reverts. Nothing asserted the order before this.
+        TabPane methods = tabsOf(root);   // the house helper, which throws rather than return null
+        check("the dialog offers exactly the two credential methods", methods.getTabs().size() == 2);
+        check("Password is first, where the hand goes",
+              methods.getTabs().get(0).getText().equals("Password"));
+        check("and the browser approval is second, not gone",
+              methods.getTabs().get(1).getText().equals("Approve in a browser"));
+        // THE CONSEQUENCE, stated as its own check because it is the part that is easy to miss: first
+        // means selected, so this window now opens on the method that can write.
+        // BY NAME, NOT BY INDEX. Written as getTabs().get(0) this passed whichever tab was first --
+        // JavaFX selects the first one either way -- so it asserted nothing at all. The reverted-order
+        // probe is what showed it up, by staying green while the order it was meant to pin went back.
+        check("so the dialog opens on Password",
+              "Password".equals(methods.getSelectionModel().getSelectedItem().getText()));
+        // AND THE CAUTION DID NOT MOVE WITH IT. Position cannot say "this one cannot write"; the tab
+        // says so itself, and that sentence is the only thing carrying it now.
+        // FOUND BY NAME for the same reason, and a better one: this caution must hold whatever the order
+        // is, so an assertion that moves when the tabs move is testing the wrong thing.
+        javafx.scene.control.Tab approvalTab = methods.getTabs().stream()
+            .filter(tab -> "Approve in a browser".equals(tab.getText())).findFirst().orElse(null);
+        check("the browser tab still says in words that its session can never write",
+              approvalTab != null && labelsUnder(approvalTab.getContent()).stream()
+                  .anyMatch(l -> l.getText() != null && l.getText().contains("never write")));
 
         section("The rule, over every paragraph the dialog can show");
         // Not "the four I fixed": the walk is the point. A fifth paragraph added next year is covered
