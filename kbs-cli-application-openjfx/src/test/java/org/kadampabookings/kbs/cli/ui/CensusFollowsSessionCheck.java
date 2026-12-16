@@ -80,6 +80,29 @@ public final class CensusFollowsSessionCheck {
         picker.setValue(boAgain);
         check("a hand-picked 'super' survives the list re-reading bo: " + census.getValue(),
               "super".equals(census.getValue()));
+
+        section("Nor does re-listing move the SERVER the operator typed");
+        // THE SAME FAULT AS THE SECTION ABOVE, one control along, and it cost more. refreshSlots runs
+        // every time the picker drops down, and it used to point the header at the selected slot's
+        // server unconditionally -- so an operator who aimed the header at production and then opened
+        // the picker to choose "Sign in..." had that undone before they could choose anything, and
+        // the sign-in dialog named staging. A production password typed into a dialog that says
+        // staging is a production password sent to staging. Reported by Bruno, 2026-12-16.
+        String elsewhere = "wss://kadampabookings.org:443";
+        serverBox.setValue(elsewhere);
+        WindowCheckSupport.call(app, "pointHeaderAtCaller", false, bo);
+        check("the header the operator typed survives the picker being opened: " + serverBox.getValue(),
+              elsewhere.equals(serverBox.getValue()));
+        // AND IT STILL FOLLOWS A REAL SWITCH, which is what the line is for: the startup restore puts
+        // a session back, and the header has to name the server that session belongs to.
+        WindowCheckSupport.call(app, "pointHeaderAtCaller", true, bo);
+        check("but a genuine switch still points it at that session's own server: " + serverBox.getValue(),
+              HOST.equals(serverBox.getValue()));
+        // Anonymous has no server of its own, so it never moves the header either way.
+        serverBox.setValue(elsewhere);
+        WindowCheckSupport.call(app, "pointHeaderAtCaller", true, anonymous);
+        check("and the visitor, who has no server, leaves it alone: " + serverBox.getValue(),
+              elsewhere.equals(serverBox.getValue()));
     }
 
     /** A live slot on the seeded host, wrapped as the window's own private Caller record. */

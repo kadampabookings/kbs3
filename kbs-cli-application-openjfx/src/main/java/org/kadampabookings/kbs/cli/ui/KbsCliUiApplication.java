@@ -12014,8 +12014,7 @@ public final class KbsCliUiApplication extends Application {
         slotPicker.setValue(keep);
         anonymousCaller = keep.anonymous();
         selectedSlot = keep.anonymous() ? null : keep.name();
-        if (!keep.anonymous())
-            serverBox.setValue(keep.identity().server());
+        pointHeaderAtCaller(switched, keep);
         if (switched)
             followCensusCallerWanted();
         // A slot may have lapsed since the last look, which is what this method exists to notice -- so
@@ -12226,6 +12225,30 @@ public final class KbsCliUiApplication extends Application {
      */
     private static final class RowsConsent {
         Boolean answer;
+    }
+
+    /**
+     * Points the header at a caller's own server -- but only when the caller actually CHANGED.
+     *
+     * <p>ONLY ON A SWITCH, because {@link #refreshSlots} runs every time the picker DROPS DOWN, not
+     * only when a session is restored. Unconditionally, it meant that opening the caller list put the
+     * header back to the selected slot's server -- so an operator who pointed the header at
+     * production and then opened the picker to choose "Sign in..." had that choice undone before
+     * they could make it, and the sign-in dialog that followed named staging. Which is the dangerous
+     * direction: a production password typed into a dialog that says staging is a production
+     * password sent to the staging server. Reported by Bruno, 2026-12-16, with the header visibly on
+     * production one screenshot before the dialog said staging.
+     *
+     * <p>THE CENSUS SELECTOR ALREADY HAD THIS FAULT AND THIS FIX -- see "Re-listing the same session
+     * is not a switch" in CensusFollowsSessionCheck. The header is the same shape of state reacting
+     * to the same re-listing, and was the one place still doing it unconditionally.
+     *
+     * <p>A startup restore is a switch ({@code from == null}), so the header still follows the
+     * session that is put back when the window opens.
+     */
+    private void pointHeaderAtCaller(boolean switched, Caller keep) {
+        if (switched && !keep.anonymous())
+            serverBox.setValue(keep.identity().server());
     }
 
     /** What the header names, or null when it names nothing this tool can parse. */
