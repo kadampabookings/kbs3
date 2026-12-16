@@ -134,7 +134,7 @@ public final class EntryGuardReportCheck {
               bo.declaredNotRegistered().isEmpty());
         check("and nothing is registered-not-declared", bo.registeredNotDeclared().isEmpty());
         check("the line says both ways round", bo.lines().stream()
-              .anyMatch(l -> l.startsWith("registry") && l.contains("agrees with the catalogue, both ways")));
+              .anyMatch(l -> l.startsWith("registry") && l.contains("agrees with the catalogue this server loaded, both ways")));
 
         section("Real drift is named, in whichever direction it runs");
         EntryGuardReport missing = EntryGuardReport.of(reply("backoffice", false, anonymous,
