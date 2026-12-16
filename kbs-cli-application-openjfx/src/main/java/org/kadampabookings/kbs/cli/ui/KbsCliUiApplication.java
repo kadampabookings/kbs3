@@ -8907,6 +8907,36 @@ public final class KbsCliUiApplication extends Application {
     }
 
     /**
+     * Dates written and read the one way, for a cell's picker.
+     *
+     * <p>ISO-8601, because that is what {@code DqlEntityEdit} accepts and what the grid draws. The
+     * default converter would use the machine's locale, which puts the day first here and the month
+     * first in another country - two readings of 05/06/2027, and nothing on screen to say which was
+     * meant. Unreadable text answers null rather than throwing: the cell sends what was typed in that
+     * case, so the refusal comes from the one place that refuses values.
+     */
+    private static javafx.util.StringConverter<java.time.LocalDate> isoDates() {
+        return new javafx.util.StringConverter<>() {
+            @Override
+            public String toString(java.time.LocalDate date) {
+                return date == null ? "" : date.toString();
+            }
+
+            @Override
+            public java.time.LocalDate fromString(String text) {
+                String typed = text == null ? "" : text.trim();
+                if (typed.isEmpty())
+                    return null;
+                try {
+                    return java.time.LocalDate.parse(typed);
+                } catch (java.time.DateTimeException notADate) {
+                    return null;
+                }
+            }
+        };
+    }
+
+    /**
      * Writes what was typed into a cell of the grid, and says whether it was taken.
      */
     private boolean applyEdit(ResultView view, Result result, int row, int column, String typed) {
@@ -9530,6 +9560,34 @@ public final class KbsCliUiApplication extends Application {
                     setText(null);
                     setGraphic(box);
                     box.requestFocus();
+                    return;
+                }
+                if (held != null && held.isDate()) {
+                    // A CALENDAR WHERE A DATE IS WANTED, and still a box to type in. The editor takes
+                    // 2026-12-25 and Enter, which is the fast path for somebody who already knows the
+                    // date; the dropdown is for somebody who knows "the Friday before the retreat".
+                    //
+                    // ISO BOTH WAYS, by a converter of this window's own. JavaFX's default converter
+                    // writes the machine's locale -- 25/12/2026 here -- which DqlEntityEdit refuses, so
+                    // a date chosen from the calendar would have come back in a spelling the parser
+                    // behind the cell will not take. One spelling, the one the grid already draws.
+                    javafx.scene.control.DatePicker picker = new javafx.scene.control.DatePicker();
+                    picker.setConverter(isoDates());
+                    picker.getEditor().setText(getText() == null ? "" : getText());
+                    // THE TEXT, not the picked value, is what is sent when there is no value: the
+                    // converter answers null for anything it could not read, and committing that would
+                    // CLEAR the field - silently, for a typo. Sending what was typed lets the session
+                    // refuse it by name in the status bar, which is what every refusal here does.
+                    picker.setOnAction(fired -> commitEdit(picker.getValue() != null
+                        ? picker.getValue().toString() : picker.getEditor().getText()));
+                    picker.setOnKeyPressed(key -> {
+                        if (key.getCode() == javafx.scene.input.KeyCode.ESCAPE)
+                            cancelEdit();
+                    });
+                    setText(null);
+                    setGraphic(picker);
+                    picker.getEditor().selectAll();
+                    picker.getEditor().requestFocus();
                     return;
                 }
                 javafx.scene.control.TextField box = new javafx.scene.control.TextField(
@@ -14727,6 +14785,29 @@ public final class KbsCliUiApplication extends Application {
                     setText(null);
                     setGraphic(flag);
                     flag.requestFocus();
+                    return;
+                }
+                if (twig != null && twig.isDate()) {
+                    // THE SAME CALENDAR THE GRID OPENS, for the same field, so that editing a date here
+                    // and editing one there are the same act.
+                    //
+                    // Its editor IS a text field, so it goes into `typing` and commitEdit below reads
+                    // what was typed exactly as it does for a plain box - including a spelling the
+                    // parser will refuse, which is what puts the reason on the status line instead of
+                    // silently emptying the field.
+                    javafx.scene.control.DatePicker calendar = new javafx.scene.control.DatePicker();
+                    calendar.setConverter(isoDates());
+                    calendar.getEditor().setText(getText() == null ? "" : getText());
+                    calendar.setOnAction(fired -> commitEdit(getItem()));
+                    calendar.setOnKeyPressed(key -> {
+                        if (key.getCode() == javafx.scene.input.KeyCode.ESCAPE)
+                            cancelEdit();
+                    });
+                    typing = calendar.getEditor();
+                    setText(null);
+                    setGraphic(calendar);
+                    calendar.getEditor().selectAll();
+                    calendar.getEditor().requestFocus();
                     return;
                 }
                 javafx.scene.control.TextField box = new javafx.scene.control.TextField(
