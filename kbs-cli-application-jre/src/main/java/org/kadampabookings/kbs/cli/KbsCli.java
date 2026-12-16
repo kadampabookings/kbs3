@@ -3523,6 +3523,11 @@ public final class KbsCli {
      * <p>Only a trailing option is matched, because that is where one actually gets typed, and only the
      * names this tool knows — so {@code select 1 -- a note} stays a statement with a comment in it, as SQL
      * says it is.
+     *
+     * <p>That sentence was ahead of the language until December 2026: this method let the comment
+     * through and the server then refused the statement, because {@code --} lexed as two minus signs.
+     * The {@code .flex} has since learned it, on the same terms this method already used — a space
+     * after the marker makes it a comment, {@code --count} with none makes it an option.
      */
     static String optionSwallowedByStatement(String line) {
         String[] words = line.strip().split("\\s+");

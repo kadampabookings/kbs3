@@ -66,8 +66,9 @@ public final class HttpRoutes {
      *                 registration site -- the row count sits between the two, and equals neither.
      *                 A path gains a row when a second site registers it; a single site emits TWO
      *                 rows when it registers a literal prefix in a loop, which
-     *                 {@code ServerDeeplModuleBooter} does for {@code /rest/deepl/translate*} and
-     *                 {@code /rest/deepl/usage*} from one {@code router.route()}. Saying "a row is a
+     *                 {@code ServerDeeplModuleBooter} did for {@code /rest/deepl/translate*} and
+     *                 {@code /rest/deepl/usage*} from one {@code router.route()} until both were
+     *                 deleted on 2026-12-16. Saying "a row is a
      *                 registration site" is therefore wrong in both directions, and it has already
      *                 put a wrong sentence into docs/README.md once. A reader that kept one row per
      *                 path would report a surface smaller than the one that exists -- and the two

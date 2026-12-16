@@ -373,6 +373,42 @@ public class EndpointPanelCheck {
                 noGreen = false;
         check("no cell in the column is painted the open-padlock green", noGreen);
 
+        // THE REGISTRY BLOCK -- the half of the door's answer that says what the server actually
+        // REGISTERED at boot, against the catalogue it loaded. Nothing in this suite asserted it until
+        // 2026-12-16: the reading is EntryGuardReportCheck's, but whether the WINDOW puts it on screen
+        // was covered by nothing, so the panel could have stopped showing the one line that reveals a
+        // declared endpoint which never came up, and every check here would have stayed green.
+        java.util.Map<String, Object> withRegistry = new java.util.LinkedHashMap<>(reply);
+        withRegistry.put("registered", List.of(
+            refusedAddress + " -> one.example.RefusedEndpoint",
+            admittedAddress + " -> one.example.AdmittedEndpoint",
+            "a/nowhere/declared -> one.example.StrangerEndpoint"));
+        withRegistry.put("registeredByOverload", List.of("bus/isCallPending"));
+        call(app, "showDoorAnswer",
+             org.kadampabookings.kbs.cli.readscope.EntryGuardReport.of(withRegistry), "a back office");
+        settle(stage);
+        check("the panel shows the registry, counted by class and by overload",
+              doorText.getText().contains("registry")
+              && doorText.getText().contains("3 by class + 1 by overload"));
+        // THE POINT OF THE WORDING. Read as a repository-against-live diff, this line would say the
+        // working tree agrees with production, which it never claimed and cannot know.
+        check("and names the catalogue it compared against, which is the server's own",
+              doorText.getText().contains("the catalogue this server loaded"));
+        check("a declared address the server never registered is named, not merely counted",
+              doorText.getText().contains("declared, NOT registered: " + belowAddress));
+        check("and so is an address the server registered under no declaration at all",
+              doorText.getText().contains("registered, NOT declared: a/nowhere/declared"));
+
+        // THE OTHER HALF, and the dangerous one: a caller shown no registry must be told it was not
+        // shown one. Silence here reads as agreement -- the panel would look exactly as it does when
+        // the server registered precisely what it declared.
+        call(app, "showDoorAnswer",
+             org.kadampabookings.kbs.cli.readscope.EntryGuardReport.of(reply), "no session at all");
+        settle(stage);
+        check("a caller shown no registry is told so, and is not told anything agrees",
+              doorText.getText().contains("not shown to this caller")
+              && !doorText.getText().contains("agrees with the catalogue"));
+
         // DRIVEN THROUGH THE PICKER, not by calling the method. Calling it directly passed while the
         // line that calls it was deleted from the picker's handler -- every check in this suite still
         // green -- so the method was covered and the thing that invokes it was not. ComboBox fires its

@@ -255,6 +255,21 @@ public final class KbsCliUiApplication extends Application {
     private javafx.scene.Node savedPanel;
 
     /**
+     * The server tabs over each of the two statement lists.
+     *
+     * <p>BY ENVIRONMENT, not by server string. A tab per URL would make one per typo and one per
+     * one-off host, and -- because {@link ServerEnvironment} calls everything it does not recognise
+     * PRODUCTION on purpose -- it would scatter production rows across several tabs, which is the
+     * opposite of setting them apart. Environment is also the distinction the window already draws
+     * by the server box, so these tabs repeat a line operators read rather than inventing a second.
+     */
+    private final javafx.scene.control.TabPane historyServerTabs = new javafx.scene.control.TabPane();
+    private final javafx.scene.control.TabPane savedServerTabs = new javafx.scene.control.TabPane();
+
+    /** True while {@link #syncServerTabs} is rebuilding, so its own selection does not re-enter it. */
+    private boolean syncingServerTabs;
+
+    /**
      * Says which KIND of server everything here would be sent to -- the word beside the server box.
      *
      * <p>A field rather than a local because the word changes: it is the part of the server mark that
@@ -548,7 +563,13 @@ public final class KbsCliUiApplication extends Application {
      */
     private final BooleanProperty anonymousRowsAllowed = new SimpleBooleanProperty();
     /** The app's own name, which the title carries after whoever is signed in. */
-    private static final String WINDOW_TITLE = "KBS read-scope client";
+    /**
+     * What this window is called. NOT "CLI", which is the terminal binary beside it ({@code KbsCli}) and
+     * would collide with the one surface here that genuinely is a command line; and no longer
+     * "read-scope client", which named one panel of several after the DQL editor, the route table, the
+     * endpoint catalogue and the door probe moved in. Renamed 2026-12-16.
+     */
+    private static final String WINDOW_TITLE = "KBS3 workbench";
 
     /**
      * Who the window is asking as, and against which server.
@@ -1440,7 +1461,7 @@ public final class KbsCliUiApplication extends Application {
                 // decides whether picking the row answers a query or asks for a password. The terminal's
                 // slot is marked rather than hidden, for the same reason it always was: this window does
                 // not change it, and an operator with both open should see at a glance whether they agree.
-                return caller.slot().describe();
+                return caller.slot().describe() + elsewhereMark(caller);
             }
             @Override
             public Caller fromString(String string) {
@@ -1819,6 +1840,7 @@ public final class KbsCliUiApplication extends Application {
             restyleChrome();
             statementBox.refreshColours();
             probePreview.refreshColours();
+            repaintServerTabs();
             // The verdict marks are painted by the cell from Theme at RENDER time, so a table already on
             // screen keeps the old theme's red and green over the new background until something causes
             // it to redraw -- and a verdict left in the other theme's red is the one thing on screen that
@@ -3254,6 +3276,45 @@ public final class KbsCliUiApplication extends Application {
      * graphic to two cells silently moves it from the first to the second — the row you are not looking
      * at loses its icon.
      */
+    /**
+     * "  (staging)" for a slot that belongs to a server this window is not the one talking to.
+     *
+     * <p>MARKED RATHER THAN HIDDEN, which is this picker's rule for every row that is unusual --
+     * "(expired)" and "(terminal's)" are the other two, and a slot minted elsewhere is the third case
+     * of the same thing. Hiding was the other option, and it is worse: this list is also how an
+     * operator sees what is cached, so a staging session that vanished the moment production
+     * connected reads as expired or lost, and the answer to that is to sign in to staging again --
+     * which is the opposite of helpful. The slot is perfectly valid; it is THIS PROCESS that is held
+     * to one server.
+     *
+     * <p>ONLY ONCE THE BUS IS CONNECTED, not against whatever the header currently says. The header
+     * is typed into, so marking against it would make rows flicker between states mid-keystroke, and
+     * before a connection a slot on another server is not unusable at all -- signing in to it is
+     * exactly what the picker is for. A pinned endpoint is the one moment the row genuinely cannot be
+     * asked as, which is the moment worth a word.
+     *
+     * <p>The ENVIRONMENT's word when the environments differ, which is the case worth naming and the
+     * one Bruno hit (production connected, a staging slot still listed). Two hosts in the SAME
+     * environment get "another server" instead: "(PRODUCTION)" on a row while connected to a
+     * different production host would be true of the slot and useless about the difference.
+     *
+     * <p>Without it, a slot elsewhere was indistinguishable from a usable one -- Slot.describe() is
+     * name, username, and nothing about the host -- so the only way to find out was to select the row
+     * and read the window title, which is itself truncated at "open a second...". Reported by Bruno,
+     * 2026-12-16.
+     */
+    private String elsewhereMark(Caller caller) {
+        ServerEndpoint held = ClientRuntime.pinnedEndpoint();
+        if (held == null || caller.identity() == null || caller.identity().server() == null)
+            return "";
+        ServerEndpoint slotServer = ServerEndpoint.parse(caller.identity().server());
+        if (slotServer == null || held.equals(slotServer))
+            return "";
+        ServerEnvironment there = ServerEnvironment.of(caller.identity().server());
+        String word = there == ServerEnvironment.of(held.describe()) ? "" : there.label();
+        return "  (" + (word.isEmpty() ? "another server" : word) + ")";
+    }
+
     private ListCell<Caller> callerCell() {
         return new ListCell<>() {
             @Override
@@ -8846,6 +8907,36 @@ public final class KbsCliUiApplication extends Application {
     }
 
     /**
+     * Dates written and read the one way, for a cell's picker.
+     *
+     * <p>ISO-8601, because that is what {@code DqlEntityEdit} accepts and what the grid draws. The
+     * default converter would use the machine's locale, which puts the day first here and the month
+     * first in another country - two readings of 05/06/2027, and nothing on screen to say which was
+     * meant. Unreadable text answers null rather than throwing: the cell sends what was typed in that
+     * case, so the refusal comes from the one place that refuses values.
+     */
+    private static javafx.util.StringConverter<java.time.LocalDate> isoDates() {
+        return new javafx.util.StringConverter<>() {
+            @Override
+            public String toString(java.time.LocalDate date) {
+                return date == null ? "" : date.toString();
+            }
+
+            @Override
+            public java.time.LocalDate fromString(String text) {
+                String typed = text == null ? "" : text.trim();
+                if (typed.isEmpty())
+                    return null;
+                try {
+                    return java.time.LocalDate.parse(typed);
+                } catch (java.time.DateTimeException notADate) {
+                    return null;
+                }
+            }
+        };
+    }
+
+    /**
      * Writes what was typed into a cell of the grid, and says whether it was taken.
      */
     private boolean applyEdit(ResultView view, Result result, int row, int column, String typed) {
@@ -9469,6 +9560,34 @@ public final class KbsCliUiApplication extends Application {
                     setText(null);
                     setGraphic(box);
                     box.requestFocus();
+                    return;
+                }
+                if (held != null && held.isDate()) {
+                    // A CALENDAR WHERE A DATE IS WANTED, and still a box to type in. The editor takes
+                    // 2026-12-25 and Enter, which is the fast path for somebody who already knows the
+                    // date; the dropdown is for somebody who knows "the Friday before the retreat".
+                    //
+                    // ISO BOTH WAYS, by a converter of this window's own. JavaFX's default converter
+                    // writes the machine's locale -- 25/12/2026 here -- which DqlEntityEdit refuses, so
+                    // a date chosen from the calendar would have come back in a spelling the parser
+                    // behind the cell will not take. One spelling, the one the grid already draws.
+                    javafx.scene.control.DatePicker picker = new javafx.scene.control.DatePicker();
+                    picker.setConverter(isoDates());
+                    picker.getEditor().setText(getText() == null ? "" : getText());
+                    // THE TEXT, not the picked value, is what is sent when there is no value: the
+                    // converter answers null for anything it could not read, and committing that would
+                    // CLEAR the field - silently, for a typo. Sending what was typed lets the session
+                    // refuse it by name in the status bar, which is what every refusal here does.
+                    picker.setOnAction(fired -> commitEdit(picker.getValue() != null
+                        ? picker.getValue().toString() : picker.getEditor().getText()));
+                    picker.setOnKeyPressed(key -> {
+                        if (key.getCode() == javafx.scene.input.KeyCode.ESCAPE)
+                            cancelEdit();
+                    });
+                    setText(null);
+                    setGraphic(picker);
+                    picker.getEditor().selectAll();
+                    picker.getEditor().requestFocus();
                     return;
                 }
                 javafx.scene.control.TextField box = new javafx.scene.control.TextField(
@@ -10762,7 +10881,8 @@ public final class KbsCliUiApplication extends Application {
     private record Rows(StatementHistory store, ListView<StatementHistory.Entry> list, Label note,
                         TextField filter, ToggleButton reads, ToggleButton writes,
                         boolean savable, boolean capped, String what,
-                        java.util.function.Supplier<String> about) {
+                        java.util.function.Supplier<String> about,
+                        javafx.scene.control.TabPane servers) {
     }
 
     /**
@@ -10774,15 +10894,15 @@ public final class KbsCliUiApplication extends Application {
      */
     private void buildStatementPanels() {
         historyRows = new Rows(statementHistory, historyList, historyNote, historyFilter,
-                               historyReads, historyWrites, true, true, "history", null);
+                               historyReads, historyWrites, true, true, "history", null, historyServerTabs);
         savedRows = new Rows(savedStatements, savedList, savedNote, savedFilter,
-                             savedReads, savedWrites, false, false, "favourites", null);
+                             savedReads, savedWrites, false, false, "favourites", null, savedServerTabs);
         // The same two files, narrowed to the class the browser has selected. No filter box and no
         // mode buttons: the class is the filter, and the mode is the window's, set in the panels above.
         classHistoryRows = new Rows(statementHistory, classHistoryList, classHistoryNote, null,
-                                    null, null, true, true, "history", this::browsedClass);
+                                    null, null, true, true, "history", this::browsedClass, null);
         classSavedRows = new Rows(savedStatements, classSavedList, classSavedNote, null,
-                                  null, null, false, false, "favourites", this::browsedClass);
+                                  null, null, false, false, "favourites", this::browsedClass, null);
         historyPanel = buildStatementPanel(historyRows);
         savedPanel = buildStatementPanel(savedRows);
         classSavedPanel = buildStatementPanel(classSavedRows);
@@ -10823,6 +10943,12 @@ public final class KbsCliUiApplication extends Application {
             // the one lie this dialog cannot afford -- it is the only irreversible thing in the panel.
             int kept = r.store().load().size();
             int hidden = kept - r.list().getItems().size();
+            // THE SERVER TAB IS A THIRD THING HIDING ROWS, and the one worth naming: this deletes the
+            // file, so Clear pressed on the staging tab takes the production rows with it. A dialog
+            // that listed only the mode and the filter would be inviting exactly that surprise, and
+            // this is the only button in the panel that nothing undoes.
+            long elsewhere = r.servers() == null ? 0 : r.store().load().stream()
+                .filter(row -> ServerEnvironment.of(row.server()) != selectedEnvironment(r)).count();
             if (kept == 0) {
                 status.setText("The " + r.what() + " is empty — there is nothing to clear.");
                 return;
@@ -10833,7 +10959,9 @@ public final class KbsCliUiApplication extends Application {
                 javafx.scene.control.Alert.AlertType.CONFIRMATION,
                 "Forget all " + kept + " statement" + (kept == 1 ? "" : "s") + " in the " + r.what()
                 + (r.capped() ? ", along with the values bound to them?" : "?")
-                + (hidden > 0 ? "\n\nThat includes " + hidden + " the mode or the filter is hiding." : "")
+                + (hidden > 0 ? "\n\nThat includes " + hidden + " this panel is not showing"
+                                + (elsewhere > 0
+                                   ? ", " + elsewhere + " of them on another server." : ".") : "")
                 + "\n\nThis deletes the file. It cannot be undone.",
                 javafx.scene.control.ButtonType.CANCEL, javafx.scene.control.ButtonType.OK);
             confirm.setHeaderText(r.capped() ? "Clear the whole history" : "Clear every favourite");
@@ -10901,7 +11029,150 @@ public final class KbsCliUiApplication extends Application {
         VBox box = new VBox(8, head, r.note(), r.list());
         box.setPadding(new Insets(10));
         box.setMinWidth(0);
-        return box;
+        return r.servers() == null ? box : inServerTabs(r, box);
+    }
+
+    /**
+     * Puts one panel behind a row of server tabs.
+     *
+     * <p>ONE PANEL, MOVED between the tabs, rather than one panel built per tab. The filter you
+     * typed and the mode you are in are the same question on either server, so carrying them across
+     * is what somebody comparing two servers actually wants; rebuilding would reset them at the
+     * moment of comparison. It also means the list, its cell factory and its Clear exist once.
+     *
+     * <p>JavaFX draws only the selected tab's content, so the node is handed to whichever tab is
+     * selected and taken off the one being left.
+     */
+    private javafx.scene.Node inServerTabs(Rows r, javafx.scene.Node panel) {
+        javafx.scene.control.TabPane tabs = r.servers();
+        tabs.setTabClosingPolicy(javafx.scene.control.TabPane.TabClosingPolicy.UNAVAILABLE);
+        tabs.setMinWidth(0);
+        tabs.getSelectionModel().selectedItemProperty().addListener((o, was, is) -> {
+            if (was != null)
+                was.setContent(null);
+            if (is != null)
+                is.setContent(panel);
+            // NOT while syncing: that selection is this rebuild's own, and refreshing from inside a
+            // refresh would rebuild the tabs underneath the loop placing them.
+            if (!syncingServerTabs)
+                refreshRows(r);
+        });
+        return tabs;
+    }
+
+    /** Which kind of server the window is pointed at now. */
+    private ServerEnvironment currentEnvironment() {
+        return ServerEnvironment.of(serverBox == null ? "" : serverBox.getEditor().getText());
+    }
+
+    /** The environment a tab stands for, read from the id rather than the text, which carries a count. */
+    private static ServerEnvironment environmentOfTab(javafx.scene.control.Tab tab) {
+        String id = tab == null ? null : tab.getId();
+        return id == null || !id.startsWith("env-") ? ServerEnvironment.UNKNOWN
+             : ServerEnvironment.valueOf(id.substring("env-".length()));
+    }
+
+    /** The tab a panel is showing, or the server in the box when it has no tabs yet. */
+    private ServerEnvironment selectedEnvironment(Rows r) {
+        if (r.servers() == null)
+            return currentEnvironment();
+        javafx.scene.control.Tab picked = r.servers().getSelectionModel().getSelectedItem();
+        return picked == null ? currentEnvironment() : environmentOfTab(picked);
+    }
+
+    /**
+     * Paints one server tab in that server's own colour.
+     *
+     * <p>Called again when the theme changes: these colours are {@link Theme#serverFrame}'s, which
+     * are picked per theme, and a tab left in the light theme's red over the dark background is the
+     * one thing here it would be worst to misread -- the same reason the result tables are refreshed
+     * from that listener.
+     */
+    private static void paintServerTab(javafx.scene.control.Tab tab, Label word,
+                                       ServerEnvironment environment) {
+        word.setStyle("-fx-text-fill: " + Theme.serverFrame(environment) + "; -fx-font-weight: bold;");
+        tab.setTooltip(new Tooltip(environment == ServerEnvironment.PRODUCTION
+            ? "Statements run against PRODUCTION. Nothing here is anonymised."
+            : "Statements run against " + environmentName(environment) + "."));
+    }
+
+    /** Re-paints both panels' tabs after a theme change, without re-reading either file. */
+    private void repaintServerTabs() {
+        for (javafx.scene.control.TabPane tabs : List.of(historyServerTabs, savedServerTabs))
+            for (javafx.scene.control.Tab tab : tabs.getTabs())
+                if (tab.getGraphic() instanceof Label word)
+                    paintServerTab(tab, word, environmentOfTab(tab));
+    }
+
+    /** The word on a tab. UNKNOWN is the blank server box, which "" would label with nothing. */
+    private static String environmentName(ServerEnvironment environment) {
+        return environment == ServerEnvironment.UNKNOWN ? "no server" : environment.label();
+    }
+
+    /**
+     * Brings one panel's tabs into line with what its file holds.
+     *
+     * <p><b>Counted on what the mode and the filter leave</b>, not on the file. A tab reading
+     * "PRODUCTION · 4" that opens on an empty list because the mode hides all four would be the same
+     * quiet disagreement the note below exists to prevent -- so a tab's number is what clicking it
+     * shows, and the numbers across the tabs add up to what the mode and filter left.
+     *
+     * <p>A tab appears for an environment that has rows, and for the one in the server box even when
+     * it has none, so a fresh run always has somewhere to land. An environment with neither loses its
+     * tab -- including UNKNOWN, which is how a row written with no server would otherwise become
+     * invisible rather than merely unexplained.
+     */
+    private void syncServerTabs(Rows r, List<StatementHistory.Entry> visible) {
+        javafx.scene.control.TabPane tabs = r.servers();
+        if (tabs == null)
+            return;
+        java.util.Map<ServerEnvironment, Integer> counts = new java.util.EnumMap<>(ServerEnvironment.class);
+        for (StatementHistory.Entry each : visible)
+            counts.merge(ServerEnvironment.of(each.server()), 1, Integer::sum);
+        ServerEnvironment here = currentEnvironment(), was = selectedEnvironment(r);
+        List<ServerEnvironment> wanted = new ArrayList<>();
+        for (ServerEnvironment each : ServerEnvironment.values())
+            // A tab for every environment with rows, and for the one in the box so a fresh run has
+            // somewhere to land -- but NOT for an empty box. UNKNOWN is not a server anything ran
+            // against, and keeping a tab for it stole the selection from the rows that do exist:
+            // opening the panel before typing a server showed an empty history, which reads as the
+            // window having failed to record anything. Caught by HistoryPanelCheck.
+            if (counts.getOrDefault(each, 0) > 0
+                || (each == here && here != ServerEnvironment.UNKNOWN))
+                wanted.add(each);
+        if (wanted.isEmpty())
+            wanted.add(here);
+        syncingServerTabs = true;
+        try {
+            tabs.getTabs().removeIf(tab -> !wanted.contains(environmentOfTab(tab)));
+            for (int at = 0; at < wanted.size(); at++) {
+                ServerEnvironment each = wanted.get(at);
+                javafx.scene.control.Tab tab = null;
+                for (javafx.scene.control.Tab existing : tabs.getTabs())
+                    if (environmentOfTab(existing) == each)
+                        tab = existing;
+                if (tab == null) {
+                    tab = new javafx.scene.control.Tab();
+                    tab.setId("env-" + each.name());
+                    tabs.getTabs().add(at, tab);
+                }
+                // THE COLOUR GOES ON A LABEL THIS CODE OWNS, not on the Tab: what a Tab draws its
+                // text with belongs to the skin's .tab-label, which an inline style on the Tab does
+                // not reach. The word stays underneath it -- capitals on PRODUCTION alone -- because
+                // colour is the channel that fails first, on a projector or a colour-blind eye.
+                Label word = tab.getGraphic() instanceof Label had ? had : new Label();
+                word.setText(tabTitle(environmentName(each), counts.getOrDefault(each, 0)));
+                paintServerTab(tab, word, each);
+                tab.setGraphic(word);
+            }
+            ServerEnvironment pick = wanted.contains(was) ? was
+                                   : wanted.contains(here) ? here : wanted.get(0);
+            for (javafx.scene.control.Tab tab : tabs.getTabs())
+                if (environmentOfTab(tab) == pick)
+                    tabs.getSelectionModel().select(tab);
+        } finally {
+            syncingServerTabs = false;
+        }
     }
 
     /** Re-reads the history's file and says how much of it is being kept. */
@@ -11092,12 +11363,28 @@ public final class KbsCliUiApplication extends Application {
         // writes exactly when the History panel does rather than keeping a second opinion.
         boolean writes = r.writes() == null ? layout.statementHistoryShowsWrites()
                                             : r.writes().isSelected();
+        String wanted = r.filter() == null || r.filter().getText() == null ? ""
+                        : r.filter().getText().trim().toLowerCase();
+        // THE WHOLE FILE'S COUNT, taken before the server tab narrows anything. Clear empties the
+        // file, and the note below promises as much by this number -- which a per-server count would
+        // understate, in front of the one button here that cannot be undone.
+        int inFile = entries.size();
+        ServerEnvironment picked = selectedEnvironment(r);
+        if (r.servers() != null) {
+            syncServerTabs(r, entries.stream()
+                .filter(e -> onlyReads(e) != writes)
+                .filter(e -> wanted.isEmpty() || e.statement().toLowerCase().contains(wanted))
+                .toList());
+            // RE-READ after the sync, which moves the selection when the tab that was showing has
+            // stopped existing -- its server having no rows left that the mode and filter keep.
+            picked = selectedEnvironment(r);
+            ServerEnvironment on = picked;
+            entries = entries.stream().filter(e -> ServerEnvironment.of(e.server()) == on).toList();
+        }
         // THE MODE FIRST, then the text. The two modes are separate lists that share a box, so the
         // filter narrows the one you are in and never reaches across into the other.
         List<StatementHistory.Entry> ofMode = entries.stream()
             .filter(e -> onlyReads(e) != writes).toList();
-        String wanted = r.filter() == null || r.filter().getText() == null ? ""
-                        : r.filter().getText().trim().toLowerCase();
         List<StatementHistory.Entry> shown = wanted.isEmpty() ? ofMode
             : ofMode.stream().filter(e -> e.statement().toLowerCase().contains(wanted)).toList();
         r.list().getItems().setAll(shown);
@@ -11126,7 +11413,14 @@ public final class KbsCliUiApplication extends Application {
             return;
         }
         r.note().setText(entries.isEmpty()
-            ? (r.capped()
+            // THE TAB IS A REASON A LIST IS EMPTY. "Nothing has been run from this window yet" in
+            // front of a file holding rows for another server sends somebody looking for a bug in
+            // the recording, which is where this panel's trust in itself goes.
+            ? (inFile > 0
+               ? "Nothing here ran against " + environmentName(picked) + ". The other server tab"
+                 + (r.servers().getTabs().size() > 2 ? "s hold " : " holds ") + inFile
+                 + " statement" + (inFile == 1 ? "." : "s.")
+               : r.capped()
                ? "The last " + layout.statementHistoryLimit() + " statements are kept, with the values"
                  + " bound to them, in " + r.store().file().getFileName()
                  + " beside this window's other settings."
@@ -11137,14 +11431,15 @@ public final class KbsCliUiApplication extends Application {
             : wanted.isEmpty()
               ? ofMode.size() + " " + kind + (ofMode.size() == 1 ? "" : "s") + ofTheLast + " kept."
                 + andTheRest + " The values bound to each are kept too, so a repeat is a repeat —"
-                + " which is why Clear is here, and it removes all " + entries.size() + "."
+                + " which is why Clear is here, and it removes all " + inFile + "."
               // EVERY NUMBER WHILE FILTERING. A panel showing 2 rows out of 97 with a Clear button
               // over it must say what Clear would reach, or the filter becomes a way to delete 95
               // rows you had forgotten were there.
               : shown.size() + " of " + ofMode.size() + " " + kind + "s shown." + andTheRest
-                + " Clear still removes all " + entries.size() + ", filtered or not.");
+                + " Clear still removes all " + inFile + ", filtered or not.");
         r.note().setStyle("-fx-text-fill: " + Theme.muted() + ";");
-        String nothingYet = r.capped() ? "Nothing has been run from this window yet."
+        String nothingYet = inFile > 0 ? "Nothing here ran against " + environmentName(picked) + "."
+            : r.capped() ? "Nothing has been run from this window yet."
             : "Nothing is kept yet — the star on a History row puts it here.";
         r.list().setPlaceholder(new Label(entries.isEmpty() ? nothingYet
             : wanted.isEmpty() ? "No " + kind + " is kept here." : "No " + kind + " here contains that."));
@@ -11610,16 +11905,34 @@ public final class KbsCliUiApplication extends Application {
                     ? "Kept in the Favourites. Click to stop keeping it."
                     : "Keep this statement as a template — its values are not kept"));
             }
-            where.setText(entry.environment().label().isEmpty()
-                          ? entry.server() : entry.environment().label());
-            where.setStyle("-fx-text-fill: " + Theme.serverFrame(entry.environment())
-                           + "; -fx-font-weight: bold;");
+            // THE TAB ABOVE ALREADY SAYS IT. Where this list sits behind server tabs every row in
+            // it ran against the tab's own server, so the tag was a word that never varied down the
+            // whole list -- and the one it repeated was the loudest word on the row.
+            //
+            // NOT EVERYWHERE, though: the two lists inside the class browser have no tabs of their
+            // own, because the class is the question there and tabs inside those tabs would be tabs
+            // inside tabs. Those lists DO mix servers, and there this tag is the only thing saying
+            // which -- so it stays wherever nothing else is carrying it.
+            boolean tabSaysWhere = rows.servers() != null;
+            where.setVisible(!tabSaysWhere);
+            where.setManaged(!tabSaysWhere);
+            if (!tabSaysWhere) {
+                where.setText(entry.environment().label().isEmpty()
+                              ? entry.server() : entry.environment().label());
+                where.setStyle("-fx-text-fill: " + Theme.serverFrame(entry.environment())
+                               + "; -fx-font-weight: bold;");
+            }
             // A TEMPLATE HAS NO CALLER, and who() would read "anonymous" for one -- which is not a
             // fact about the row but an artefact of the fields it does not carry. It is the plainest
             // kind of wrong this window can be: an identity stated that nobody chose.
-            who.setText((rows.savable() ? entry.who() : "template") + " · "
-                + java.time.LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(entry.whenMillis()),
+            // WHEN FIRST, who second. The list is read down the left edge, and these rows are sorted
+            // by time -- so the date is the column the eye is already following, while the caller
+            // repeats for runs on end. Bruno asked for the swap, 2026-12-16; it had been who-first
+            // since the line existed, which put a varying-width name in front of the one field that
+            // lines up.
+            who.setText(java.time.LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(entry.whenMillis()),
                     java.time.ZoneId.systemDefault()).format(WHEN)
+                + " · " + (rows.savable() ? entry.who() : "template")
                 + (entry.parameters().isEmpty() ? ""
                    : " · " + entry.parameters().size() + " value"
                      + (entry.parameters().size() == 1 ? "" : "s")));
@@ -11803,8 +12116,7 @@ public final class KbsCliUiApplication extends Application {
         slotPicker.setValue(keep);
         anonymousCaller = keep.anonymous();
         selectedSlot = keep.anonymous() ? null : keep.name();
-        if (!keep.anonymous())
-            serverBox.setValue(keep.identity().server());
+        pointHeaderAtCaller(switched, keep);
         if (switched)
             followCensusCallerWanted();
         // A slot may have lapsed since the last look, which is what this method exists to notice -- so
@@ -12015,6 +12327,30 @@ public final class KbsCliUiApplication extends Application {
      */
     private static final class RowsConsent {
         Boolean answer;
+    }
+
+    /**
+     * Points the header at a caller's own server -- but only when the caller actually CHANGED.
+     *
+     * <p>ONLY ON A SWITCH, because {@link #refreshSlots} runs every time the picker DROPS DOWN, not
+     * only when a session is restored. Unconditionally, it meant that opening the caller list put the
+     * header back to the selected slot's server -- so an operator who pointed the header at
+     * production and then opened the picker to choose "Sign in..." had that choice undone before
+     * they could make it, and the sign-in dialog that followed named staging. Which is the dangerous
+     * direction: a production password typed into a dialog that says staging is a production
+     * password sent to the staging server. Reported by Bruno, 2026-12-16, with the header visibly on
+     * production one screenshot before the dialog said staging.
+     *
+     * <p>THE CENSUS SELECTOR ALREADY HAD THIS FAULT AND THIS FIX -- see "Re-listing the same session
+     * is not a switch" in CensusFollowsSessionCheck. The header is the same shape of state reacting
+     * to the same re-listing, and was the one place still doing it unconditionally.
+     *
+     * <p>A startup restore is a switch ({@code from == null}), so the header still follows the
+     * session that is put back when the window opens.
+     */
+    private void pointHeaderAtCaller(boolean switched, Caller keep) {
+        if (switched && !keep.anonymous())
+            serverBox.setValue(keep.identity().server());
     }
 
     /** What the header names, or null when it names nothing this tool can parse. */
@@ -14449,6 +14785,29 @@ public final class KbsCliUiApplication extends Application {
                     setText(null);
                     setGraphic(flag);
                     flag.requestFocus();
+                    return;
+                }
+                if (twig != null && twig.isDate()) {
+                    // THE SAME CALENDAR THE GRID OPENS, for the same field, so that editing a date here
+                    // and editing one there are the same act.
+                    //
+                    // Its editor IS a text field, so it goes into `typing` and commitEdit below reads
+                    // what was typed exactly as it does for a plain box - including a spelling the
+                    // parser will refuse, which is what puts the reason on the status line instead of
+                    // silently emptying the field.
+                    javafx.scene.control.DatePicker calendar = new javafx.scene.control.DatePicker();
+                    calendar.setConverter(isoDates());
+                    calendar.getEditor().setText(getText() == null ? "" : getText());
+                    calendar.setOnAction(fired -> commitEdit(getItem()));
+                    calendar.setOnKeyPressed(key -> {
+                        if (key.getCode() == javafx.scene.input.KeyCode.ESCAPE)
+                            cancelEdit();
+                    });
+                    typing = calendar.getEditor();
+                    setText(null);
+                    setGraphic(calendar);
+                    calendar.getEditor().selectAll();
+                    calendar.getEditor().requestFocus();
                     return;
                 }
                 javafx.scene.control.TextField box = new javafx.scene.control.TextField(

@@ -218,12 +218,19 @@ public final class EntryGuardReport {
             int byClass = registeredByClass == null ? 0 : registeredByClass.size();
             int byOverload = registeredByOverload == null ? 0 : registeredByOverload.size();
             List<String> missing = declaredNotRegistered(), extra = registeredNotDeclared();
+            // WHOSE CATALOGUE. The one THIS SERVER loaded, never the one in the reader's working tree.
+            // The two part company whenever the deployment is not the commit being read, which is the
+            // ordinary state of affairs while something is being tested on staging. Said as only "the
+            // catalogue", this line invites exactly the wrong reading -- a repository-against-live diff,
+            // which it has never been and cannot be: the declarations in it came from the server too.
+            // What compares a working tree against a built artifact is check-endpoint-catalogue.py.
             out.add("registry    " + byClass + " by class + " + byOverload + " by overload = "
                     + (byClass + byOverload) + "; "
                     + (missing.isEmpty() && extra.isEmpty()
-                           ? "agrees with the catalogue, both ways"
-                           : missing.size() + " declared and not registered, "
-                             + extra.size() + " registered and not declared"));
+                           ? "agrees with the catalogue this server loaded, both ways"
+                           : "against the catalogue this server loaded: " + missing.size()
+                             + " declared and not registered, " + extra.size()
+                             + " registered and not declared"));
             for (String address : missing) out.add("              declared, NOT registered: " + address);
             for (String address : extra)   out.add("              registered, NOT declared: " + address);
         } else

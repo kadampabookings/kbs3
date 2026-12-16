@@ -28,7 +28,7 @@
 #             no .method(...) accepts every verb, and all 14 payment routes are registered that way.
 #             A row naming verbs was registered with router.get/post/delete.
 #   module    the plugin that registers it, and therefore the repository to edit. Note how many are
-#             webfx-stack-fork: 21 of the 49 deployed rows, more than two in five, are not
+#             webfx-stack-fork: 19 of the 39 deployed rows are not
 #             Modality's code or KBS3's -- and nobody here reviews that repository's routes.
 #   caller    HOW THE CALLER IS ESTABLISHED -- the column this file exists for:
 #               none            nothing identifies or constrains the caller
@@ -120,17 +120,19 @@
 # as a way to reach it. The facts are the same either way; the file is not, and this file will outlive
 # the week in which it was useful to be blunt.
 #
-# THE SHAPE OF IT, measured off the rows below rather than remembered. 47 rows: 43 deployed and 4
-# 'absent'. By kind: 13 write, 8 infra, 8 read, 5 proxy, 4 absent, 4 static, 4 write-3p, 1 redirect.
+# THE SHAPE OF IT, measured off the rows below rather than remembered. 43 rows: 39 deployed and 4
+# 'absent'. By kind: 13 write, 8 infra, 8 read, 3 proxy, 4 absent, 4 static, 2 write-3p, 1 redirect.
 #
 # A STATIC ROW IS DECLARED ONCE PER PATTERN, NOT ONCE PER HOST. Each configured static route registers
 # both shapes -- the file handler and the .last() SPA fallback -- so a live listing holds the '/*' pair
 # three times over (backoffice.*, app.*, and no host) where this file declares it once. That is why the
 # live table ran to 45 routes on 2026-12-15 against 41 declared as deployed: the four extra are host
 # variants of '/*', and nothing else differed.
-# SIXTEEN OF THE 47 ESTABLISH NO CALLER AT ALL -- and six of those sixteen change state somewhere:
-# 4 write to our database, 2 write at a third party. The remaining ten are 4 reads, 5 proxies that
-# spend one of our API keys, and 1 redirect. NO ROW SAYS '?' ANY MORE (see the ceiling, below).
+# TWELVE OF THE 43 ESTABLISH NO CALLER AT ALL -- and four of those twelve change state: all 4 write
+# to our database, and none writes at a third party any more. The remaining eight are 4 reads,
+# 3 proxies that spend one of our API keys, and 1 redirect. (It was sixteen until 2026-12-16, when the open
+# image upload and delete and the two DeepL proxies were deleted: images are written with a ticket the bus
+# issued, /rest/cloud-image/upload below, and translation is a bus endpoint for staff and testers.) NO ROW SAYS '?' ANY MORE (see the ceiling, below).
 #
 # IT WAS 53 ROWS, AND 26 WITHOUT A CALLER, UNTIL 2026-12-15. The ten /rest/videos/* routes were
 # deleted that day: the back office had moved to ten authenticated bus endpoints a release earlier
@@ -192,12 +194,8 @@ path	methods	module	caller	binding	kind	summary
 ## Cloud image -- 4 routes, webfx-stack-fork. Read 2026-12-13.
 /rest/images/exists	any	webfx-stack-cloud-image-rest-server-plugin	none	n/a	read	200/204 for whether ?id exists in the storage zone, via the storage API with our AccessKey. No session. Adds little on its own: the pull zone is public, so a HEAD on the CDN URL answers the same question.
 /rest/images/url-pattern	any	webfx-stack-cloud-image-rest-server-plugin	none	n/a	read	Returns the public URL pattern for images. No session; the pattern is already public in the front end.
-/rest/images/upload	any	webfx-stack-cloud-image-rest-server-plugin	none	none	write-3p	SUPERSEDED 2026-12-15 by /rest/cloud-image/upload and STILL OPEN: kept registered only for clients loaded before the replacement shipped, to be deleted once production serves none (the staged path the /rest/videos routes took). Uploads a multipart file to the storage key given by ?id. FIVE CONTROLS MISSING, each of which the project's own upload rules require: a caller check; a server-assigned key (today the client names the whole key, in the project's persons/person-<id> form); content inspection of the bytes; an extension gate that excludes .svg; and an effective ?overwrite, which is parsed and passed to the provider and then ignored, so every upload overwrites. Size is capped only by Vert.x's 10 MB BodyHandler default. The one caller left on it by decision is the front office's volunteer photo, which gets no replacement and stops working when this route goes.
-/rest/images/delete	any	webfx-stack-cloud-image-rest-server-plugin	none	none	write-3p	SUPERSEDED 2026-12-15 by the bus endpoint modality/service/image/delete and STILL OPEN, for the same reason and with the same end as the upload row above. Deletes the storage object named by the client-chosen ?id. Needs a caller check and an ownership check against the specific key. An existence check is absent too: the provider counts Bunny's 404 as success, so a delete that hit nothing is indistinguishable from one that hit something.
 #
 ## Translation -- 2 routes, webfx-stack-fork. Read 2026-12-13.
-/rest/deepl/translate*	any	webfx-stack-cloud-deepl-server-plugin	none	n/a	proxy	Forwards the raw body to DeepL with our DEEPL_API_KEY attached server-side. Needs a caller check. The key itself stays on the server, so what is unguarded is the account's translation quota rather than the credential.
-/rest/deepl/usage*	any	webfx-stack-cloud-deepl-server-plugin	none	n/a	proxy	As above, for DeepL's usage endpoint, which reports the account's remaining quota. Same missing check.
 #
 ## Web push -- 1 route, webfx-stack-fork. Read 2026-12-13.
 /rest/push/rotate-subscription	POST	webfx-stack-webpush-server	bearer:old-endpoint	none	write	Repoints a stored push subscription from old.endpoint to new.endpoint+keys. The caller is established by knowing the OLD endpoint URL -- high-entropy and browser-issued, so a capability; nothing else is checked, so a leaked endpoint redirects that member's notifications.
