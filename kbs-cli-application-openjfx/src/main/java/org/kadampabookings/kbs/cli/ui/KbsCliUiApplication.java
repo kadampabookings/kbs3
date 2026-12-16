@@ -548,7 +548,13 @@ public final class KbsCliUiApplication extends Application {
      */
     private final BooleanProperty anonymousRowsAllowed = new SimpleBooleanProperty();
     /** The app's own name, which the title carries after whoever is signed in. */
-    private static final String WINDOW_TITLE = "KBS read-scope client";
+    /**
+     * What this window is called. NOT "CLI", which is the terminal binary beside it ({@code KbsCli}) and
+     * would collide with the one surface here that genuinely is a command line; and no longer
+     * "read-scope client", which named one panel of several after the DQL editor, the route table, the
+     * endpoint catalogue and the door probe moved in. Renamed 2026-12-16.
+     */
+    private static final String WINDOW_TITLE = "KBS3 workbench";
 
     /**
      * Who the window is asking as, and against which server.
