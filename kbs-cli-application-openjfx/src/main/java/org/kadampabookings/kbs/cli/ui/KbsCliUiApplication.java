@@ -11867,9 +11867,14 @@ public final class KbsCliUiApplication extends Application {
             // A TEMPLATE HAS NO CALLER, and who() would read "anonymous" for one -- which is not a
             // fact about the row but an artefact of the fields it does not carry. It is the plainest
             // kind of wrong this window can be: an identity stated that nobody chose.
-            who.setText((rows.savable() ? entry.who() : "template") + " · "
-                + java.time.LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(entry.whenMillis()),
+            // WHEN FIRST, who second. The list is read down the left edge, and these rows are sorted
+            // by time -- so the date is the column the eye is already following, while the caller
+            // repeats for runs on end. Bruno asked for the swap, 2026-12-16; it had been who-first
+            // since the line existed, which put a varying-width name in front of the one field that
+            // lines up.
+            who.setText(java.time.LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(entry.whenMillis()),
                     java.time.ZoneId.systemDefault()).format(WHEN)
+                + " · " + (rows.savable() ? entry.who() : "template")
                 + (entry.parameters().isEmpty() ? ""
                    : " · " + entry.parameters().size() + " value"
                      + (entry.parameters().size() == 1 ? "" : "s")));

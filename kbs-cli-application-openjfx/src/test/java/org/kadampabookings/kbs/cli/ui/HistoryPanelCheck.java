@@ -837,6 +837,17 @@ public class HistoryPanelCheck {
         check("and still says who ran it and when",
               labelsUnder(tagless.getGraphic()).stream().anyMatch(
                   each -> each.isVisible() && each.getText() != null && each.getText().contains(" \u00b7 ")));
+        // WHEN FIRST, who second (Bruno, 2026-12-16). The rows are sorted by time and read down the
+        // left edge, so the date is the field the eye is already following; the caller repeats for
+        // runs on end and used to push it out of line with a name of varying width.
+        String stamped = labelsUnder(tagless.getGraphic()).stream()
+            .map(Label::getText)
+            .filter(text -> text != null && text.contains(" \u00b7 "))
+            .findFirst().orElse("");
+        check("the row leads with when it ran: " + stamped,
+              !stamped.isEmpty() && Character.isDigit(stamped.charAt(0)));
+        check("and names the caller after it, not before: " + stamped,
+              stamped.indexOf(list.getItems().get(0).who()) > stamped.indexOf(" \u00b7 "));
 
         // THE TABS CAN BE RE-PAINTED for a theme change. These colours are picked per theme, and a
         // tab left in the light theme's red over the dark background is the one thing here it would
