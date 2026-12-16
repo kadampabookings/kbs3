@@ -1461,7 +1461,7 @@ public final class KbsCliUiApplication extends Application {
                 // decides whether picking the row answers a query or asks for a password. The terminal's
                 // slot is marked rather than hidden, for the same reason it always was: this window does
                 // not change it, and an operator with both open should see at a glance whether they agree.
-                return caller.slot().describe();
+                return caller.slot().describe() + elsewhereMark(caller);
             }
             @Override
             public Caller fromString(String string) {
@@ -3276,6 +3276,45 @@ public final class KbsCliUiApplication extends Application {
      * graphic to two cells silently moves it from the first to the second — the row you are not looking
      * at loses its icon.
      */
+    /**
+     * "  (staging)" for a slot that belongs to a server this window is not the one talking to.
+     *
+     * <p>MARKED RATHER THAN HIDDEN, which is this picker's rule for every row that is unusual --
+     * "(expired)" and "(terminal's)" are the other two, and a slot minted elsewhere is the third case
+     * of the same thing. Hiding was the other option, and it is worse: this list is also how an
+     * operator sees what is cached, so a staging session that vanished the moment production
+     * connected reads as expired or lost, and the answer to that is to sign in to staging again --
+     * which is the opposite of helpful. The slot is perfectly valid; it is THIS PROCESS that is held
+     * to one server.
+     *
+     * <p>ONLY ONCE THE BUS IS CONNECTED, not against whatever the header currently says. The header
+     * is typed into, so marking against it would make rows flicker between states mid-keystroke, and
+     * before a connection a slot on another server is not unusable at all -- signing in to it is
+     * exactly what the picker is for. A pinned endpoint is the one moment the row genuinely cannot be
+     * asked as, which is the moment worth a word.
+     *
+     * <p>The ENVIRONMENT's word when the environments differ, which is the case worth naming and the
+     * one Bruno hit (production connected, a staging slot still listed). Two hosts in the SAME
+     * environment get "another server" instead: "(PRODUCTION)" on a row while connected to a
+     * different production host would be true of the slot and useless about the difference.
+     *
+     * <p>Without it, a slot elsewhere was indistinguishable from a usable one -- Slot.describe() is
+     * name, username, and nothing about the host -- so the only way to find out was to select the row
+     * and read the window title, which is itself truncated at "open a second...". Reported by Bruno,
+     * 2026-12-16.
+     */
+    private String elsewhereMark(Caller caller) {
+        ServerEndpoint held = ClientRuntime.pinnedEndpoint();
+        if (held == null || caller.identity() == null || caller.identity().server() == null)
+            return "";
+        ServerEndpoint slotServer = ServerEndpoint.parse(caller.identity().server());
+        if (slotServer == null || held.equals(slotServer))
+            return "";
+        ServerEnvironment there = ServerEnvironment.of(caller.identity().server());
+        String word = there == ServerEnvironment.of(held.describe()) ? "" : there.label();
+        return "  (" + (word.isEmpty() ? "another server" : word) + ")";
+    }
+
     private ListCell<Caller> callerCell() {
         return new ListCell<>() {
             @Override
