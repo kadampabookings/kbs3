@@ -5,6 +5,7 @@ import javafx.scene.control.ListView;
 import javafx.scene.layout.Region;
 import javafx.scene.control.ToggleButton;
 import javafx.scene.layout.VBox;
+import org.kadampabookings.kbs.cli.config.ServerEnvironment;
 import org.kadampabookings.kbs.cli.config.StatementHistory;
 
 import java.lang.reflect.Method;
@@ -92,6 +93,47 @@ public class HistoryPanelCheck {
 
     public static void main(String[] args) {
         WindowCheckSupport.run("HistoryPanelCheck", HistoryPanelCheck::checks);
+    }
+
+    /** Every tab's word and number, in the order they are drawn. */
+    private static List<String> tabTexts(javafx.scene.control.TabPane tabs) {
+        return tabs.getTabs().stream()
+            .map(tab -> tab.getGraphic() instanceof Label word ? word.getText() : tab.getText())
+            .toList();
+    }
+
+    /** The word on the tab a panel is showing. */
+    private static String selectedTabText(javafx.scene.control.TabPane tabs) {
+        javafx.scene.control.Tab tab = tabs.getSelectionModel().getSelectedItem();
+        return tab == null ? "" : tab.getGraphic() instanceof Label word ? word.getText() : tab.getText();
+    }
+
+    /** The style a tab's word is painted with, for an assertion about its colour. */
+    private static String tabStyle(javafx.scene.control.TabPane tabs, String environment) {
+        for (javafx.scene.control.Tab tab : tabs.getTabs())
+            if (("env-" + environment).equals(tab.getId()) && tab.getGraphic() instanceof Label word)
+                return word.getStyle();
+        return "";
+    }
+
+    /** Every Label under one node, for an assertion about what a row does and does not show. */
+    private static List<Label> labelsUnder(javafx.scene.Node node) {
+        List<Label> found = new java.util.ArrayList<>();
+        if (node instanceof Label label)
+            found.add(label);
+        if (node instanceof javafx.scene.Parent parent)
+            for (javafx.scene.Node child : parent.getChildrenUnmodifiable())
+                found.addAll(labelsUnder(child));
+        return found;
+    }
+
+    /** Picks one panel's server tab, as an operator clicking it would -- which refreshes the list. */
+    private static void pickServerTab(Object app, String field, String environment) throws Exception {
+        javafx.scene.control.TabPane tabs =
+            (javafx.scene.control.TabPane) WindowCheckSupport.field(app, field);
+        for (javafx.scene.control.Tab tab : tabs.getTabs())
+            if (("env-" + environment).equals(tab.getId()))
+                tabs.getSelectionModel().select(tab);
     }
 
     private static void checks() throws Exception {
@@ -385,6 +427,11 @@ public class HistoryPanelCheck {
         refreshSaved.invoke(app);
         refresh.invoke(app);
 
+        // THE PANEL OPENS ON THE SERVER IN THE BOX, which a section earlier set to a production URL
+        // while every row here ran against staging. So pick staging, as the operator reading these
+        // rows would -- selecting the tab refreshes the list by itself.
+        pickServerTab(app, "historyServerTabs", "STAGING");
+
         javafx.scene.control.ListCell<StatementHistory.Entry> starred =
             list.getCellFactory().call(list);
         WindowCheckSupport.call(starred, "updateItem", list.getItems().get(0), false);
@@ -433,6 +480,9 @@ public class HistoryPanelCheck {
         ListView<StatementHistory.Entry> favourites =
             (ListView<StatementHistory.Entry>) WindowCheckSupport.field(app, "savedList");
         refreshSaved.invoke(app);
+        // The favourites are split by server too: a kept statement carries the server it came from,
+        // and running it anywhere else is a different question with the same words.
+        pickServerTab(app, "savedServerTabs", "STAGING");
         check("and the favourites panel shows it", favourites.getItems().size() == 1);
         store.trim(1);
         check("so does trimming the history to its limit", kept.load().size() == 1);
@@ -471,6 +521,9 @@ public class HistoryPanelCheck {
         kept.record(worthKeeping.asTemplate(), StatementHistory.MAX_LIMIT);
         refreshSaved.invoke(app);
         refresh.invoke(app);
+        // Clearing the file took the staging tab with it, so the panel fell back to the server in
+        // the box. Putting the row back puts the tab back; this picks it again.
+        pickServerTab(app, "historyServerTabs", "STAGING");
         WindowCheckSupport.call(starred, "updateItem", list.getItems().get(0), false);
         check("the row is kept and lit again before the sections that need it",
               starred.getGraphic() != null && kept.load().size() == 1);
@@ -500,6 +553,7 @@ public class HistoryPanelCheck {
         check("and keeping works again the moment there is room", kept.load().size() == 1);
 
         section("A favourite row has no star, because the bin is what un-keeps it");
+        pickServerTab(app, "savedServerTabs", "STAGING");
         javafx.scene.control.ListCell<StatementHistory.Entry> favourite =
             favourites.getCellFactory().call(favourites);
         WindowCheckSupport.call(favourite, "updateItem", favourites.getItems().get(0), false);
@@ -683,6 +737,9 @@ public class HistoryPanelCheck {
         store.record(new StatementHistory.Entry(2L, "", "bo", "u", "", "select 1 from Person",
             List.of()), 100);
         refresh.invoke(app);
+        // A row that cannot name its server is not on any server's tab: it is on "no server", which
+        // exists for exactly this and is how such a row stays visible instead of vanishing.
+        pickServerTab(app, "historyServerTabs", "UNKNOWN");
         serverBox.getEditor().setText("wss://staging.kadampabookings.org:443");
         status.setText("");
         rerun.invoke(app, list.getItems().get(0), false);
@@ -721,6 +778,112 @@ public class HistoryPanelCheck {
               store.forget(list.getItems().get(0)));
         check("and the values it carried are gone with it", store.load().stream()
               .noneMatch(e -> e.parameters().contains("someone@example.invalid")));
+
+        section("One tab per kind of server, so production rows are never mixed in");
+        store.clear();
+        kept.clear();
+        filter.setText("");
+        reads.setSelected(true);
+        serverBox.getEditor().setText("wss://staging.kadampabookings.org:443");
+        store.record(new StatementHistory.Entry(200L, "wss://staging.kadampabookings.org:443", "bo",
+            "u", "bo", "select name from Organization", List.of()), 100);
+        store.record(new StatementHistory.Entry(201L, "wss://kadampabookings.org:443", "bo",
+            "u", "bo", "select name from Site", List.of()), 100);
+        store.record(new StatementHistory.Entry(202L, "http://localhost:8080", "bo",
+            "u", "bo", "select name from Event", List.of()), 100);
+        refresh.invoke(app);
+
+        javafx.scene.control.TabPane tabs = (javafx.scene.control.TabPane)
+            WindowCheckSupport.field(app, "historyServerTabs");
+        // AS THE WINDOW STARTS: no tab chosen yet. Sections above left one selected, and this panel
+        // keeps a tab somebody picked rather than moving it underneath them -- which is two checks
+        // below, and would otherwise hide what this one is about.
+        tabs.getTabs().clear();
+        refresh.invoke(app);
+        check("three kinds of server, three tabs: " + tabTexts(tabs),
+              tabTexts(tabs).equals(List.of("local \u00b7 1", "staging \u00b7 1", "PRODUCTION \u00b7 1")));
+        // PRODUCTION IN CAPITALS is ServerEnvironment's own mark for the one it is expensive to be
+        // wrong about, and it is what carries the warning here: an ORDER would not survive somebody
+        // reordering the enum, and a COLOUR would go stale the next time the window changes theme.
+        check("production is the one shouted, and the two safe ones are not",
+              tabTexts(tabs).stream().filter(each -> each.startsWith("PRODUCTION")).count() == 1);
+
+        check("the panel opens on the server in the box, where the next run lands",
+              "staging \u00b7 1".equals(selectedTabText(tabs)));
+        check("and shows that server's row, alone", list.getItems().size() == 1
+              && list.getItems().get(0).statement().contains("Organization"));
+
+        pickServerTab(app, "historyServerTabs", "PRODUCTION");
+        check("picking production shows the production row, and only it",
+              list.getItems().size() == 1 && list.getItems().get(0).statement().contains("Site"));
+
+        // THE COLOUR THE REST OF THE WINDOW ALREADY USES for this, so a tab and the frame around
+        // the server box cannot disagree about which server is the dangerous one.
+        check("the production tab is painted in the production colour",
+              tabStyle(tabs, "PRODUCTION").contains(Theme.serverFrame(ServerEnvironment.PRODUCTION)));
+        check("and staging in its own, which is a different colour",
+              tabStyle(tabs, "STAGING").contains(Theme.serverFrame(ServerEnvironment.STAGING))
+              && !Theme.serverFrame(ServerEnvironment.STAGING)
+                      .equals(Theme.serverFrame(ServerEnvironment.PRODUCTION)));
+
+        // AND THE ROW STOPS REPEATING IT. Every row under a tab ran against that tab's server, so the
+        // tag was a word that never varied down the list -- while being the loudest thing on the row.
+        javafx.scene.control.ListCell<StatementHistory.Entry> tagless =
+            list.getCellFactory().call(list);
+        WindowCheckSupport.call(tagless, "updateItem", list.getItems().get(0), false);
+        check("a row under a server tab carries no server tag of its own",
+              labelsUnder(tagless.getGraphic()).stream().noneMatch(
+                  each -> each.isVisible() && each.isManaged() && "PRODUCTION".equals(each.getText())));
+        check("and still says who ran it and when",
+              labelsUnder(tagless.getGraphic()).stream().anyMatch(
+                  each -> each.isVisible() && each.getText() != null && each.getText().contains(" \u00b7 ")));
+
+        // THE TABS CAN BE RE-PAINTED for a theme change. These colours are picked per theme, and a
+        // tab left in the light theme's red over the dark background is the one thing here it would
+        // be worst to misread -- the same reason the result tables are refreshed from that listener.
+        // It is why the colour went on a Label the window owns: nothing else could be re-asked.
+        //
+        // THE PAINTER, NOT THE WIRING. This calls repaintServerTabs itself, because the chrome's
+        // theme listener is registered by a start path this harness does not run -- probed, by
+        // flipping the theme without the call and watching nothing happen. So deleting the call from
+        // that listener would NOT fail here: what is asserted is that re-painting works when asked.
+        boolean darkWas = Theme.DARK.get();
+        String beforeFlip = tabStyle(tabs, "PRODUCTION");
+        Theme.DARK.set(!darkWas);
+        WindowCheckSupport.call(app, "repaintServerTabs");
+        check("a theme change re-paints the tabs instead of leaving the other theme's colour",
+              !tabStyle(tabs, "PRODUCTION").equals(beforeFlip)
+              && tabStyle(tabs, "PRODUCTION").contains(Theme.serverFrame(ServerEnvironment.PRODUCTION)));
+        Theme.DARK.set(darkWas);
+        WindowCheckSupport.call(app, "repaintServerTabs");
+        check("and back again, leaving the window as this section found it",
+              tabStyle(tabs, "PRODUCTION").equals(beforeFlip));
+
+        // AND IT STAYS PICKED. Somebody comparing two servers types the other one into the box;
+        // moving their tab at that moment would swap the list out from under the row being read. The
+        // box decides where the next run LANDS, not what is being looked at.
+        serverBox.getEditor().setText("http://localhost:8080");
+        refresh.invoke(app);
+        check("changing the server box does not take away the tab being read",
+              "PRODUCTION \u00b7 1".equals(selectedTabText(tabs)));
+        serverBox.getEditor().setText("wss://staging.kadampabookings.org:443");
+
+        // A TAB'S NUMBER IS WHAT CLICKING IT SHOWS. Counting the file instead would put "PRODUCTION
+        // \u00b7 1" over a list the mode leaves empty -- the same quiet disagreement between a number
+        // and a list that the note beneath it exists to prevent.
+        writes.setSelected(true);
+        check("in the writes mode the three read-only servers keep no tab of their own: " + tabTexts(tabs),
+              tabTexts(tabs).equals(List.of("staging")));
+        reads.setSelected(true);
+
+        // AN EMPTY BOX IS NOT A SERVER. A tab for it took the selection away from the rows that do
+        // exist, so opening the panel before typing a server showed an empty history -- which reads
+        // as a window that failed to record anything. This suite caught it as the tabs were written.
+        serverBox.getEditor().setText("");
+        refresh.invoke(app);
+        check("a blank server box claims no tab of its own",
+              tabs.getTabs().stream().noneMatch(each -> "env-UNKNOWN".equals(each.getId())));
+        check("and the rows that do exist are still shown", !list.getItems().isEmpty());
 
         // BOTH STORES. There are two files in this directory now, and a cleanup that knew about one
         // of them left the other behind -- which is also how this check first noticed there were two.

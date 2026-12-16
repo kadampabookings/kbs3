@@ -130,6 +130,16 @@ public class ClassDrillDownCheck {
         check("the one naming " + second + " is not",
               history.getItems().stream().noneMatch(e -> e.statement().endsWith(second)));
 
+        // THE COMPLEMENT OF WHAT THE HISTORY PANEL DOES. There the rows sit behind server tabs, so
+        // each row dropped the tag the tab above it already carries. These two lists have no tabs --
+        // the class is the question here, and tabs within these tabs would be tabs inside tabs -- so
+        // they MIX servers, and this tag is the only thing on the row saying which one.
+        javafx.scene.control.ListCell<StatementHistory.Entry> row = history.getCellFactory().call(history);
+        WindowCheckSupport.call(row, "updateItem", history.getItems().get(0), false);
+        check("a row here still says which server it ran against, nothing else here doing so",
+              labelsUnder(row.getGraphic()).stream().anyMatch(each -> each.isVisible()
+                  && each.isManaged() && "staging".equals(each.getText())));
+
         check("the count is on the tab, so an empty one need not be opened to find out",
               drill.getTabs().get(2).getText().equals("History · 1"));
         classList.getSelectionModel().select(1);
@@ -193,6 +203,17 @@ public class ClassDrillDownCheck {
         javafx.scene.Group group = (javafx.scene.Group)
             ((javafx.scene.layout.StackPane) icon).getChildren().get(0);
         return ((javafx.scene.shape.SVGPath) group.getChildren().get(0)).getStroke();
+    }
+
+    /** Every Label under one node, for an assertion about what a row shows. */
+    private static java.util.List<javafx.scene.control.Label> labelsUnder(javafx.scene.Node node) {
+        java.util.List<javafx.scene.control.Label> found = new java.util.ArrayList<>();
+        if (node instanceof javafx.scene.control.Label label)
+            found.add(label);
+        if (node instanceof javafx.scene.Parent parent)
+            for (javafx.scene.Node child : parent.getChildrenUnmodifiable())
+                found.addAll(labelsUnder(child));
+        return found;
     }
 
     private static StatementHistory.Entry entry(long when, String statement) {
