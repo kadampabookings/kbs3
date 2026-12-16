@@ -1,6 +1,7 @@
 package org.kadampabookings.kbs.cli.ui;
 
 import dev.webfx.stack.db.query.cli.ServerEndpoint;
+import org.kadampabookings.kbs.cli.config.ServerEnvironment;
 import javafx.geometry.Bounds;
 import javafx.scene.Node;
 import javafx.scene.Parent;
@@ -115,6 +116,70 @@ public final class SignInDialogCheck {
         Stage stage = (Stage) field(dialog, "stage");
         dialog.show();
         Parent root = stage.getScene().getRoot();
+
+        section("The dialog wears the colour of the server it is about to hand a credential to");
+        // THE SAME THREE CHANNELS AS THE PAD -- colour, the frame's THICKNESS, and the word -- because
+        // this is where the credential for that server is typed, which is a worse moment to be wrong
+        // about which server than the moment of running a statement.
+        //
+        // THIS DIALOG IS ON PRODUCTION, and that is not a slip in the fixture: kbs-staging.kadampa.net
+        // is not the host ServerEnvironment recognises as staging, and everything it does not
+        // recognise it calls production on purpose. The fixture demonstrates the fail-safe rather than
+        // working around it.
+        Label word = (Label) root.lookup("#server-word");
+        javafx.scene.layout.VBox band = (javafx.scene.layout.VBox) root.lookup("#server-band");
+        check("the dialog names the kind of server, in words", word != null
+              && word.getText().equals(ServerEnvironment.PRODUCTION.label()));
+        check("an unrecognised host is called production, not guessed at",
+              ServerEnvironment.of("kbs-staging.kadampa.net") == ServerEnvironment.PRODUCTION);
+        check("and the band is painted in the production colour", band != null
+              && band.getStyle().contains(Theme.serverFrame(ServerEnvironment.PRODUCTION)));
+
+        // WHAT THE DIALOG ACTUALLY DRAWS, measured. The first version painted the word in the FRAME
+        // colour on a 12% wash -- and the wash is that same colour, so the word was 2.36:1 against
+        // the surface it stood on, which is what Bruno saw. The frame colour is tuned to be seen AS
+        // a frame against a panel; as text it fails bold at this size in two of six combinations.
+        javafx.scene.layout.VBox panel = (javafx.scene.layout.VBox) band.getChildren().get(0);
+        check("the word is a chip, not coloured text",
+              word.getStyle().contains("-fx-background-color: "
+                                       + Theme.serverFill(ServerEnvironment.PRODUCTION))
+              && word.getStyle().contains("-fx-text-fill: " + Theme.serverFillInk()));
+        check("and that pair reads, at " + String.format("%.2f", ServerMarkCheck.contrast(
+                  Theme.serverFillInk(), Theme.serverFill(ServerEnvironment.PRODUCTION))) + ":1",
+              ServerMarkCheck.contrast(Theme.serverFillInk(),
+                                       Theme.serverFill(ServerEnvironment.PRODUCTION)) >= 4.5);
+        // AND NOTHING STANDS ON THE BAND. The wash is 12%: painted straight onto the band it let the
+        // band's colour through and the whole header came out solid green. An opaque layer under it
+        // is what keeps every ink in this box on the surface it was measured against.
+        check("the panel paints an opaque surface beneath the wash",
+              panel.getStyle().contains("-fx-background-color: -fx-background,"));
+        for (boolean darkNow : new boolean[]{false, true}) {
+            Theme.DARK.set(darkNow);
+            String surface = darkNow ? "#3c3f41" : "#f4f4f4";   // the themes' own panel colours
+            double onWash = ServerMarkCheck.contrast(Theme.mutedOnServerPanel(),
+                ServerMarkCheck.over(Theme.serverFrame(ServerEnvironment.PRODUCTION), surface, 0.12));
+            check((darkNow ? "dark" : "light") + ": the URL reads on the washed panel, at "
+                  + String.format("%.2f", onWash) + ":1", onWash >= 4.5);
+        }
+        Theme.DARK.set(false);
+
+        // A SECOND DIALOG, on the host that IS staging, because one colour on its own proves nothing:
+        // what matters is that the two differ, and differ by thickness as well as hue.
+        SignInDialog safe = new SignInDialog(owner,
+            new ServerEndpoint("staging.kadampabookings.org", 443, true), token -> { }, url -> { });
+        Parent safeRoot = ((Stage) field(safe, "stage")).getScene().getRoot();
+        Label safeWord = (Label) safeRoot.lookup("#server-word");
+        javafx.scene.layout.VBox safeBand = (javafx.scene.layout.VBox) safeRoot.lookup("#server-band");
+        check("staging says staging", safeWord != null
+              && safeWord.getText().equals(ServerEnvironment.STAGING.label()));
+        check("in a different colour from production",
+              safeBand != null && safeBand.getStyle().contains(Theme.serverFrame(ServerEnvironment.STAGING))
+              && !Theme.serverFrame(ServerEnvironment.STAGING)
+                      .equals(Theme.serverFrame(ServerEnvironment.PRODUCTION)));
+        // THE CHANNEL THAT SURVIVES COLOUR BLINDNESS, which is the whole reason it exists: red and
+        // green is the worst available axis for a safety distinction to rest on alone.
+        check("and production draws the thicker frame of the two",
+              band.getPadding().getTop() > safeBand.getPadding().getTop());
 
         section("Password is the first tab, and so the one the dialog opens on");
         // THE ORDER IS A DECISION, not an accident of how the constructor reads. Password went first on

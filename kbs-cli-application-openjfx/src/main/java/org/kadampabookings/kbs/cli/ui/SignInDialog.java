@@ -10,6 +10,7 @@ import dev.webfx.stack.db.query.cli.ServerEndpoint;
 import dev.webfx.stack.db.query.cli.SessionCache;
 import dev.webfx.stack.db.query.cli.SlotNames;
 import dev.webfx.stack.db.query.cli.SignIn;
+import org.kadampabookings.kbs.cli.config.ServerEnvironment;
 import javafx.application.Platform;
 import javafx.geometry.Insets;
 import javafx.scene.Scene;
@@ -282,7 +283,7 @@ final class SignInDialog {
         followPicker.run();
 
         VBox common = new VBox(6,
-            prose("Signing in to " + server.describe()),
+            serverBand(),
             labelled("Sign in as", audience),
             labelled("Cache as slot", slot));
 
@@ -307,7 +308,11 @@ final class SignInDialog {
         // would be right on a screen and clipped in every check, which is the wrong way round for a fault
         // that draws as half a sentence. The room is reserved here instead, where both agree, and the row
         // still asks for the window to fit itself.
-        stage.setScene(new Scene(root, 620, 520));
+        // 560 AND NOT 520 since 2026-12-16: the server band above takes about forty pixels the method
+        // area used to have -- a line for the environment's word, a line for the URL, and the frame.
+        // Reserved here for the same reason as the row above it, and found the same way: the clip
+        // assertion failed the moment the band went in, which is what it is for.
+        stage.setScene(new Scene(root, 620, 560));
         Theme.applyOnce(stage.getScene());
         stage.setOnHidden(e -> abandoned = true);
     }
@@ -953,6 +958,56 @@ final class SignInDialog {
      * and loses its second line. Inside the tab pane the same squeeze does something different and
      * worse, which {@code VBox.setVgrow} below is for.
      */
+    /**
+     * The line naming the server, wearing that server's own colour.
+     *
+     * <p>THE SAME THREE CHANNELS AS THE PAD, deliberately, because this dialog is where the
+     * credential for that server is typed -- which is a worse moment to be wrong about which server
+     * than the moment of running a statement. The colour, the frame's THICKNESS (production draws
+     * thicker, which survives any colour vision), and the WORD, which survives a monochrome screen.
+     * {@link Theme#serverFrame} measures the brightness difference, red and green being the worst
+     * available axis for a safety distinction on its own.
+     *
+     * <p>Painted once. The dialog is modal, so the theme cannot be changed while it is open -- the
+     * toggle is in the window behind it -- which is why there is no repaint here as there is for the
+     * statement panels' tabs.
+     */
+    private javafx.scene.Node serverBand() {
+        ServerEnvironment environment = ServerEnvironment.of(server.describe());
+        Label word = new Label(environment == ServerEnvironment.UNKNOWN ? "server" : environment.label());
+        word.setId("server-word");
+        // A CHIP, NOT COLOURED TEXT. The frame colour is tuned to be seen AS A FRAME against a panel;
+        // as text it measures 2.51:1 in the dark theme for production and 3.00:1 in the light one for
+        // staging, both of which fail bold text at this size. Theme.serverFill exists for precisely
+        // this -- a colour that must CARRY a word -- and is measured at 5.13:1 and better against the
+        // white that goes on it. Measured here rather than guessed: see the numbers above.
+        String fill = Theme.serverFill(environment);
+        word.setStyle(fill == null
+            ? "-fx-text-fill: " + Theme.mutedOnServerPanel() + "; -fx-font-weight: bold;"
+            : "-fx-background-color: " + fill + "; -fx-text-fill: " + Theme.serverFillInk()
+              + "; -fx-font-weight: bold; -fx-padding: 1 6 1 6; -fx-background-radius: 3;");
+        Label where = prose("Signing in to " + server.describe());
+        where.setStyle("-fx-text-fill: " + Theme.mutedOnServerPanel() + ";");
+        VBox panel = new VBox(2, word, where);
+        panel.setPadding(new Insets(6, 8, 6, 8));
+        // TWO LAYERS, AND THE BOTTOM ONE IS OPAQUE. Theme.serverPanel is a 12% wash meant to sit on
+        // the pad's own background; painted straight onto the band it let the frame colour through,
+        // and the whole header came out solid green -- with the word, which takes that same green,
+        // invisible on it, and the URL's muted ink stranded on a colour it was never measured
+        // against. -fx-background is Modena's own, derived from the -fx-base each theme sets, so the
+        // panel reads as the dialog's surface in both. The word and the muted ink then stand where
+        // ServerMarkCheck already measures them: on a washed panel, not on the frame.
+        panel.setStyle("-fx-background-color: -fx-background, " + Theme.serverPanel(environment) + ";");
+        // THE BAND IS THE PADDING: the panel sits inside it, so the colour shows as a margin all
+        // round and nowhere else -- the same shape the pad's frame takes in the main window.
+        VBox band = new VBox(panel);
+        band.setId("server-band");
+        band.setStyle("-fx-background-color: " + Theme.serverFrame(environment)
+                      + "; -fx-background-radius: 3;");
+        band.setPadding(new Insets(Theme.serverFrameWidth(environment)));
+        return band;
+    }
+
     private static Label prose(String text) {
         Label label = new Label(text);
         label.setWrapText(true);

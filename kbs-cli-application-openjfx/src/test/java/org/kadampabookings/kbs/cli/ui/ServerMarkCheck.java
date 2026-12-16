@@ -178,7 +178,7 @@ public class ServerMarkCheck {
     }
 
     /** The colour an alpha wash actually becomes once it is composited over the panel behind it. */
-    private static String over(String wash, String base, double alpha) {
+    static String over(String wash, String base, double alpha) {
         javafx.scene.paint.Color w = javafx.scene.paint.Color.web(wash), b = javafx.scene.paint.Color.web(base);
         return String.format("#%02X%02X%02X",
             Math.round((w.getRed() * alpha + b.getRed() * (1 - alpha)) * 255),
@@ -193,7 +193,7 @@ public class ServerMarkCheck {
     }
 
     /** WCAG relative luminance contrast, the same arithmetic the colours were chosen with. */
-    private static double contrast(String a, String b) {
+    static double contrast(String a, String b) {
         double la = luminance(a), lb = luminance(b);
         return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
     }
