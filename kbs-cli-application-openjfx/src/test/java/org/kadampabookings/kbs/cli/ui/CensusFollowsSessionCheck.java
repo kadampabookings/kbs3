@@ -3,6 +3,7 @@ package org.kadampabookings.kbs.cli.ui;
 import dev.webfx.stack.db.query.cli.Audience;
 import dev.webfx.stack.db.query.cli.SessionCache;
 import javafx.scene.control.ComboBox;
+import javafx.scene.control.Label;
 import javafx.stage.Stage;
 
 import java.lang.reflect.Constructor;
@@ -11,8 +12,8 @@ import static org.kadampabookings.kbs.cli.ui.WindowCheckSupport.check;
 import static org.kadampabookings.kbs.cli.ui.WindowCheckSupport.section;
 
 /**
- * Switching session in the header moves the Domain panel's "marks for" selector to the same caller,
- * when the census holds one.
+ * Switching session in the header moves the Domain panel's "marks for" selector to the same caller —
+ * whether or not a sweep has ever recorded one.
  *
  * <p>Drives the REAL application. The slots are built here rather than read from a session cache: the
  * runner's working directory has none, and a check must not sign in. Each slot is live (it has an entry)
@@ -21,6 +22,13 @@ import static org.kadampabookings.kbs.cli.ui.WindowCheckSupport.section;
  *
  * <p>The seeded staging census holds {@code bo}, {@code fo} and {@code super}, so {@code bo} and
  * {@code fo} are matches, and {@code nobody-swept} stands for a slot this census never saw.
+ *
+ * <p>UNSWEPT USED TO MEAN UNNAMEABLE, and the rule here was that such a slot left the selection where it
+ * was. The reasoning was sound as far as it went — falling back to the visitor would have marked every
+ * row "nothing recorded", which reads as a host nobody has swept — but it answered the wrong question.
+ * On a host nobody HAD swept there was no third option: the list held the visitor alone, so a signed-in
+ * back-office caller was marked by the anonymous tier and 57 of 109 classes drew red on production.
+ * {@link ProvedArmCheck} is that bug; the rule here is now that the caller is named either way.
  *
  * @author Claude Code
  */
@@ -66,11 +74,19 @@ public final class CensusFollowsSessionCheck {
         check("switching to anonymous shows the visitor's marks: " + census.getValue(),
               KbsCliUiApplication.VISITOR_ITEM.equals(census.getValue()));
 
-        section("A slot the census never swept as leaves the selection alone");
+        section("A slot the census never swept as is named all the same");
         picker.setValue(fo);
         picker.setValue(unswept);
-        check("still fo, not the visitor, after switching to an unswept slot: " + census.getValue(),
-              "fo".equals(census.getValue()));
+        check("the unswept slot joins the list: " + census.getItems(),
+              census.getItems().contains("nobody-swept"));
+        check("and the marks are for it, not for the caller before it: " + census.getValue(),
+              "nobody-swept".equals(census.getValue()));
+        // WHAT THE OLD RULE WAS PROTECTING, and it is still protected: the census column goes blank for
+        // a caller nothing recorded, which must not read as a host nobody swept. It is the legend that
+        // says which it is, so the only thing that would be wrong here is going quiet.
+        Label legend = (Label) WindowCheckSupport.field(app, "censusLegend");
+        check("the legend still names whom the marks are for: " + legend.getText(),
+              legend.getText().contains("nobody-swept"));
 
         section("Re-listing the same session is not a switch");
         picker.setValue(bo);

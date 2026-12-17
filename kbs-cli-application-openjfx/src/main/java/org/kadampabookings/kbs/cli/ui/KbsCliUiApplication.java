@@ -1531,8 +1531,12 @@ public final class KbsCliUiApplication extends Application {
                 // header there. Anonymous has no server of its own and keeps whatever is in the header.
                 if (!chosen.anonymous())
                     serverBox.setValue(chosen.identity().server());
+                // REBUILT AND THEN FOLLOWED, rather than followed alone: the new caller may not be in
+                // the list yet, and following cannot pick a name that is not there. Where the header
+                // moved, the census reload above has already done both; where it did not -- two slots
+                // on one server -- nothing else would.
                 if (switched)
-                    followCensusCallerWanted();
+                    syncCensusCallers();
                 // The door answered the caller that WAS selected. Keeping it here would put one
                 // caller's verdicts beside another's name, in a column whose whole claim is "for you".
                 forgetDoorAnswer("The caller changed. Ask the door again to see what it decides for"
@@ -1919,13 +1923,51 @@ public final class KbsCliUiApplication extends Application {
      * beside it. A slot re-signed on the other arm keeps its earlier answers for every root the newer
      * run did not ask, and judging those under the newer arm would be a verdict about a caller that
      * never asked. {@code SweepCensus.RecordedArm} carries the reasoning.
+     *
+     * <p>Where there is NO answer the window may fall back to the arm its own session proves — see
+     * {@link #provedArm}. That is a different claim from judging a measurement and is kept to the case
+     * where there is no measurement to judge.
      */
     private VisibilityDeclaration.Arm censusArmFor(String caller, SweepCensus.Answer answer) {
         if (caller == null)
             return null;
         SweepCensus.RecordedArm recorded = censusArms.get(caller);
-        return SweepCensus.armApplies(recorded, answer)
-               ? VisibilityDeclaration.Arm.ofCode(recorded.code()) : null;
+        if (SweepCensus.armApplies(recorded, answer))
+            return VisibilityDeclaration.Arm.ofCode(recorded.code());
+        // WITH AN ANSWER IN HAND, the paragraph above is the whole rule and this adds nothing: an answer
+        // the recorded arm may not judge is an answer taken by a caller on another arm, and the window's
+        // session now says nothing about who asked then. Only the EXPECTATION -- a pair nothing has
+        // measured -- may be drawn from a token this window is holding.
+        return answer == null ? provedArm(caller) : null;
+    }
+
+    /**
+     * The arm this window's own session proves for a caller, or null when it proves none.
+     *
+     * <p>An arm is not a name somebody typed: it is read off the token the server minted, which is why
+     * a sweep can judge past the {@code none}/{@code server} tier at all. The sweep is not the only
+     * place that token exists, though — this window is signed in with one, and
+     * {@code Arm.codeForSession} is the same rule the sweep applies to it. Without this, the panel on a
+     * host nobody had swept could name the right caller and still judge almost nothing about them.
+     *
+     * <p>THREE CONDITIONS, each of them load-bearing. It must be the caller this window is signed in as,
+     * because no other slot's token is in hand. The session must be on the host the census is for, since
+     * a slot signed in to staging proves nothing about who reads what on production. And it fills an
+     * expectation only, never a verdict on something measured.
+     */
+    private VisibilityDeclaration.Arm provedArm(String caller) {
+        if (caller == null || !caller.equals(runningCallerName()))
+            return null;
+        Caller running = slotPicker.getValue();
+        SessionCache.Identity identity = running == null ? null : running.identity();
+        if (identity == null || identity.audience() == null || censusHost == null)
+            return null;
+        if (!censusHost.equals(ServerEndpoint.hostLabel(identity.server())))
+            return null;
+        // THE SWEEP'S OWN RULE, called and not restated: a cart-link session holds a front-office token
+        // and is the guest arm, and a second copy of that here would be a second opinion about it.
+        return VisibilityDeclaration.Arm.ofCode(VisibilityDeclaration.Arm.codeForSession(
+            identity.audience().tokenCode(), identity.username()));
     }
 
     /**
@@ -2873,6 +2915,18 @@ public final class KbsCliUiApplication extends Application {
         for (String key : census.keySet())
             if (SweepCensus.askedBySomebody(key))
                 slots.add(SweepCensus.callerOf(key));
+        // THE CALLER THIS WINDOW IS SIGNED IN AS IS ALWAYS ONE OF THEM, swept or not. Built from the
+        // census alone, this list held exactly one name on a host nobody had swept -- the visitor -- so
+        // the selector could not point at the person actually signed in, and the panel judged a
+        // back-office session by the anonymous tier: 57 of 109 classes red on production, while the
+        // editor beside it (which asks the session picker) coloured none of them. A panel that cannot
+        // name the caller it is for says the wrong thing about every row, and says it in red.
+        //
+        // Asked through runningCallerName, the SAME question the editor's red asks, so the two cannot
+        // give different answers about who this window is.
+        String signedIn = runningCallerName();
+        if (signedIn != null)
+            slots.add(signedIn);
         items.addAll(slots);
         String was = censusCaller.getValue();
         censusCallerSetByCode = true;
@@ -2951,6 +3005,11 @@ public final class KbsCliUiApplication extends Application {
         SweepCensus.RecordedArm recorded = caller == null ? null : censusArms.get(caller);
         VisibilityDeclaration.Arm arm =
             recorded == null ? null : VisibilityDeclaration.Arm.ofCode(recorded.code());
+        // THE SAME FALLBACK THE CELLS TAKE, or this sentence would count a narrower matrix than the
+        // column under it draws -- and the number is the one thing here nobody re-reads.
+        VisibilityDeclaration.Arm proved = arm != null ? null : provedArm(caller);
+        if (proved != null)
+            arm = proved;
         List<DomainClass> all = DomainModelDescription.classes(KbsDataSource.ID);
         int judged = 0, undeclared = 0, predateTheArm = 0;
         for (DomainClass domainClass : all) {
@@ -2992,6 +3051,16 @@ public final class KbsCliUiApplication extends Application {
                 + " judge the rest."
               : "The rest are `reviewed`, whose own rule governs them, and `super`, which a back-office"
                 + " token does not settle either way.");
+        // WHERE THE ARM CAME FROM, because the two are not the same claim. A recorded arm was proved by
+        // a run that also measured something; this one was proved by the token in this window and has
+        // measured nothing, so every mark beside it is an expectation and the number above says how
+        // many roots that reaches.
+        if (proved != null)
+            said.append("  That arm is proved by this window's own session rather than by a sweep, so"
+                        + " these marks are what the declaration EXPECTS of it")
+                .append(census.isEmpty()
+                        ? " — nothing has been swept here, so nothing is compared with it."
+                        : " where no answer was recorded.");
         if (predateTheArm > 0)
             said.append("  ").append(predateTheArm)
                 .append(predateTheArm == 1 ? " answer was" : " answers were")
@@ -12141,8 +12210,11 @@ public final class KbsCliUiApplication extends Application {
         anonymousCaller = keep.anonymous();
         selectedSlot = keep.anonymous() ? null : keep.name();
         pointHeaderAtCaller(switched, keep);
+        // THE SAME REBUILD as the picker's own handler, and this is the path that matters most: it is
+        // the one that restores the last session at startup, where the list has never been built with a
+        // caller in it at all.
         if (switched)
-            followCensusCallerWanted();
+            syncCensusCallers();
         // A slot may have lapsed since the last look, which is what this method exists to notice -- so
         // the tab in front is asked whether it can still repeat itself.
         refreshRerunable();
