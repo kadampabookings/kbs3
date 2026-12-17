@@ -70,6 +70,8 @@ import javafx.beans.property.SimpleStringProperty;
 import javafx.geometry.Insets;
 import javafx.scene.Scene;
 import javafx.geometry.Pos;
+import javafx.scene.Node;
+import javafx.scene.control.ButtonBar;
 import javafx.scene.control.Button;
 import javafx.scene.control.Alert;
 import javafx.scene.control.ButtonType;
@@ -12753,6 +12755,11 @@ public final class KbsCliUiApplication extends Application {
         // on the statement text, so arming with one spelling and running with another would collect
         // nothing and report it as a plan that never arrived.
         String sent = DqlComments.blank(statement);
+        // THE SAME QUESTION RUN ASKS. An analysis is not a dry run: DqlAnalyze arms the server over the
+        // bus with this very statement, so a statement that cannot be parsed is logged as a refusal
+        // there exactly as a Run of it would be. Half a gate is no gate.
+        if (!mayGoUnparsed(sent, chosen.which()))
+            return;
         QueryParameters.Found found = QueryParameters.of(KbsDataSource.ID, sent);
         if (found.problem() != null) {
             status.setText("✖ " + found.problem());
@@ -13135,6 +13142,133 @@ public final class KbsCliUiApplication extends Application {
      *
      * @return null when it must not run — a refusal, or a dialog the operator cancelled
      */
+    /**
+     * Whether a statement this window's parser cannot read may be sent anyway, having asked first.
+     *
+     * <h3>Why ask at all</h3>
+     *
+     * <p>A statement the parser refuses is refused at the far end too, and the server writes that down:
+     * {@code LocalQueryServiceProvider} logs the statement, and a parse failure on PRODUCTION lands among
+     * the refusals the read census is built to show. A morning of typos is then a morning of entries that
+     * look like a tool being told no, in the one place somebody goes to find out whether a real caller
+     * was. Reported from exactly that: statements sent against production left "Unable to resolve
+     * reference" lines that perturbed the census.
+     *
+     * <h3>A question, never a refusal</h3>
+     *
+     * <p>Cancel is the default and Send anyway is beside it, because this window's domain model is not
+     * necessarily the server's. The window is built from current source; production runs the last deploy.
+     * A field added since parses here and not there, and a field removed does the reverse — so a tool
+     * that refused on its own parse would one day stand between an operator and a statement that works.
+     * The same rule the verb classification follows, and for the same reason: nothing decided in this
+     * process is authoritative about what the server will do.
+     *
+     * <h3>What it stays out of</h3>
+     *
+     * <p>A {@code call} and a transaction command are not DQL and the parser refuses both on sight, so
+     * they are let through untouched. The rule lives HERE rather than in each caller: {@code bind} turns
+     * them back before the DQL path anyway, but Analyze does not, and a guard whose correctness depends
+     * on where it happens to be called from is one that will eventually be called from somewhere else.
+     */
+    private boolean mayGoUnparsed(String sent, String which) {
+        String refusal = parseWarningFor(sent);
+        if (refusal == null)
+            return true;
+        return unparsedApproval.test(refusal, which);
+    }
+
+    /**
+     * What this window would warn about before sending that statement, or null when it would not.
+     *
+     * <p>Separated from the asking so that the DECISION can be checked without a dialog: a window check
+     * runs headless, and a question nobody can answer never returns. See {@link #mayGoUnparsed} for why
+     * a call and a transaction command are let past here rather than at each caller.
+     */
+    String parseWarningFor(String sent) {
+        if (CallCommand.of(sent) != null || WriteBatch.commandIn(sent) != null)
+            return null;
+        return StatementShape.parseRefusal(KbsDataSource.ID, sent);
+    }
+
+    /**
+     * How the window puts that warning to the operator — the dialog, in use; something that answers
+     * without one, in a check.
+     *
+     * <p>A seam rather than a dialog called directly, because the question worth checking is not whether
+     * a box appears: it is whether Run and Analyze HONOUR the answer. A gate that asks and then sends
+     * regardless looks exactly like a working one from outside, and no headless check could tell the
+     * difference without this.
+     */
+    java.util.function.BiPredicate<String, String> unparsedApproval = this::askAboutUnparsed;
+
+    /** The dialog itself: what the parser said, where it was going, and two buttons. */
+    private boolean askAboutUnparsed(String refusal, String which) {
+        Alert ask = unparsedDialog(refusal, which);
+        ButtonType sendAnyway = sendAnywayIn(ask);
+        ask.initOwner(stage);
+        return ask.showAndWait().orElse(ButtonType.CANCEL) == sendAnyway;
+    }
+
+    /** That dialog's Send anyway, which is whichever button is not Cancel. */
+    static ButtonType sendAnywayIn(Alert ask) {
+        for (ButtonType each : ask.getButtonTypes())
+            if (each != ButtonType.CANCEL)
+                return each;
+        return null;
+    }
+
+    /**
+     * Builds it, without showing it - so that what it SAYS can be checked.
+     *
+     * <p>Separate from the showing because the wording is the whole substance of this dialog: the
+     * parser's sentence, which server is about to log it, and which button the return key presses. A
+     * check can read all three from the built dialog; none of it is reachable once showAndWait blocks.
+     */
+    private Alert unparsedDialog(String refusal, String which) {
+        // THE WINDOW'S OWN ANSWER to where it is pointed, not a second parse of the server box. Asking
+        // windowServer() here would re-parse text an operator may be half way through typing, on a path
+        // that is reached by pressing Run - and ServerEndpoint.parse is entitled to refuse what it reads.
+        // Nothing added for a warning should be able to break the thing it was warning about.
+        ServerEnvironment environment = currentEnvironment();
+        String typed = serverBox == null ? "" : serverBox.getEditor().getText();
+        String named = typed == null || typed.isBlank() ? "The server it goes to" : typed.strip();
+        // UNKNOWN COUNTS AS PRODUCTION, because ServerEnvironment.of already decides it that way: a host
+        // it does not recognise is treated as the real one. The louder sentence on a server nobody can
+        // place is the right error to make.
+        String weight = environment == ServerEnvironment.PRODUCTION
+            ? "\n\nThis is PRODUCTION. Its log is where the read census looks for genuine refusals, and"
+              + " a statement refused for a typo reads there like one of them."
+            : "";
+        // The statement's own label ("statement 3 of 9") on its own line, stripped of the separator it
+        // wears in the status bar, where it follows other words rather than beginning a line.
+        String tail = which == null ? "" : which.strip();
+        if (tail.startsWith("·"))
+            tail = tail.substring(1).strip();
+        String labelled = tail.isEmpty() ? "" : "\n\n" + tail;
+        Alert ask = themedAlert(Alert.AlertType.CONFIRMATION);
+        ask.setHeaderText("This statement does not parse here");
+        // THE PARSER'S OWN SENTENCE, not a rewording of it. It is the same sentence the server would log,
+        // so an operator who sees it here and later reads a log sees one fact twice rather than two.
+        ask.setContentText(refusal + "\n\n" + named + " will parse it too, refuse it, and record that"
+                           + " refusal." + weight
+                           + "\n\nThis window's model is built from current source and may not be the"
+                           + " one that server runs, so it can be wrong about this." + labelled);
+        ButtonType sendAnyway = new ButtonType("Send anyway", ButtonBar.ButtonData.OK_DONE);
+        ask.getButtonTypes().setAll(ButtonType.CANCEL, sendAnyway);
+        ask.getDialogPane().setMinWidth(520);
+        // CANCEL CARRIES THE RETURN KEY. The dialog interrupts somebody who pressed Run and is expecting
+        // to wait, and a default Send anyway would be dismissed by the reflex that opened it.
+        Node sending = ask.getDialogPane().lookupButton(sendAnyway);
+        if (sending instanceof Button button)
+            button.setDefaultButton(false);
+        Node cancelling = ask.getDialogPane().lookupButton(ButtonType.CANCEL);
+        if (cancelling instanceof Button button) {
+            button.setDefaultButton(true);
+            button.requestFocus();
+        }
+        return ask;
+    }
+
     private Bound bind(Chosen chosen, String[] preset) {
         String statement = chosen.statement();
         // BLANKED ONCE, and used for the parameter scan as well as for the send. DQL would ignore a
@@ -13179,6 +13313,11 @@ public final class KbsCliUiApplication extends Application {
                              call.bindsSecret() ? null : askedFor,
                              callNote(call, values), chosen.which(), null, null, call);
         }
+        // ASKED BEFORE THE VALUES ARE. A statement the parser cannot read is not improved by filling in
+        // its parameters, and a dialog asking for $1 ahead of the one saying the statement is wrong puts
+        // two questions in the wrong order. Everything that is not DQL has already turned back above.
+        if (!mayGoUnparsed(sent, chosen.which()))
+            return null;
         // WHICH DOOR, and it is decided BEFORE the values are asked for. A write goes to the submit
         // endpoint and a read to the query one -- and a write that cannot bind its values is refused on
         // the grounds of how it is WRITTEN, which is known now. Asking for the values first and refusing
