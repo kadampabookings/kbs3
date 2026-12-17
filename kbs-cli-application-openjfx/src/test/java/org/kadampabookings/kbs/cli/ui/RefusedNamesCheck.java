@@ -148,7 +148,7 @@ public final class RefusedNamesCheck {
                                                                       String.class);
         unparsed.setAccessible(true);
         Alert other = (Alert) unparsed.invoke(app, "anything at all", "");
-        ButtonType sendAnyway = KbsCliUiApplication.sendAnywayIn(one);
+        ButtonType sendAnyway = KbsCliUiApplication.goAheadIn(one);
         check("the same two buttons as the parse warning",
               one.getButtonTypes().size() == 2 && sendAnyway != null
               && "Send anyway".equals(sendAnyway.getText())

@@ -137,7 +137,7 @@ public final class UnparsedStatementCheck {
               onStaging.endsWith("so it can be wrong about this."));
 
         Alert buttons = (Alert) build.invoke(app, "anything at all", "");
-        ButtonType sendAnyway = KbsCliUiApplication.sendAnywayIn(buttons);
+        ButtonType sendAnyway = KbsCliUiApplication.goAheadIn(buttons);
         check("two buttons, and the other one says what it does: "
               + (sendAnyway == null ? "none" : sendAnyway.getText()),
               buttons.getButtonTypes().size() == 2 && sendAnyway != null

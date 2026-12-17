@@ -11610,16 +11610,37 @@ public final class KbsCliUiApplication extends Application {
             return;
         }
         if (!entry.server().equals(mine)) {
-            status.setText("✖ That ran against " + entry.server() + ", and this window is on " + mine
-                           + ". One window talks to one server, so it cannot be repeated here —"
-                           + " open another window on that server, or append it to the pad.");
+            // ASKED, NOT REFUSED (changed December 2026). This used to be a flat no, on the grounds that
+            // one window talks to one server. That is still true, and it is still never silent - but
+            // the two things an operator most wants from a history are to rehearse on staging what they
+            // will run on production, and to replay on staging what production already ran. A blocker
+            // that stands in the way of both is answered by copying the text into the pad, which is the
+            // same statement on the same server with none of this window's knowledge of where it came
+            // from. Better to ask, and to say exactly what will differ.
+            if (!elsewhereApproval.test(entry, mine))
+                return;
+            // NOT A REPEAT, AND IT DOES NOT PRETEND TO BE. The caller a row records belongs to the
+            // server it ran against - ResultOrigin.isAvailable compares the server too - so there is no
+            // session here that could repeat it as it was, whatever Settings says about substituting
+            // one. The dialog names the caller it will run as instead, which is the consent the
+            // substitution rule exists to require; what it forbids is doing that QUIETLY.
+            //
+            // The values are asked for again rather than carried over, and that is the point rather
+            // than an omission: the recorded parameters are ids, and an id names one row on one server
+            // and a different row on the other. Pressing a button must not send yesterday's production
+            // id into a staging statement unseen.
+            runAll(List.of(new Chosen(entry.statement(),
+                       " · from " + (template ? "favourites" : "history") + ", recorded against "
+                       + entry.server() + ", run here as " + callerLabel())),
+                   noCarriedValues(entry), rerunOpensNewTab);
             return;
         }
         // A TEMPLATE RUNS AS WHOEVER IS SELECTED NOW, and asks for its values. There is no caller to
         // check it against: a template keeps none, deliberately, so there is also no claim being made
         // that this is a repeat of anything. The tab names the caller that actually ran it, as it does
-        // for anything else. The cross-server refusal above still stands -- a probe kept against
-        // staging is not a probe you meant to send somewhere else by pressing one button.
+        // for anything else. The cross-server QUESTION above is asked of a template too -- a probe kept
+        // against staging is not a probe you meant to send somewhere else by pressing one button, so it
+        // is said out loud before it goes.
         if (template) {
             runAll(List.of(new Chosen(entry.statement(), " · from favourites")),
                    new String[0], rerunOpensNewTab);
@@ -13278,16 +13299,72 @@ public final class KbsCliUiApplication extends Application {
     /** The same seam for the other question, and for the same reason. */
     java.util.function.BiPredicate<List<String>, String> refusedNamesApproval = this::askAboutRefusedNames;
 
+    /** And for running a recorded statement against a server it was not recorded against. */
+    java.util.function.BiPredicate<StatementHistory.Entry, String> elsewhereApproval =
+        this::askAboutAnotherServer;
+
+    /**
+     * Whether a statement recorded against one server may be run against this window's.
+     *
+     * <p>Everything this says is a difference the operator is about to accept: a different server, a
+     * different caller, and values that will be asked for again. None of it is advice - the window
+     * cannot know whether 1857 means the same event on both - so it names the differences and lets the
+     * person who does know decide.
+     */
+    private boolean askAboutAnotherServer(StatementHistory.Entry entry, String mine) {
+        Alert ask = anotherServerDialog(entry, mine);
+        ButtonType running = goAheadIn(ask);
+        ask.initOwner(stage);
+        return ask.showAndWait().orElse(ButtonType.CANCEL) == running;
+    }
+
+    /**
+     * What a cross-server run starts its values from: NONE, whatever the row recorded.
+     *
+     * <p>Named rather than written as an empty array at the call site because the dialog PROMISES this -
+     * it tells the operator the values will be asked for again - and a promise a caller can quietly stop
+     * keeping is worse than one never made. The reason is that recorded parameters are ids, and an id
+     * names one row on one server and a different row on the other: carrying 1857 from production into
+     * a staging statement at the press of a button is the mistake this whole dialog exists to prevent,
+     * arriving through the back door.
+     */
+    private static String[] noCarriedValues(StatementHistory.Entry entry) {
+        return new String[0];
+    }
+
+    /** Builds it without showing it, so that what it promises can be checked. */
+    private Alert anotherServerDialog(StatementHistory.Entry entry, String mine) {
+        StringBuilder said = new StringBuilder("Recorded against ").append(entry.server())
+            .append(", as ").append(entry.who()).append(".\nThis window is on ").append(mine).append(".");
+        StatementShape.Shape shape = StatementShape.of(KbsDataSource.ID, entry.statement());
+        if (shape.writes())
+            said.append("\n\nIt is a write")
+                .append(shape.target() == null ? "" : " on " + shape.target()).append(".");
+        said.append("\n\nIt will not be a repeat of what was recorded: it goes to this window's server,"
+                    + " as ").append(callerLabel())
+            .append(", which is a different session from the one that ran it.");
+        if (!entry.parameters().isEmpty())
+            said.append("\n\nIts values are asked for again rather than carried across, because an id"
+                        + " names one row on one server and another row on the other.");
+        if (currentEnvironment() == ServerEnvironment.PRODUCTION)
+            said.append("\n\nThis window is on PRODUCTION.");
+        Alert ask = themedAlert(Alert.AlertType.CONFIRMATION);
+        ask.setHeaderText("That statement ran against another server");
+        ask.setContentText(said.toString());
+        confirmButtons(ask, "Run here");
+        return ask;
+    }
+
     /** The dialog itself: what the parser said, where it was going, and two buttons. */
     private boolean askAboutUnparsed(String refusal, String which) {
         Alert ask = unparsedDialog(refusal, which);
-        ButtonType sendAnyway = sendAnywayIn(ask);
+        ButtonType sendAnyway = goAheadIn(ask);
         ask.initOwner(stage);
         return ask.showAndWait().orElse(ButtonType.CANCEL) == sendAnyway;
     }
 
-    /** That dialog's Send anyway, which is whichever button is not Cancel. */
-    static ButtonType sendAnywayIn(Alert ask) {
+    /** A confirmation's go-ahead button, which is whichever one is not Cancel. */
+    static ButtonType goAheadIn(Alert ask) {
         for (ButtonType each : ask.getButtonTypes())
             if (each != ButtonType.CANCEL)
                 return each;
@@ -13303,7 +13380,7 @@ public final class KbsCliUiApplication extends Application {
      */
     private boolean askAboutRefusedNames(List<String> shut, String which) {
         Alert ask = refusedNamesDialog(shut, which);
-        ButtonType sendAnyway = sendAnywayIn(ask);
+        ButtonType sendAnyway = goAheadIn(ask);
         ask.initOwner(stage);
         return ask.showAndWait().orElse(ButtonType.CANCEL) == sendAnyway;
     }
@@ -13367,20 +13444,31 @@ public final class KbsCliUiApplication extends Application {
         Alert ask = themedAlert(Alert.AlertType.CONFIRMATION);
         ask.setHeaderText(header);
         ask.setContentText(body + weight + "\n\n" + caveat + (tail.isEmpty() ? "" : "\n\n" + tail));
-        ButtonType sendAnyway = new ButtonType("Send anyway", ButtonBar.ButtonData.OK_DONE);
-        ask.getButtonTypes().setAll(ButtonType.CANCEL, sendAnyway);
+        confirmButtons(ask, "Send anyway");
+        return ask;
+    }
+
+    /**
+     * Two buttons on a dialog that interrupts somebody: Cancel, carrying the return key, and the one
+     * that goes ahead beside it.
+     *
+     * <p>CANCEL IS THE DEFAULT everywhere this is used, because every one of these dialogs interrupts a
+     * person who has just pressed something and is waiting for it to happen. The same reflex that opened
+     * it lands on the default button, and that button must not be the one that acts.
+     */
+    private static ButtonType confirmButtons(Alert ask, String goAhead) {
+        ButtonType going = new ButtonType(goAhead, ButtonBar.ButtonData.OK_DONE);
+        ask.getButtonTypes().setAll(ButtonType.CANCEL, going);
         ask.getDialogPane().setMinWidth(520);
-        // CANCEL CARRIES THE RETURN KEY. The dialog interrupts somebody who pressed Run and is expecting
-        // to wait, and a default Send anyway would be dismissed by the reflex that opened it.
-        Node sending = ask.getDialogPane().lookupButton(sendAnyway);
-        if (sending instanceof Button button)
+        Node ahead = ask.getDialogPane().lookupButton(going);
+        if (ahead instanceof Button button)
             button.setDefaultButton(false);
         Node cancelling = ask.getDialogPane().lookupButton(ButtonType.CANCEL);
         if (cancelling instanceof Button button) {
             button.setDefaultButton(true);
             button.requestFocus();
         }
-        return ask;
+        return going;
     }
 
     private Alert unparsedDialog(String refusal, String which) {

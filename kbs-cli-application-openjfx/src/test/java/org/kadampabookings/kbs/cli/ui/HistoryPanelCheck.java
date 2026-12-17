@@ -26,10 +26,13 @@ import static org.kadampabookings.kbs.cli.ui.WindowCheckSupport.section;
  * <ul>
  *   <li><b>Append must append.</b> The pad is the operator's working text, and a panel that replaced
  *       it would destroy unsaved work to save a paste.</li>
- *   <li><b>Rerun must refuse across servers.</b> One process talks to one server, so a row recorded
- *       against another host cannot be repeated here -- and running the same text against a different
- *       database while calling it a repeat is the exact failure this panel would otherwise add to a
- *       tool whose whole purpose is comparing what callers may read.</li>
+ *   <li><b>Rerun must ASK across servers.</b> One process still talks to one server, and running the
+ *       same text against a different database while calling it a repeat is the exact failure this
+ *       panel would otherwise add to a tool whose whole purpose is comparing what callers may read.
+ *       What changed in December 2026 is the answer to it: the window states the differences and lets
+ *       the operator decide, rather than refusing a thing people legitimately want -- rehearsing on
+ *       staging what will run on production, and replaying on staging what production ran.
+ *       RerunElsewhereCheck covers what it says; this covers that it is asked at all.</li>
  *   <li><b>The panel must read the FILE.</b> A list fed only by this window's own runs would disagree
  *       with a second window of the same tool, silently.</li>
  * </ul>
@@ -266,7 +269,7 @@ public class HistoryPanelCheck {
         check("an empty pad gets the statement and no leading blank line",
               pad.getText().equals("select count(1) from Person"));
 
-        section("Rerun REFUSES across servers, rather than repeating it somewhere else");
+        section("Rerun ASKS across servers, rather than repeating it somewhere else unasked");
         javafx.scene.control.ComboBox<?> serverBox =
             (javafx.scene.control.ComboBox<?>) WindowCheckSupport.field(app, "serverBox");
         serverBox.getEditor().setText("wss://kadampabookings.org:443");
@@ -275,11 +278,18 @@ public class HistoryPanelCheck {
         Method rerun = KbsCliUiApplication.class
             .getDeclaredMethod("rerunFromHistory", StatementHistory.Entry.class, boolean.class);
         rerun.setAccessible(true);
-        rerun.invoke(app, list.getItems().get(0), false);   // the row is staging; the window is on production
-        check("it says no", status.getText().startsWith("✖"));
-        check("and it names BOTH servers, so the refusal can be acted on",
-              status.getText().contains("staging.kadampabookings.org")
-              && status.getText().contains("wss://kadampabookings.org:443"));
+        // THE DANGEROUS DIRECTION: the row ran on staging and this window is on production. Only the
+        // refusing answer is driven here - this window is pointed at production, and a check must not
+        // be one approval away from sending anything there.
+        java.util.concurrent.atomic.AtomicReference<String> asked = new java.util.concurrent.atomic.AtomicReference<>();
+        app.elsewhereApproval = (entry, mine) -> { asked.set(entry.server() + " -> " + mine); return false; };
+        status.setText("untouched");
+        rerun.invoke(app, list.getItems().get(0), false);
+        check("it asks rather than refusing: " + asked.get(), asked.get() != null);
+        check("and the question names BOTH servers, so it can be answered",
+              asked.get().contains("staging.kadampabookings.org")
+              && asked.get().contains("wss://kadampabookings.org:443"));
+        check("answered no, nothing ran and nothing was said", "untouched".equals(status.getText()));
 
         section("A theme flip reaches this panel too");
         // The failure this file already records once: a style string is baked in when a label is
