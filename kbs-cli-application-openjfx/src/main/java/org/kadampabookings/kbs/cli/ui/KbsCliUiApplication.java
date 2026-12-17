@@ -12,6 +12,7 @@ import dev.webfx.stack.db.query.cli.Audience;
 import dev.webfx.stack.db.query.cli.CallerSession;
 import dev.webfx.stack.db.query.cli.ClientRuntime;
 import dev.webfx.stack.db.query.cli.DelimitedText;
+import dev.webfx.stack.db.query.cli.DqlColouring;
 import dev.webfx.stack.db.query.cli.DqlComments;
 import dev.webfx.stack.db.query.cli.SlotNames;
 import dev.webfx.stack.db.query.cli.DqlEntityTable;
@@ -13171,10 +13172,83 @@ public final class KbsCliUiApplication extends Application {
      * on where it happens to be called from is one that will eventually be called from somewhere else.
      */
     private boolean mayGoUnparsed(String sent, String which) {
+        // THE CERTAIN DOUBT FIRST. A statement that does not parse is refused by any server, whatever it
+        // names; a statement that parses but names something shut is refused by this one, for this
+        // caller. Asking both at once would be two dialogs for one Run, and the first already answers.
         String refusal = parseWarningFor(sent);
-        if (refusal == null)
+        if (refusal != null)
+            return unparsedApproval.test(refusal, which);
+        List<String> shut = refusedNamesIn(sent);
+        if (shut.isEmpty())
             return true;
-        return unparsedApproval.test(refusal, which);
+        return refusedNamesApproval.test(shut, which);
+    }
+
+    /**
+     * The names in this statement the caller it will run as cannot read - the red ones, found the same
+     * way the red is.
+     *
+     * <h3>The same walk, not a second opinion</h3>
+     *
+     * <p>Every span comes from {@link DqlColouring#spans} with the same vocabulary and the same root the
+     * editor paints with, and each one is put to the SAME two predicates
+     * ({@link #refusedToTheRunningCaller}, {@link #refusedColumnToTheRunningCaller}) that decide whether
+     * to paint it red. That is deliberate and worth keeping: a warning worked out from its own reading of
+     * the statement would eventually name something that is not red, or stay quiet about something that
+     * is, and an operator who sees the two disagree stops believing both.
+     *
+     * <h3>What it stays quiet about</h3>
+     *
+     * <p>Only SHUT, because only SHUT is red - a root nothing has judged, or one no declaration covers,
+     * keeps its ordinary colour under this window's standing rule that an unmeasured thing is not
+     * reported as a finding. A watched column is not refused either: the server serves it and notes the
+     * read, so it is not red and is not named here.
+     *
+     * <p>Comments are already blanked by the time a statement reaches this - both callers blank before
+     * anything else - so the walk starts outside a block comment on every line and a name mentioned in a
+     * comment cannot raise a warning about a statement that never names it.
+     */
+    List<String> refusedNamesIn(String sent) {
+        if (sent == null || sent.isBlank()
+            || CallCommand.of(sent) != null || WriteBatch.commandIn(sent) != null)
+            return List.of();
+        DqlColouring.Vocabulary vocabulary = DqlColouring.Vocabulary.of(KbsDataSource.ID);
+        // NO VOCABULARY, NO VERDICT. Same rule as the parse warning: a tool that has not looked is not
+        // entitled to tell somebody their statement is wrong.
+        if (vocabulary.classNames().isEmpty())
+            return List.of();
+        String root = DqlColouring.rootClassOf(sent, vocabulary);
+        String[] lines = sent.split("\n", -1);
+        // ONE PROBLEM, NOT TWO. A class the caller cannot read at all makes every column of it moot, so
+        // a statement selecting a staff-only comment FROM a back-office class is told about the class
+        // and not about both. The classes are gathered first for exactly that: the column is reached
+        // before its owner in "select comment from History", so the question cannot be answered in one
+        // pass without reporting the column and then taking it back.
+        java.util.Set<String> shutClasses = new java.util.LinkedHashSet<>();
+        for (String line : lines)
+            for (DqlColouring.Span span : DqlColouring.spans(line, vocabulary, false, root))
+                if (span.kind() == DqlColouring.Kind.CLASS
+                    && refusedToTheRunningCaller(line.substring(span.start(), span.end())))
+                    shutClasses.add(line.substring(span.start(), span.end()));
+        List<String> shut = new java.util.ArrayList<>();
+        for (String line : lines)
+            for (DqlColouring.Span span : DqlColouring.spans(line, vocabulary, false, root)) {
+                String text = line.substring(span.start(), span.end());
+                if (span.kind() == DqlColouring.Kind.CLASS && shutClasses.contains(text))
+                    addOnce(shut, text + " \u2014 this caller's tier does not read it");
+                else if (span.kind() == DqlColouring.Kind.FIELD && span.owner() != null
+                         && !shutClasses.contains(span.owner())
+                         && refusedColumnToTheRunningCaller(span.owner(), text))
+                    addOnce(shut, span.owner() + "." + text
+                            + " \u2014 a column the server refuses this caller");
+            }
+        return shut;
+    }
+
+    /** Once each, in the order they are written: a class named four times is one thing to be told. */
+    private static void addOnce(List<String> into, String line) {
+        if (!into.contains(line))
+            into.add(line);
     }
 
     /**
@@ -13201,6 +13275,9 @@ public final class KbsCliUiApplication extends Application {
      */
     java.util.function.BiPredicate<String, String> unparsedApproval = this::askAboutUnparsed;
 
+    /** The same seam for the other question, and for the same reason. */
+    java.util.function.BiPredicate<List<String>, String> refusedNamesApproval = this::askAboutRefusedNames;
+
     /** The dialog itself: what the parser said, where it was going, and two buttons. */
     private boolean askAboutUnparsed(String refusal, String which) {
         Alert ask = unparsedDialog(refusal, which);
@@ -13224,35 +13301,72 @@ public final class KbsCliUiApplication extends Application {
      * parser's sentence, which server is about to log it, and which button the return key presses. A
      * check can read all three from the built dialog; none of it is reachable once showAndWait blocks.
      */
-    private Alert unparsedDialog(String refusal, String which) {
-        // THE WINDOW'S OWN ANSWER to where it is pointed, not a second parse of the server box. Asking
-        // windowServer() here would re-parse text an operator may be half way through typing, on a path
-        // that is reached by pressing Run - and ServerEndpoint.parse is entitled to refuse what it reads.
-        // Nothing added for a warning should be able to break the thing it was warning about.
-        ServerEnvironment environment = currentEnvironment();
+    private boolean askAboutRefusedNames(List<String> shut, String which) {
+        Alert ask = refusedNamesDialog(shut, which);
+        ButtonType sendAnyway = sendAnywayIn(ask);
+        ask.initOwner(stage);
+        return ask.showAndWait().orElse(ButtonType.CANCEL) == sendAnyway;
+    }
+
+    /**
+     * The other dialog: what is red in this statement, and who it is red for.
+     *
+     * <p>Named for a CALLER, not for the window, because that is what the answer turns on - the same
+     * statement is refused as one caller and served as another, and a warning that did not say which
+     * would send somebody looking for a fault in their statement. It is the session in the picker, which
+     * is the caller Run is about to use.
+     */
+    private Alert refusedNamesDialog(List<String> shut, String which) {
+        StringBuilder names = new StringBuilder();
+        // A HANDFUL, NOT A CATALOGUE. A statement naming thirty shut things has one problem, not thirty,
+        // and a dialog nobody can read to the end is a dialog nobody reads.
+        int shown = Math.min(shut.size(), 6);
+        for (int i = 0; i < shown; i++)
+            names.append("\n    \u2022 ").append(shut.get(i));
+        if (shut.size() > shown)
+            names.append("\n    \u2026 and ").append(shut.size() - shown).append(" more");
+        return warningDialog("This statement names what this session cannot read",
+            "As " + runningCallerDescribed() + ", the server will not serve:" + names
+            + "\n\n" + serverNamed() + " will refuse the read and record that refusal.",
+            "This window judges that from the declaration built into it and the session in the picker,"
+            + " so it can be wrong about this.", which);
+    }
+
+    /** The caller a statement will run as, in words a dialog can use. */
+    private String runningCallerDescribed() {
+        String running = runningCallerName();
+        return running == null ? "a signed-out visitor" : running;
+    }
+
+    /** What to call the server in a sentence: what is typed in the header, or nothing to point at. */
+    private String serverNamed() {
         String typed = serverBox == null ? "" : serverBox.getEditor().getText();
-        String named = typed == null || typed.isBlank() ? "The server it goes to" : typed.strip();
+        return typed == null || typed.isBlank() ? "The server it goes to" : typed.strip();
+    }
+
+    /**
+     * The ending both warnings share: how much weight the server deserves, the admission that this
+     * window can be wrong, which statement it was, and the two buttons.
+     *
+     * <p>One place, because the two dialogs differ only in what they found. When the production sentence
+     * was written twice it would have drifted the first time one of them was reworded.
+     */
+    private Alert warningDialog(String header, String body, String caveat, String which) {
         // UNKNOWN COUNTS AS PRODUCTION, because ServerEnvironment.of already decides it that way: a host
         // it does not recognise is treated as the real one. The louder sentence on a server nobody can
         // place is the right error to make.
-        String weight = environment == ServerEnvironment.PRODUCTION
+        String weight = currentEnvironment() == ServerEnvironment.PRODUCTION
             ? "\n\nThis is PRODUCTION. Its log is where the read census looks for genuine refusals, and"
               + " a statement refused for a typo reads there like one of them."
             : "";
         // The statement's own label ("statement 3 of 9") on its own line, stripped of the separator it
         // wears in the status bar, where it follows other words rather than beginning a line.
         String tail = which == null ? "" : which.strip();
-        if (tail.startsWith("·"))
+        if (tail.startsWith("\u00b7"))
             tail = tail.substring(1).strip();
-        String labelled = tail.isEmpty() ? "" : "\n\n" + tail;
         Alert ask = themedAlert(Alert.AlertType.CONFIRMATION);
-        ask.setHeaderText("This statement does not parse here");
-        // THE PARSER'S OWN SENTENCE, not a rewording of it. It is the same sentence the server would log,
-        // so an operator who sees it here and later reads a log sees one fact twice rather than two.
-        ask.setContentText(refusal + "\n\n" + named + " will parse it too, refuse it, and record that"
-                           + " refusal." + weight
-                           + "\n\nThis window's model is built from current source and may not be the"
-                           + " one that server runs, so it can be wrong about this." + labelled);
+        ask.setHeaderText(header);
+        ask.setContentText(body + weight + "\n\n" + caveat + (tail.isEmpty() ? "" : "\n\n" + tail));
         ButtonType sendAnyway = new ButtonType("Send anyway", ButtonBar.ButtonData.OK_DONE);
         ask.getButtonTypes().setAll(ButtonType.CANCEL, sendAnyway);
         ask.getDialogPane().setMinWidth(520);
@@ -13267,6 +13381,15 @@ public final class KbsCliUiApplication extends Application {
             button.requestFocus();
         }
         return ask;
+    }
+
+    private Alert unparsedDialog(String refusal, String which) {
+        // THE PARSER'S OWN SENTENCE, not a rewording of it. It is the same sentence the server would log,
+        // so an operator who sees it here and later reads a log sees one fact twice rather than two.
+        return warningDialog("This statement does not parse here",
+            refusal + "\n\n" + serverNamed() + " will parse it too, refuse it, and record that refusal.",
+            "This window's model is built from current source and may not be the one that server runs,"
+            + " so it can be wrong about this.", which);
     }
 
     private Bound bind(Chosen chosen, String[] preset) {

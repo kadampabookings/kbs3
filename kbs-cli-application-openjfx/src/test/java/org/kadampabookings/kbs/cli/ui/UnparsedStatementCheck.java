@@ -39,6 +39,10 @@ public final class UnparsedStatementCheck {
         Stage stage = new Stage();
         app.start(stage);
         stage.show();
+        // THE OTHER WARNING, ANSWERED. This check is about the parse one; the window also asks about
+        // names the session cannot read (RefusedNamesCheck), and a statement here that happened to name
+        // one would stop at a dialog nothing in a headless run can answer.
+        app.refusedNamesApproval = (shut, which) -> true;
 
         section("What the window warns about before sending");
         check("a plain read passes without a word",

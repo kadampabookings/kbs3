@@ -57,6 +57,9 @@ public final class WriteWiringCheck {
         // a dialog in a headless run is a check that never returns rather than one that fails. Answering
         // it here keeps this check about what it was always about.
         app.unparsedApproval = (refusal, which) -> true;
+        // AND THE OTHER WARNING, for the same reason: DocumentLine is declared `g`, so the window's
+        // default caller - a signed-out visitor - cannot read it, and binding that delete asks.
+        app.refusedNamesApproval = (shut, which) -> true;
 
         Label transaction = (Label) field(app, "transactionLabel");
         Button run = (Button) field(app, "run");
