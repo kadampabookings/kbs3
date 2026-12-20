@@ -2963,6 +2963,8 @@ public final class KbsCli {
                 : new Invariant.Measurement(
                     probe.name(), caller == null ? callerName : caller.label(), count,
                     baseline == null ? null : baseline.count(), reachable);
+            if (!refused && caller != null && caller.unrestricted())
+                measurement = measurement.asUnrestricted();
 
             System.out.println();
             if (probe.invariants().isEmpty()) {

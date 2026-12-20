@@ -2,7 +2,11 @@ package org.kadampabookings.kbs.cli.readscope;
 
 import dev.webfx.stack.db.query.cli.SessionCache;
 
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 
 /**
  * A named set of probes, the callers to ask them as, and whether the answers are counted or explained.
@@ -47,6 +51,11 @@ import java.util.List;
  *                     unscoped one, and taking the largest count would assume the very thing the
  *                     comparison exists to test.
  * @param adminSlot   who arms and collects a plan — required by {@link Kind#ANALYZE}, refused otherwise
+ * @param expectedCallers which {@link RehearsalMatrix} identity each slot must hold, by slot name, or empty when
+ *                     the scenario does not care who is in them. A slot's name is whatever somebody typed at
+ *                     sign-in; once a run named "one organisation" was a platform super administrator, and every
+ *                     relation agreed with it. Naming the identity lets the runner refuse the wrong person before
+ *                     asking anything, and tells it which events that person's grants reach.
  *
  * @author Claude Code
  */
@@ -56,7 +65,14 @@ public record Scenario(String name,
                        List<Probe> probes,
                        List<String> callerSlots,
                        String baselineSlot,
-                       String adminSlot) {
+                       String adminSlot,
+                       Map<String, String> expectedCallers) {
+
+    /** A scenario that does not say who its slots must hold, which is all of them but one. */
+    public Scenario(String name, String summary, Kind kind, List<Probe> probes, List<String> callerSlots,
+                    String baselineSlot, String adminSlot) {
+        this(name, summary, kind, probes, callerSlots, baselineSlot, adminSlot, Map.of());
+    }
 
     /** Whether a scenario measures answers, or explains how the server produced them. */
     public enum Kind {
@@ -137,6 +153,22 @@ public record Scenario(String name,
             throw new IllegalArgumentException("Scenario '" + name + "' only counts, so an administrator"
                 + " slot would never be used. Remove it, or make the scenario analyse.");
         }
+        // Copied into a map that keeps its order, because it is printed.
+        expectedCallers = expectedCallers == null ? Map.of()
+                          : Collections.unmodifiableMap(new LinkedHashMap<>(expectedCallers));
+        for (Map.Entry<String, String> expected : expectedCallers.entrySet()) {
+            if (!callerSlots.contains(expected.getKey()))
+                throw new IllegalArgumentException("Scenario '" + name + "' says who '" + expected.getKey()
+                    + "' must be but never asks as it");
+            if (RehearsalMatrix.caller(expected.getValue()) == null)
+                throw new IllegalArgumentException("Scenario '" + name + "' expects '" + expected.getValue()
+                    + "' in '" + expected.getKey() + "', which is not one of: " + RehearsalMatrix.labels());
+        }
+    }
+
+    /** Who this slot must hold, or null when the scenario does not say. */
+    public RehearsalMatrix.Caller expectedCaller(String slot) {
+        return slot == null ? null : RehearsalMatrix.caller(expectedCallers.get(slot));
     }
 
     private static void requireUsableSlot(String scenario, String slot, String role) {
@@ -191,6 +223,10 @@ public record Scenario(String name,
                + (callerSlots.isEmpty() ? "  (no session)" : "  as " + String.join(", ", callerSlots))
                + (baselineSlot == null ? "" : "  (baseline " + baselineSlot + ")")
                + (adminSlot == null ? "" : "  (arming as " + adminSlot + ")")
+               + expectedCallers.keySet().stream()
+                     .map(slot -> "\n    " + slot + " must be person " + expectedCaller(slot).personId()
+                                  + " (" + expectedCaller(slot).grant() + ")")
+                     .collect(Collectors.joining())
                + "\n    " + summary
                + "\n    " + probes.size() + " probe" + (probes.size() == 1 ? "" : "s") + ": "
                + namedProbes();

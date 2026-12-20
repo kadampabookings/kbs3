@@ -1059,6 +1059,8 @@ public final class Probes {
         // never asked.
         for (Probe probe : ClientReadDenyProbes.all())
             register(probe);
+        for (Probe probe : BackofficeScopeProbes.all())
+            register(probe);
     }
 
     /**
