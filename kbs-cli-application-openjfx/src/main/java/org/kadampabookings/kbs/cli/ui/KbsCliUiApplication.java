@@ -15427,6 +15427,9 @@ public final class KbsCliUiApplication extends Application {
      *
      * <p>An HBox for the reason {@link #preview} gives at length: a TextFlow wraps, and asked how tall
      * it wants to be inside a header it answers for a paragraph.
+     *
+     * <p>Returned inside a {@link PaintedHeader}, which is what keeps the words below in the column they
+     * belong to. Nothing else does: a header's graphic is not clipped by anything above it.
      */
     private javafx.scene.Node headerText(String header, String root) {
         HBox flow = new HBox();
@@ -15446,7 +15449,92 @@ public final class KbsCliUiApplication extends Application {
         }
         if (at < header.length())
             flow.getChildren().add(gap(header.substring(at)));
-        return flow;
+        // THE WORDS ARE NOT THE WHOLE HEADER. What the column carries is the box below, whose one job
+        // is to keep these words inside the width the column actually turned out to have.
+        return new PaintedHeader(flow);
+    }
+
+    /**
+     * A painted header, kept inside its own column.
+     *
+     * <h3>What it is for</h3>
+     *
+     * <p>NOTHING CLIPS A COLUMN HEADER'S GRAPHIC. A table CELL is clipped by JavaFX itself — every one
+     * carries a rectangle the width of its column (measured, not assumed) — and one made of plain TEXT truncates
+     * itself with an ellipsis. A header made of NODES has neither: it stays exactly as wide as the words
+     * in it, wherever the column's edges have got to. The constrained resize policy makes columns
+     * narrower than they asked for as soon as more are asked for than fit, so a read of a class with many
+     * fields drew its headers through one another the whole way across — {@code abcNames},
+     * {@code accountPerson} and {@code accountPersonRevokedDate} in one smear. Reported by Bruno,
+     * 2026-12-17, off a read of Person.
+     *
+     * <h3>Three things, and the first alone is not enough</h3>
+     *
+     * <p>An HBox refuses to be narrower than the words in it, so it is told it may be
+     * ({@code setMinWidth(0)}). Measured: with that line the box is the header's width exactly, and
+     * without it the box is the words' width whatever the header's is. But that fixes the BOX and not
+     * the drawing — a box does not clip what it holds, and the words carried on being painted past both
+     * its edges. So the words are clipped to it.
+     *
+     * <p>And a clip that says nothing about itself is a worse lie than the overlap was.
+     * {@code accountPerson} is a real field of Person and so is {@code accountPersonRevokedDate}; a
+     * silent cut turns the second into the first, and nothing on screen says the name goes on. So a cut
+     * header ends in a mark — the one a PLAIN header would have ended in, read off a Label rather than
+     * spelled here, because the two readings of one answer are one toggle apart and should cut a name
+     * the same way.
+     */
+    private static final class PaintedHeader extends StackPane {
+
+        private final HBox words;
+        private final javafx.scene.text.Text more;
+        private final javafx.scene.shape.Rectangle room = new javafx.scene.shape.Rectangle();
+
+        PaintedHeader(HBox words) {
+            this.words = words;
+            // DIMMED, as everything that says "there is more of this than you can see" is dimmed in
+            // this window: the preview's trailing `…`, the dot joining two names.
+            this.more = piece(cutMark(), Theme.EXPIRED.get(), false);
+            words.setMinWidth(0);
+            words.setClip(room);
+            setMinWidth(0);
+            getChildren().addAll(words, more);
+            StackPane.setAlignment(more, Pos.CENTER_RIGHT);
+        }
+
+        @Override
+        protected void layoutChildren() {
+            double have = getWidth();
+            boolean cut = words.prefWidth(-1) > have + 0.5;
+            // CENTRED WHILE IT FITS, which is where a header sits and what the raw reading's headers do
+            // beside it. Hard left once it does not: centring a name too long for its column cuts the
+            // START of it as well as the end, and the start is the half that says which field this is.
+            words.setAlignment(cut ? Pos.CENTER_LEFT : Pos.CENTER);
+            more.setVisible(cut);
+            super.layoutChildren();
+            // The clip stops where the mark begins, so the mark is never drawn on top of the letter it
+            // is standing in for.
+            room.setWidth(Math.max(0, cut ? have - more.prefWidth(-1) : have));
+            room.setHeight(getHeight());
+        }
+    }
+
+    /**
+     * The mark a cut header ends in.
+     *
+     * <p>READ OFF A LABEL rather than written here, so a painted header cuts a name exactly as the raw
+     * reading's plain header beside it does. The two are one toggle apart; a window that truncated them
+     * differently would be saying something about the difference between the readings, and there is
+     * nothing to say.
+     *
+     * <p>Lazily, for the reason {@link #headerWords()} is lazy: a Control cannot be built before the
+     * toolkit is up, and this class is loaded well before it is.
+     */
+    private static String cutMark;
+
+    private static String cutMark() {
+        if (cutMark == null)
+            cutMark = new Label().getEllipsisString();
+        return cutMark;
     }
 
     /**

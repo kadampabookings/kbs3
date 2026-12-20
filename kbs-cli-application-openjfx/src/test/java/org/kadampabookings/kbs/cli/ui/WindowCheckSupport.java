@@ -200,6 +200,23 @@ public final class WindowCheckSupport {
                 collect(child, into);
     }
 
+    /**
+     * The WORDS of a painted column header, wherever they are wrapped.
+     *
+     * <p>A painted header is two things: the coloured pieces of the name, and a box whose job is to keep
+     * them inside the width the column turned out to have. Checks that are about the words — their
+     * colours, their pieces, where a dot is dimmed — ask for them here rather than reaching through the
+     * wrapper by index, so a change to the wrapper is one change and not nine.
+     *
+     * <p>Returns the node itself when it already is the words, so this reads the same on a header that
+     * has never been wrapped at all.
+     */
+    public static javafx.scene.layout.HBox headerWords(Node graphic) {
+        if (graphic instanceof javafx.scene.layout.HBox words)
+            return words;
+        return graphic == null ? null : firstChild(graphic, WindowCheckSupport::headerWords);
+    }
+
     /** The caller selector, found by the one item only it holds rather than by position. */
     public static ComboBox<?> callerCombo(Node node) {
         if (node instanceof ComboBox<?> box)
