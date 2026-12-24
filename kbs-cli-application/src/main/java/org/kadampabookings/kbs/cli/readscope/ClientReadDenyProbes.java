@@ -139,6 +139,8 @@ public final class ClientReadDenyProbes {
      * <p>This is an exemption, which is the shape of thing that rots. {@code ModelReachabilityCheck}
      * verifies it against the LOADED model every CI run: each table named here must really be absent, and
      * must really still be denied. Put a class back and that check demands the probe back with it.
+     *
+     * <p>A denied COLUMN can be here too, under {@code table.column}: see {@link #unnameableColumn}.
      */
     private static final Map<String, Unnameable> UNNAMEABLE = new java.util.LinkedHashMap<>();
 
@@ -181,6 +183,16 @@ public final class ClientReadDenyProbes {
         if (DENIED.containsKey(table))
             throw new IllegalStateException("'" + table + "' is both probed and declared unnameable");
         return retired;
+    }
+
+    /**
+     * A denied column of a table clients DO read, which no field of the model maps: a probe naming it would be
+     * refused by the parser, exactly as for a table that has gone. A method of its own because what must stay
+     * true differs: the class is in the model and has to be, and it is the FIELD that must be absent.
+     * {@code ModelReachabilityCheck} holds that, and the denial, against the loaded model.
+     */
+    private static Unnameable unnameableColumn(String declaration, String field, String why) {
+        return unnameable(declaration, field, why);
     }
 
     /** A probe over a read no declared rule forbids: it must ANSWER. */
@@ -513,6 +525,15 @@ public final class ClientReadDenyProbes {
                    + " person-revealing tables on the deny list that a client could still name; the"
                    + " other two, session_user and authorization_management, went on 2026-12-05."));
 
+    /**
+     * The denied columns kept out of the model on purpose, so that DQL cannot name them. Unlike the tables above
+     * they never had a probe: the field was left out from the start, and the deny is for the day somebody adds it.
+     */
+    private static final List<Unnameable> UNNAMEABLE_COLUMNS = List.of(
+        unnameableColumn("resource.door_code", "Resource.doorCode",
+                         "The code that opens a room's door (V0199). Two endpoints read and write it, for a desk or"
+                         + " room manager of the room's own centre; the field is in no domain model on purpose."));
+
     // ===== the other half: reads no declared rule forbids, which must still answer ===============
 
     /**
@@ -642,12 +663,12 @@ public final class ClientReadDenyProbes {
     // being wrong exactly where somebody trusts it. A caller wanting the watch list needs the
     // declaring file, not this catalogue.
 
-    /** The denied tables with no probe, because the model no longer holds a class that could name them. */
+    /** The denied tables and columns with no probe, because the model holds nothing that could name them. */
     public static Map<String, Unnameable> unnameableByDeclaration() {
         return Map.copyOf(UNNAMEABLE);
     }
 
-    /** The same, in declaration order, which is the order {@code ClientReadUnusedTables} denies them. */
+    /** The tables among them, in the order {@code ClientReadUnusedTables} denies them. */
     public static List<Unnameable> unnameableTables() {
         return UNNAMEABLE_TABLES;
     }

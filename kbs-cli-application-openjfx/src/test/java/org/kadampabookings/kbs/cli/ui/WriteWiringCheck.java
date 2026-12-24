@@ -51,6 +51,15 @@ public final class WriteWiringCheck {
         Stage stage = new Stage();
         app.start(stage);
         stage.show();
+        // SEND ANYWAY, SILENTLY. Several statements below are unparseable ON PURPOSE - a class no model
+        // knows, a savepoint - because what they check is the first-word fallback that catches them. The
+        // window asks the operator about exactly those before sending them (UnparsedStatementCheck), and
+        // a dialog in a headless run is a check that never returns rather than one that fails. Answering
+        // it here keeps this check about what it was always about.
+        app.unparsedApproval = (refusal, which) -> true;
+        // AND THE OTHER WARNING, for the same reason: DocumentLine is declared `g`, so the window's
+        // default caller - a signed-out visitor - cannot read it, and binding that delete asks.
+        app.refusedNamesApproval = (shut, which) -> true;
 
         Label transaction = (Label) field(app, "transactionLabel");
         Button run = (Button) field(app, "run");

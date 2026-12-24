@@ -62,12 +62,17 @@ public class ScenarioCatalogueCheck {
         check("which every generated probe does carry",
               EntitySweep.probes(List.of("Person", "Event"), true, true).stream()
                          .allMatch(p -> p.coverage() == Probe.Coverage.UNREVIEWED));
-        Set<String> sliced = slices.stream()
+        // The back-office scope probes are the one exception, and they have a home of their own: they are judged
+        // against who each slot must be, which only backoffice-scope declares. Counted, so a probe dropped from
+        // both still fails here.
+        List<Scenario> homes = new java.util.ArrayList<>(slices);
+        homes.add(Scenarios.BACKOFFICE_SCOPE);
+        Set<String> sliced = homes.stream()
             .flatMap(s -> s.probes().stream()).map(Probe::name).collect(Collectors.toSet());
-        check("together they hold every probe",
+        check("together with backoffice-scope they hold every probe",
               sliced.equals(Probes.all().stream().map(Probe::name).collect(Collectors.toSet())));
         check("and no probe twice",
-              slices.stream().mapToInt(s -> s.probes().size()).sum() == Probes.all().size());
+              homes.stream().mapToInt(s -> s.probes().size()).sum() == Probes.all().size());
         for (Scenario slice : slices)
             check(slice.name() + " holds only probes of its own coverage",
                   slice.probes().stream().map(Probe::coverage).distinct().count() <= 1);

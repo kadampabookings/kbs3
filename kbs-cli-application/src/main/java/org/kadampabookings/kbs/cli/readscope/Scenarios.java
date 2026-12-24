@@ -183,6 +183,48 @@ public final class Scenarios {
         null,
         null);
 
+    /** Staff whose access comes from holding an organisation. */
+    private static final String BACK_OFFICE_BY_ORGANIZATION = BACK_OFFICE_SLOT + "-org";
+
+    /** Staff whose access comes from holding one event. */
+    private static final String BACK_OFFICE_BY_EVENT = BACK_OFFICE_SLOT + "-event";
+
+    /**
+     * The back-office row scope, asked of both kinds of grant at once.
+     *
+     * <p>The rule admits an event held directly OR through its organisation, and one member of staff proves
+     * one half. So it has a slot for each, beside the {@code super} baseline, instead of the single {@code bo}
+     * of the coverage slices. The slots are named for the KIND of grant and the identity is declared beside
+     * them, because the accounts behind them may change.
+     *
+     * <p>{@code event-1901} and not {@code event-1857}: 1857 belongs to organisation 1, so {@code org-1} reaches it
+     * as well. With 1901 each caller reaches events the other does not, and swapped sessions cannot pass.
+     *
+     * <p><b>One event per run, so it takes two runs</b>: {@code --eventId 1901} is granted to {@code bo-event}
+     * and not to {@code bo-org}, and {@code --eventId 1898} the other way round.
+     */
+    public static final Scenario BACKOFFICE_SCOPE = new Scenario(
+        "backoffice-scope",
+        "What staff restricted to one organisation, or to one event, read of booking lines, attendance, recordings"
+        + " played, duplicate-booking groups and carts: everything for an event they hold, nothing for the others."
+        + " Staging only. Run it twice, with --eventId 1901 and --eventId 1898, so each caller is asked about an"
+        + " event it holds and one it does not.",
+        Scenario.Kind.RUN,
+        BackofficeScopeProbes.all(),
+        List.of(SlotNames.SUPER, BACK_OFFICE_BY_ORGANIZATION, BACK_OFFICE_BY_EVENT),
+        SlotNames.SUPER,
+        null,
+        expecting(SlotNames.SUPER, "unrestricted", BACK_OFFICE_BY_ORGANIZATION, "org-1",
+                  BACK_OFFICE_BY_EVENT, "event-1901"));
+
+    /** Slot then identity, in pairs, keeping the order they are written in. */
+    private static Map<String, String> expecting(String... slotsAndCallers) {
+        Map<String, String> expected = new LinkedHashMap<>();
+        for (int i = 0; i < slotsAndCallers.length; i += 2)
+            expected.put(slotsAndCallers[i], slotsAndCallers[i + 1]);
+        return expected;
+    }
+
     /** Whether this probe measures the deny list, which is a thing only its relations can say. */
     private static boolean aboutTheDenyList(Probe probe) {
         return probe.invariants().contains(Invariant.REFUSED_FOR_EVERY_CALLER)
@@ -193,7 +235,8 @@ public final class Scenarios {
 
     static {
         for (Scenario scenario : List.of(ENFORCED, IN_PROGRESS, KNOWN_GAPS, BY_DESIGN, NO_SESSION,
-                                         CLIENT_READ_DENY, SCOPE_SQL, QUERY_SHAPES))
+                                         CLIENT_READ_DENY, SCOPE_SQL, QUERY_SHAPES,
+                                         BACKOFFICE_SCOPE))
             BY_NAME.put(scenario.name(), scenario);
     }
 
@@ -208,7 +251,11 @@ public final class Scenarios {
      * which is one of the few things in this catalogue that passes.
      */
     private static Scenario fromCoverage(String name, String summary, Probe.Coverage coverage) {
-        List<Probe> probes = Probes.all().stream().filter(p -> p.coverage() == coverage).toList();
+        // The back-office scope probes are asked by their own scenario, which knows who each slot must be: in a
+        // slice, nobody's grants are known, so their per-event relations cannot be judged, and a leak count is
+        // asked of a caller who may hold a large event (attendances of 1898 outlast the read timeout).
+        List<Probe> probes = Probes.all().stream().filter(p -> p.coverage() == coverage)
+            .filter(p -> !BackofficeScopeProbes.all().contains(p)).toList();
         boolean everyProbeAnonymous = !probes.isEmpty() && probes.stream().allMatch(Probe::anonymous);
         return everyProbeAnonymous
             ? new Scenario(name, summary, Scenario.Kind.RUN, probes, List.of(), null, null)

@@ -12,6 +12,7 @@ import dev.webfx.stack.db.query.cli.Audience;
 import dev.webfx.stack.db.query.cli.CallerSession;
 import dev.webfx.stack.db.query.cli.ClientRuntime;
 import dev.webfx.stack.db.query.cli.DelimitedText;
+import dev.webfx.stack.db.query.cli.DqlColouring;
 import dev.webfx.stack.db.query.cli.DqlComments;
 import dev.webfx.stack.db.query.cli.SlotNames;
 import dev.webfx.stack.db.query.cli.DqlEntityTable;
@@ -70,6 +71,8 @@ import javafx.beans.property.SimpleStringProperty;
 import javafx.geometry.Insets;
 import javafx.scene.Scene;
 import javafx.geometry.Pos;
+import javafx.scene.Node;
+import javafx.scene.control.ButtonBar;
 import javafx.scene.control.Button;
 import javafx.scene.control.Alert;
 import javafx.scene.control.ButtonType;
@@ -1528,8 +1531,12 @@ public final class KbsCliUiApplication extends Application {
                 // header there. Anonymous has no server of its own and keeps whatever is in the header.
                 if (!chosen.anonymous())
                     serverBox.setValue(chosen.identity().server());
+                // REBUILT AND THEN FOLLOWED, rather than followed alone: the new caller may not be in
+                // the list yet, and following cannot pick a name that is not there. Where the header
+                // moved, the census reload above has already done both; where it did not -- two slots
+                // on one server -- nothing else would.
                 if (switched)
-                    followCensusCallerWanted();
+                    syncCensusCallers();
                 // The door answered the caller that WAS selected. Keeping it here would put one
                 // caller's verdicts beside another's name, in a column whose whole claim is "for you".
                 forgetDoorAnswer("The caller changed. Ask the door again to see what it decides for"
@@ -1916,13 +1923,51 @@ public final class KbsCliUiApplication extends Application {
      * beside it. A slot re-signed on the other arm keeps its earlier answers for every root the newer
      * run did not ask, and judging those under the newer arm would be a verdict about a caller that
      * never asked. {@code SweepCensus.RecordedArm} carries the reasoning.
+     *
+     * <p>Where there is NO answer the window may fall back to the arm its own session proves — see
+     * {@link #provedArm}. That is a different claim from judging a measurement and is kept to the case
+     * where there is no measurement to judge.
      */
     private VisibilityDeclaration.Arm censusArmFor(String caller, SweepCensus.Answer answer) {
         if (caller == null)
             return null;
         SweepCensus.RecordedArm recorded = censusArms.get(caller);
-        return SweepCensus.armApplies(recorded, answer)
-               ? VisibilityDeclaration.Arm.ofCode(recorded.code()) : null;
+        if (SweepCensus.armApplies(recorded, answer))
+            return VisibilityDeclaration.Arm.ofCode(recorded.code());
+        // WITH AN ANSWER IN HAND, the paragraph above is the whole rule and this adds nothing: an answer
+        // the recorded arm may not judge is an answer taken by a caller on another arm, and the window's
+        // session now says nothing about who asked then. Only the EXPECTATION -- a pair nothing has
+        // measured -- may be drawn from a token this window is holding.
+        return answer == null ? provedArm(caller) : null;
+    }
+
+    /**
+     * The arm this window's own session proves for a caller, or null when it proves none.
+     *
+     * <p>An arm is not a name somebody typed: it is read off the token the server minted, which is why
+     * a sweep can judge past the {@code none}/{@code server} tier at all. The sweep is not the only
+     * place that token exists, though — this window is signed in with one, and
+     * {@code Arm.codeForSession} is the same rule the sweep applies to it. Without this, the panel on a
+     * host nobody had swept could name the right caller and still judge almost nothing about them.
+     *
+     * <p>THREE CONDITIONS, each of them load-bearing. It must be the caller this window is signed in as,
+     * because no other slot's token is in hand. The session must be on the host the census is for, since
+     * a slot signed in to staging proves nothing about who reads what on production. And it fills an
+     * expectation only, never a verdict on something measured.
+     */
+    private VisibilityDeclaration.Arm provedArm(String caller) {
+        if (caller == null || !caller.equals(runningCallerName()))
+            return null;
+        Caller running = slotPicker.getValue();
+        SessionCache.Identity identity = running == null ? null : running.identity();
+        if (identity == null || identity.audience() == null || censusHost == null)
+            return null;
+        if (!censusHost.equals(ServerEndpoint.hostLabel(identity.server())))
+            return null;
+        // THE SWEEP'S OWN RULE, called and not restated: a cart-link session holds a front-office token
+        // and is the guest arm, and a second copy of that here would be a second opinion about it.
+        return VisibilityDeclaration.Arm.ofCode(VisibilityDeclaration.Arm.codeForSession(
+            identity.audience().tokenCode(), identity.username()));
     }
 
     /**
@@ -2870,6 +2915,18 @@ public final class KbsCliUiApplication extends Application {
         for (String key : census.keySet())
             if (SweepCensus.askedBySomebody(key))
                 slots.add(SweepCensus.callerOf(key));
+        // THE CALLER THIS WINDOW IS SIGNED IN AS IS ALWAYS ONE OF THEM, swept or not. Built from the
+        // census alone, this list held exactly one name on a host nobody had swept -- the visitor -- so
+        // the selector could not point at the person actually signed in, and the panel judged a
+        // back-office session by the anonymous tier: 57 of 109 classes red on production, while the
+        // editor beside it (which asks the session picker) coloured none of them. A panel that cannot
+        // name the caller it is for says the wrong thing about every row, and says it in red.
+        //
+        // Asked through runningCallerName, the SAME question the editor's red asks, so the two cannot
+        // give different answers about who this window is.
+        String signedIn = runningCallerName();
+        if (signedIn != null)
+            slots.add(signedIn);
         items.addAll(slots);
         String was = censusCaller.getValue();
         censusCallerSetByCode = true;
@@ -2948,6 +3005,11 @@ public final class KbsCliUiApplication extends Application {
         SweepCensus.RecordedArm recorded = caller == null ? null : censusArms.get(caller);
         VisibilityDeclaration.Arm arm =
             recorded == null ? null : VisibilityDeclaration.Arm.ofCode(recorded.code());
+        // THE SAME FALLBACK THE CELLS TAKE, or this sentence would count a narrower matrix than the
+        // column under it draws -- and the number is the one thing here nobody re-reads.
+        VisibilityDeclaration.Arm proved = arm != null ? null : provedArm(caller);
+        if (proved != null)
+            arm = proved;
         List<DomainClass> all = DomainModelDescription.classes(KbsDataSource.ID);
         int judged = 0, undeclared = 0, predateTheArm = 0;
         for (DomainClass domainClass : all) {
@@ -2989,6 +3051,16 @@ public final class KbsCliUiApplication extends Application {
                 + " judge the rest."
               : "The rest are `reviewed`, whose own rule governs them, and `super`, which a back-office"
                 + " token does not settle either way.");
+        // WHERE THE ARM CAME FROM, because the two are not the same claim. A recorded arm was proved by
+        // a run that also measured something; this one was proved by the token in this window and has
+        // measured nothing, so every mark beside it is an expectation and the number above says how
+        // many roots that reaches.
+        if (proved != null)
+            said.append("  That arm is proved by this window's own session rather than by a sweep, so"
+                        + " these marks are what the declaration EXPECTS of it")
+                .append(census.isEmpty()
+                        ? " — nothing has been swept here, so nothing is compared with it."
+                        : " where no answer was recorded.");
         if (predateTheArm > 0)
             said.append("  ").append(predateTheArm)
                 .append(predateTheArm == 1 ? " answer was" : " answers were")
@@ -11607,16 +11679,37 @@ public final class KbsCliUiApplication extends Application {
             return;
         }
         if (!entry.server().equals(mine)) {
-            status.setText("✖ That ran against " + entry.server() + ", and this window is on " + mine
-                           + ". One window talks to one server, so it cannot be repeated here —"
-                           + " open another window on that server, or append it to the pad.");
+            // ASKED, NOT REFUSED (changed December 2026). This used to be a flat no, on the grounds that
+            // one window talks to one server. That is still true, and it is still never silent - but
+            // the two things an operator most wants from a history are to rehearse on staging what they
+            // will run on production, and to replay on staging what production already ran. A blocker
+            // that stands in the way of both is answered by copying the text into the pad, which is the
+            // same statement on the same server with none of this window's knowledge of where it came
+            // from. Better to ask, and to say exactly what will differ.
+            if (!elsewhereApproval.test(entry, mine))
+                return;
+            // NOT A REPEAT, AND IT DOES NOT PRETEND TO BE. The caller a row records belongs to the
+            // server it ran against - ResultOrigin.isAvailable compares the server too - so there is no
+            // session here that could repeat it as it was, whatever Settings says about substituting
+            // one. The dialog names the caller it will run as instead, which is the consent the
+            // substitution rule exists to require; what it forbids is doing that QUIETLY.
+            //
+            // The values are asked for again rather than carried over, and that is the point rather
+            // than an omission: the recorded parameters are ids, and an id names one row on one server
+            // and a different row on the other. Pressing a button must not send yesterday's production
+            // id into a staging statement unseen.
+            runAll(List.of(new Chosen(entry.statement(),
+                       " · from " + (template ? "favourites" : "history") + ", recorded against "
+                       + entry.server() + ", run here as " + callerLabel())),
+                   noCarriedValues(entry), rerunOpensNewTab);
             return;
         }
         // A TEMPLATE RUNS AS WHOEVER IS SELECTED NOW, and asks for its values. There is no caller to
         // check it against: a template keeps none, deliberately, so there is also no claim being made
         // that this is a repeat of anything. The tab names the caller that actually ran it, as it does
-        // for anything else. The cross-server refusal above still stands -- a probe kept against
-        // staging is not a probe you meant to send somewhere else by pressing one button.
+        // for anything else. The cross-server QUESTION above is asked of a template too -- a probe kept
+        // against staging is not a probe you meant to send somewhere else by pressing one button, so it
+        // is said out loud before it goes.
         if (template) {
             runAll(List.of(new Chosen(entry.statement(), " · from favourites")),
                    new String[0], rerunOpensNewTab);
@@ -12117,8 +12210,11 @@ public final class KbsCliUiApplication extends Application {
         anonymousCaller = keep.anonymous();
         selectedSlot = keep.anonymous() ? null : keep.name();
         pointHeaderAtCaller(switched, keep);
+        // THE SAME REBUILD as the picker's own handler, and this is the path that matters most: it is
+        // the one that restores the last session at startup, where the list has never been built with a
+        // caller in it at all.
         if (switched)
-            followCensusCallerWanted();
+            syncCensusCallers();
         // A slot may have lapsed since the last look, which is what this method exists to notice -- so
         // the tab in front is asked whether it can still repeat itself.
         refreshRerunable();
@@ -12753,6 +12849,11 @@ public final class KbsCliUiApplication extends Application {
         // on the statement text, so arming with one spelling and running with another would collect
         // nothing and report it as a plan that never arrived.
         String sent = DqlComments.blank(statement);
+        // THE SAME QUESTION RUN ASKS. An analysis is not a dry run: DqlAnalyze arms the server over the
+        // bus with this very statement, so a statement that cannot be parsed is logged as a refusal
+        // there exactly as a Run of it would be. Half a gate is no gate.
+        if (!mayGoUnparsed(sent, chosen.which()))
+            return;
         QueryParameters.Found found = QueryParameters.of(KbsDataSource.ID, sent);
         if (found.problem() != null) {
             status.setText("✖ " + found.problem());
@@ -13135,6 +13236,322 @@ public final class KbsCliUiApplication extends Application {
      *
      * @return null when it must not run — a refusal, or a dialog the operator cancelled
      */
+    /**
+     * Whether a statement this window's parser cannot read may be sent anyway, having asked first.
+     *
+     * <h3>Why ask at all</h3>
+     *
+     * <p>A statement the parser refuses is refused at the far end too, and the server writes that down:
+     * {@code LocalQueryServiceProvider} logs the statement, and a parse failure on PRODUCTION lands among
+     * the refusals the read census is built to show. A morning of typos is then a morning of entries that
+     * look like a tool being told no, in the one place somebody goes to find out whether a real caller
+     * was. Reported from exactly that: statements sent against production left "Unable to resolve
+     * reference" lines that perturbed the census.
+     *
+     * <h3>A question, never a refusal</h3>
+     *
+     * <p>Cancel is the default and Send anyway is beside it, because this window's domain model is not
+     * necessarily the server's. The window is built from current source; production runs the last deploy.
+     * A field added since parses here and not there, and a field removed does the reverse — so a tool
+     * that refused on its own parse would one day stand between an operator and a statement that works.
+     * The same rule the verb classification follows, and for the same reason: nothing decided in this
+     * process is authoritative about what the server will do.
+     *
+     * <h3>What it stays out of</h3>
+     *
+     * <p>A {@code call} and a transaction command are not DQL and the parser refuses both on sight, so
+     * they are let through untouched. The rule lives HERE rather than in each caller: {@code bind} turns
+     * them back before the DQL path anyway, but Analyze does not, and a guard whose correctness depends
+     * on where it happens to be called from is one that will eventually be called from somewhere else.
+     */
+    private boolean mayGoUnparsed(String sent, String which) {
+        // THE CERTAIN DOUBT FIRST. A statement that does not parse is refused by any server, whatever it
+        // names; a statement that parses but names something shut is refused by this one, for this
+        // caller. Asking both at once would be two dialogs for one Run, and the first already answers.
+        String refusal = parseWarningFor(sent);
+        if (refusal != null)
+            return unparsedApproval.test(refusal, which);
+        List<String> shut = refusedNamesIn(sent);
+        if (shut.isEmpty())
+            return true;
+        return refusedNamesApproval.test(shut, which);
+    }
+
+    /**
+     * The names in this statement the caller it will run as cannot read - the red ones, found the same
+     * way the red is.
+     *
+     * <h3>The same walk, not a second opinion</h3>
+     *
+     * <p>Every span comes from {@link DqlColouring#spans} with the same vocabulary and the same root the
+     * editor paints with, and each one is put to the SAME two predicates
+     * ({@link #refusedToTheRunningCaller}, {@link #refusedColumnToTheRunningCaller}) that decide whether
+     * to paint it red. That is deliberate and worth keeping: a warning worked out from its own reading of
+     * the statement would eventually name something that is not red, or stay quiet about something that
+     * is, and an operator who sees the two disagree stops believing both.
+     *
+     * <h3>What it stays quiet about</h3>
+     *
+     * <p>Only SHUT, because only SHUT is red - a root nothing has judged, or one no declaration covers,
+     * keeps its ordinary colour under this window's standing rule that an unmeasured thing is not
+     * reported as a finding. A watched column is not refused either: the server serves it and notes the
+     * read, so it is not red and is not named here.
+     *
+     * <p>Comments are already blanked by the time a statement reaches this - both callers blank before
+     * anything else - so the walk starts outside a block comment on every line and a name mentioned in a
+     * comment cannot raise a warning about a statement that never names it.
+     */
+    List<String> refusedNamesIn(String sent) {
+        if (sent == null || sent.isBlank()
+            || CallCommand.of(sent) != null || WriteBatch.commandIn(sent) != null)
+            return List.of();
+        DqlColouring.Vocabulary vocabulary = DqlColouring.Vocabulary.of(KbsDataSource.ID);
+        // NO VOCABULARY, NO VERDICT. Same rule as the parse warning: a tool that has not looked is not
+        // entitled to tell somebody their statement is wrong.
+        if (vocabulary.classNames().isEmpty())
+            return List.of();
+        String root = DqlColouring.rootClassOf(sent, vocabulary);
+        String[] lines = sent.split("\n", -1);
+        // ONE PROBLEM, NOT TWO. A class the caller cannot read at all makes every column of it moot, so
+        // a statement selecting a staff-only comment FROM a back-office class is told about the class
+        // and not about both. The classes are gathered first for exactly that: the column is reached
+        // before its owner in "select comment from History", so the question cannot be answered in one
+        // pass without reporting the column and then taking it back.
+        java.util.Set<String> shutClasses = new java.util.LinkedHashSet<>();
+        for (String line : lines)
+            for (DqlColouring.Span span : DqlColouring.spans(line, vocabulary, false, root))
+                if (span.kind() == DqlColouring.Kind.CLASS
+                    && refusedToTheRunningCaller(line.substring(span.start(), span.end())))
+                    shutClasses.add(line.substring(span.start(), span.end()));
+        List<String> shut = new java.util.ArrayList<>();
+        for (String line : lines)
+            for (DqlColouring.Span span : DqlColouring.spans(line, vocabulary, false, root)) {
+                String text = line.substring(span.start(), span.end());
+                if (span.kind() == DqlColouring.Kind.CLASS && shutClasses.contains(text))
+                    addOnce(shut, text + " \u2014 this caller's tier does not read it");
+                else if (span.kind() == DqlColouring.Kind.FIELD && span.owner() != null
+                         && !shutClasses.contains(span.owner())
+                         && refusedColumnToTheRunningCaller(span.owner(), text))
+                    addOnce(shut, span.owner() + "." + text
+                            + " \u2014 a column the server refuses this caller");
+            }
+        return shut;
+    }
+
+    /** Once each, in the order they are written: a class named four times is one thing to be told. */
+    private static void addOnce(List<String> into, String line) {
+        if (!into.contains(line))
+            into.add(line);
+    }
+
+    /**
+     * What this window would warn about before sending that statement, or null when it would not.
+     *
+     * <p>Separated from the asking so that the DECISION can be checked without a dialog: a window check
+     * runs headless, and a question nobody can answer never returns. See {@link #mayGoUnparsed} for why
+     * a call and a transaction command are let past here rather than at each caller.
+     */
+    String parseWarningFor(String sent) {
+        if (CallCommand.of(sent) != null || WriteBatch.commandIn(sent) != null)
+            return null;
+        return StatementShape.parseRefusal(KbsDataSource.ID, sent);
+    }
+
+    /**
+     * How the window puts that warning to the operator — the dialog, in use; something that answers
+     * without one, in a check.
+     *
+     * <p>A seam rather than a dialog called directly, because the question worth checking is not whether
+     * a box appears: it is whether Run and Analyze HONOUR the answer. A gate that asks and then sends
+     * regardless looks exactly like a working one from outside, and no headless check could tell the
+     * difference without this.
+     */
+    java.util.function.BiPredicate<String, String> unparsedApproval = this::askAboutUnparsed;
+
+    /** The same seam for the other question, and for the same reason. */
+    java.util.function.BiPredicate<List<String>, String> refusedNamesApproval = this::askAboutRefusedNames;
+
+    /** And for running a recorded statement against a server it was not recorded against. */
+    java.util.function.BiPredicate<StatementHistory.Entry, String> elsewhereApproval =
+        this::askAboutAnotherServer;
+
+    /**
+     * Whether a statement recorded against one server may be run against this window's.
+     *
+     * <p>Everything this says is a difference the operator is about to accept: a different server, a
+     * different caller, and values that will be asked for again. None of it is advice - the window
+     * cannot know whether 1857 means the same event on both - so it names the differences and lets the
+     * person who does know decide.
+     */
+    private boolean askAboutAnotherServer(StatementHistory.Entry entry, String mine) {
+        Alert ask = anotherServerDialog(entry, mine);
+        ButtonType running = goAheadIn(ask);
+        ask.initOwner(stage);
+        return ask.showAndWait().orElse(ButtonType.CANCEL) == running;
+    }
+
+    /**
+     * What a cross-server run starts its values from: NONE, whatever the row recorded.
+     *
+     * <p>Named rather than written as an empty array at the call site because the dialog PROMISES this -
+     * it tells the operator the values will be asked for again - and a promise a caller can quietly stop
+     * keeping is worse than one never made. The reason is that recorded parameters are ids, and an id
+     * names one row on one server and a different row on the other: carrying 1857 from production into
+     * a staging statement at the press of a button is the mistake this whole dialog exists to prevent,
+     * arriving through the back door.
+     */
+    private static String[] noCarriedValues(StatementHistory.Entry entry) {
+        return new String[0];
+    }
+
+    /** Builds it without showing it, so that what it promises can be checked. */
+    private Alert anotherServerDialog(StatementHistory.Entry entry, String mine) {
+        StringBuilder said = new StringBuilder("Recorded against ").append(entry.server())
+            .append(", as ").append(entry.who()).append(".\nThis window is on ").append(mine).append(".");
+        StatementShape.Shape shape = StatementShape.of(KbsDataSource.ID, entry.statement());
+        if (shape.writes())
+            said.append("\n\nIt is a write")
+                .append(shape.target() == null ? "" : " on " + shape.target()).append(".");
+        said.append("\n\nIt will not be a repeat of what was recorded: it goes to this window's server,"
+                    + " as ").append(callerLabel())
+            .append(", which is a different session from the one that ran it.");
+        if (!entry.parameters().isEmpty())
+            said.append("\n\nIts values are asked for again rather than carried across, because an id"
+                        + " names one row on one server and another row on the other.");
+        if (currentEnvironment() == ServerEnvironment.PRODUCTION)
+            said.append("\n\nThis window is on PRODUCTION.");
+        Alert ask = themedAlert(Alert.AlertType.CONFIRMATION);
+        ask.setHeaderText("That statement ran against another server");
+        ask.setContentText(said.toString());
+        confirmButtons(ask, "Run here");
+        return ask;
+    }
+
+    /** The dialog itself: what the parser said, where it was going, and two buttons. */
+    private boolean askAboutUnparsed(String refusal, String which) {
+        Alert ask = unparsedDialog(refusal, which);
+        ButtonType sendAnyway = goAheadIn(ask);
+        ask.initOwner(stage);
+        return ask.showAndWait().orElse(ButtonType.CANCEL) == sendAnyway;
+    }
+
+    /** A confirmation's go-ahead button, which is whichever one is not Cancel. */
+    static ButtonType goAheadIn(Alert ask) {
+        for (ButtonType each : ask.getButtonTypes())
+            if (each != ButtonType.CANCEL)
+                return each;
+        return null;
+    }
+
+    /**
+     * Builds it, without showing it - so that what it SAYS can be checked.
+     *
+     * <p>Separate from the showing because the wording is the whole substance of this dialog: the
+     * parser's sentence, which server is about to log it, and which button the return key presses. A
+     * check can read all three from the built dialog; none of it is reachable once showAndWait blocks.
+     */
+    private boolean askAboutRefusedNames(List<String> shut, String which) {
+        Alert ask = refusedNamesDialog(shut, which);
+        ButtonType sendAnyway = goAheadIn(ask);
+        ask.initOwner(stage);
+        return ask.showAndWait().orElse(ButtonType.CANCEL) == sendAnyway;
+    }
+
+    /**
+     * The other dialog: what is red in this statement, and who it is red for.
+     *
+     * <p>Named for a CALLER, not for the window, because that is what the answer turns on - the same
+     * statement is refused as one caller and served as another, and a warning that did not say which
+     * would send somebody looking for a fault in their statement. It is the session in the picker, which
+     * is the caller Run is about to use.
+     */
+    private Alert refusedNamesDialog(List<String> shut, String which) {
+        StringBuilder names = new StringBuilder();
+        // A HANDFUL, NOT A CATALOGUE. A statement naming thirty shut things has one problem, not thirty,
+        // and a dialog nobody can read to the end is a dialog nobody reads.
+        int shown = Math.min(shut.size(), 6);
+        for (int i = 0; i < shown; i++)
+            names.append("\n    \u2022 ").append(shut.get(i));
+        if (shut.size() > shown)
+            names.append("\n    \u2026 and ").append(shut.size() - shown).append(" more");
+        return warningDialog("This statement names what this session cannot read",
+            "As " + runningCallerDescribed() + ", the server will not serve:" + names
+            + "\n\n" + serverNamed() + " will refuse the read and record that refusal.",
+            "This window judges that from the declaration built into it and the session in the picker,"
+            + " so it can be wrong about this.", which);
+    }
+
+    /** The caller a statement will run as, in words a dialog can use. */
+    private String runningCallerDescribed() {
+        String running = runningCallerName();
+        return running == null ? "a signed-out visitor" : running;
+    }
+
+    /** What to call the server in a sentence: what is typed in the header, or nothing to point at. */
+    private String serverNamed() {
+        String typed = serverBox == null ? "" : serverBox.getEditor().getText();
+        return typed == null || typed.isBlank() ? "The server it goes to" : typed.strip();
+    }
+
+    /**
+     * The ending both warnings share: how much weight the server deserves, the admission that this
+     * window can be wrong, which statement it was, and the two buttons.
+     *
+     * <p>One place, because the two dialogs differ only in what they found. When the production sentence
+     * was written twice it would have drifted the first time one of them was reworded.
+     */
+    private Alert warningDialog(String header, String body, String caveat, String which) {
+        // UNKNOWN COUNTS AS PRODUCTION, because ServerEnvironment.of already decides it that way: a host
+        // it does not recognise is treated as the real one. The louder sentence on a server nobody can
+        // place is the right error to make.
+        String weight = currentEnvironment() == ServerEnvironment.PRODUCTION
+            ? "\n\nThis is PRODUCTION. Its log is where the read census looks for genuine refusals, and"
+              + " a statement refused for a typo reads there like one of them."
+            : "";
+        // The statement's own label ("statement 3 of 9") on its own line, stripped of the separator it
+        // wears in the status bar, where it follows other words rather than beginning a line.
+        String tail = which == null ? "" : which.strip();
+        if (tail.startsWith("\u00b7"))
+            tail = tail.substring(1).strip();
+        Alert ask = themedAlert(Alert.AlertType.CONFIRMATION);
+        ask.setHeaderText(header);
+        ask.setContentText(body + weight + "\n\n" + caveat + (tail.isEmpty() ? "" : "\n\n" + tail));
+        confirmButtons(ask, "Send anyway");
+        return ask;
+    }
+
+    /**
+     * Two buttons on a dialog that interrupts somebody: Cancel, carrying the return key, and the one
+     * that goes ahead beside it.
+     *
+     * <p>CANCEL IS THE DEFAULT everywhere this is used, because every one of these dialogs interrupts a
+     * person who has just pressed something and is waiting for it to happen. The same reflex that opened
+     * it lands on the default button, and that button must not be the one that acts.
+     */
+    private static ButtonType confirmButtons(Alert ask, String goAhead) {
+        ButtonType going = new ButtonType(goAhead, ButtonBar.ButtonData.OK_DONE);
+        ask.getButtonTypes().setAll(ButtonType.CANCEL, going);
+        ask.getDialogPane().setMinWidth(520);
+        Node ahead = ask.getDialogPane().lookupButton(going);
+        if (ahead instanceof Button button)
+            button.setDefaultButton(false);
+        Node cancelling = ask.getDialogPane().lookupButton(ButtonType.CANCEL);
+        if (cancelling instanceof Button button) {
+            button.setDefaultButton(true);
+            button.requestFocus();
+        }
+        return going;
+    }
+
+    private Alert unparsedDialog(String refusal, String which) {
+        // THE PARSER'S OWN SENTENCE, not a rewording of it. It is the same sentence the server would log,
+        // so an operator who sees it here and later reads a log sees one fact twice rather than two.
+        return warningDialog("This statement does not parse here",
+            refusal + "\n\n" + serverNamed() + " will parse it too, refuse it, and record that refusal.",
+            "This window's model is built from current source and may not be the one that server runs,"
+            + " so it can be wrong about this.", which);
+    }
+
     private Bound bind(Chosen chosen, String[] preset) {
         String statement = chosen.statement();
         // BLANKED ONCE, and used for the parameter scan as well as for the send. DQL would ignore a
@@ -13179,6 +13596,11 @@ public final class KbsCliUiApplication extends Application {
                              call.bindsSecret() ? null : askedFor,
                              callNote(call, values), chosen.which(), null, null, call);
         }
+        // ASKED BEFORE THE VALUES ARE. A statement the parser cannot read is not improved by filling in
+        // its parameters, and a dialog asking for $1 ahead of the one saying the statement is wrong puts
+        // two questions in the wrong order. Everything that is not DQL has already turned back above.
+        if (!mayGoUnparsed(sent, chosen.which()))
+            return null;
         // WHICH DOOR, and it is decided BEFORE the values are asked for. A write goes to the submit
         // endpoint and a read to the query one -- and a write that cannot bind its values is refused on
         // the grounds of how it is WRITTEN, which is known now. Asking for the values first and refusing
@@ -15005,6 +15427,9 @@ public final class KbsCliUiApplication extends Application {
      *
      * <p>An HBox for the reason {@link #preview} gives at length: a TextFlow wraps, and asked how tall
      * it wants to be inside a header it answers for a paragraph.
+     *
+     * <p>Returned inside a {@link PaintedHeader}, which is what keeps the words below in the column they
+     * belong to. Nothing else does: a header's graphic is not clipped by anything above it.
      */
     private javafx.scene.Node headerText(String header, String root) {
         HBox flow = new HBox();
@@ -15024,7 +15449,92 @@ public final class KbsCliUiApplication extends Application {
         }
         if (at < header.length())
             flow.getChildren().add(gap(header.substring(at)));
-        return flow;
+        // THE WORDS ARE NOT THE WHOLE HEADER. What the column carries is the box below, whose one job
+        // is to keep these words inside the width the column actually turned out to have.
+        return new PaintedHeader(flow);
+    }
+
+    /**
+     * A painted header, kept inside its own column.
+     *
+     * <h3>What it is for</h3>
+     *
+     * <p>NOTHING CLIPS A COLUMN HEADER'S GRAPHIC. A table CELL is clipped by JavaFX itself — every one
+     * carries a rectangle the width of its column (measured, not assumed) — and one made of plain TEXT truncates
+     * itself with an ellipsis. A header made of NODES has neither: it stays exactly as wide as the words
+     * in it, wherever the column's edges have got to. The constrained resize policy makes columns
+     * narrower than they asked for as soon as more are asked for than fit, so a read of a class with many
+     * fields drew its headers through one another the whole way across — {@code abcNames},
+     * {@code accountPerson} and {@code accountPersonRevokedDate} in one smear. Reported by Bruno,
+     * 2026-12-17, off a read of Person.
+     *
+     * <h3>Three things, and the first alone is not enough</h3>
+     *
+     * <p>An HBox refuses to be narrower than the words in it, so it is told it may be
+     * ({@code setMinWidth(0)}). Measured: with that line the box is the header's width exactly, and
+     * without it the box is the words' width whatever the header's is. But that fixes the BOX and not
+     * the drawing — a box does not clip what it holds, and the words carried on being painted past both
+     * its edges. So the words are clipped to it.
+     *
+     * <p>And a clip that says nothing about itself is a worse lie than the overlap was.
+     * {@code accountPerson} is a real field of Person and so is {@code accountPersonRevokedDate}; a
+     * silent cut turns the second into the first, and nothing on screen says the name goes on. So a cut
+     * header ends in a mark — the one a PLAIN header would have ended in, read off a Label rather than
+     * spelled here, because the two readings of one answer are one toggle apart and should cut a name
+     * the same way.
+     */
+    private static final class PaintedHeader extends StackPane {
+
+        private final HBox words;
+        private final javafx.scene.text.Text more;
+        private final javafx.scene.shape.Rectangle room = new javafx.scene.shape.Rectangle();
+
+        PaintedHeader(HBox words) {
+            this.words = words;
+            // DIMMED, as everything that says "there is more of this than you can see" is dimmed in
+            // this window: the preview's trailing `…`, the dot joining two names.
+            this.more = piece(cutMark(), Theme.EXPIRED.get(), false);
+            words.setMinWidth(0);
+            words.setClip(room);
+            setMinWidth(0);
+            getChildren().addAll(words, more);
+            StackPane.setAlignment(more, Pos.CENTER_RIGHT);
+        }
+
+        @Override
+        protected void layoutChildren() {
+            double have = getWidth();
+            boolean cut = words.prefWidth(-1) > have + 0.5;
+            // CENTRED WHILE IT FITS, which is where a header sits and what the raw reading's headers do
+            // beside it. Hard left once it does not: centring a name too long for its column cuts the
+            // START of it as well as the end, and the start is the half that says which field this is.
+            words.setAlignment(cut ? Pos.CENTER_LEFT : Pos.CENTER);
+            more.setVisible(cut);
+            super.layoutChildren();
+            // The clip stops where the mark begins, so the mark is never drawn on top of the letter it
+            // is standing in for.
+            room.setWidth(Math.max(0, cut ? have - more.prefWidth(-1) : have));
+            room.setHeight(getHeight());
+        }
+    }
+
+    /**
+     * The mark a cut header ends in.
+     *
+     * <p>READ OFF A LABEL rather than written here, so a painted header cuts a name exactly as the raw
+     * reading's plain header beside it does. The two are one toggle apart; a window that truncated them
+     * differently would be saying something about the difference between the readings, and there is
+     * nothing to say.
+     *
+     * <p>Lazily, for the reason {@link #headerWords()} is lazy: a Control cannot be built before the
+     * toolkit is up, and this class is loaded well before it is.
+     */
+    private static String cutMark;
+
+    private static String cutMark() {
+        if (cutMark == null)
+            cutMark = new Label().getEllipsisString();
+        return cutMark;
     }
 
     /**

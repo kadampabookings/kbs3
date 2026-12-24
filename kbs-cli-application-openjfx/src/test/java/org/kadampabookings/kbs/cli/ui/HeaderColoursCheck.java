@@ -84,9 +84,11 @@ public class HeaderColoursCheck {
             TableColumn<?, ?> column = (TableColumn<?, ?>) each;
             // Text AND graphic would draw the header twice.
             check("a painted header carries no plain text of its own", column.getText() == null);
-            check("it is drawn instead", column.getGraphic() instanceof HBox);
+            // THE BOX AND THE WORDS. What a column carries is the box that keeps the name inside
+            // the column (see PaintedHeader); the words it was painted as are in there.
+            check("it is drawn instead", words(column.getGraphic()) != null);
         }
-        HBox path = (HBox) ((TableColumn<?, ?>) columns.get(2)).getGraphic();
+        HBox path = words(((TableColumn<?, ?>) columns.get(2)).getGraphic());
         // A header sits in the middle of its column whether it is painted or plain. Asserted because
         // the box is stretched to the column's width, so the alignment that is right for a CELL quietly
         // left-aligns a header, and only the two readings side by side show it.
@@ -128,7 +130,7 @@ public class HeaderColoursCheck {
         section("5. A word the lexer does not know is not dimmed for it");
         // EXPIRED means absent in this window. A header it could not place is unremarkable, not absent,
         // and saying the second thing with the first thing's colour would be a different claim.
-        HBox unknown = (HBox) headerText.invoke(app, "zzqqx", null);
+        HBox unknown = words(headerText.invoke(app, "zzqqx", null));
         boolean anyDim = unknown.getChildren().stream()
             .anyMatch(piece -> piece instanceof Text t && Theme.EXPIRED.get().equals(t.getFill()));
         check("an unrecognised header stays in ordinary ink", !anyDim);
@@ -140,12 +142,12 @@ public class HeaderColoursCheck {
         WindowCheckSupport.set(view, "statement", statement);
         WindowCheckSupport.set(view, "statementIsExecutable", true);
         show.invoke(app, view, drawn);
-        HBox hop = (HBox) ((TableColumn<?, ?>) ((javafx.scene.control.TableView<?>) field(view, "table"))
-            .getColumns().get(2)).getGraphic();
+        HBox hop = words(((TableColumn<?, ?>) ((javafx.scene.control.TableView<?>) field(view, "table"))
+            .getColumns().get(2)).getGraphic());
         check("a field reached through a hop is still a field", fill(hop, 2).equals(fieldInk));
         // The group that started this: before the lexer descended into `.( … )`, everything inside was
         // asked of Organization, so `continent` went plain while `name` passed by coincidence.
-        HBox group = (HBox) headerText.invoke(app, "country.(name,continent.name)", "Organization");
+        HBox group = words(headerText.invoke(app, "country.(name,continent.name)", "Organization"));
         StringBuilder drew = new StringBuilder();
         for (javafx.scene.Node piece : group.getChildren())
             drew.append(((Text) piece).getFill().equals(fieldInk) ? "F" : ".");
@@ -167,8 +169,8 @@ public class HeaderColoursCheck {
         check("it counts as a reading of fields, so it is painted at all",
               (boolean) call(odd, "fieldHeaders"));
         show.invoke(app, view, odd);
-        HBox wrong = (HBox) ((TableColumn<?, ?>) ((javafx.scene.control.TableView<?>) field(view, "table"))
-            .getColumns().get(0)).getGraphic();
+        HBox wrong = words(((TableColumn<?, ?>) ((javafx.scene.control.TableView<?>) field(view, "table"))
+            .getColumns().get(0)).getGraphic());
         boolean anyField = wrong.getChildren().stream()
             .anyMatch(piece -> ((Text) piece).getFill().equals(fieldInk));
         check("a path off a name the class has not got is plain at every hop", !anyField);
@@ -303,12 +305,12 @@ public class HeaderColoursCheck {
 
         section("8. A theme flip repaints them");
         show.invoke(app, view, drawn);
-        HBox before = (HBox) ((TableColumn<?, ?>) ((javafx.scene.control.TableView<?>) field(view, "table"))
-            .getColumns().get(1)).getGraphic();
+        HBox before = words(((TableColumn<?, ?>) ((javafx.scene.control.TableView<?>) field(view, "table"))
+            .getColumns().get(1)).getGraphic());
         Color was = fill(before, 0);
         Theme.DARK.set(!Theme.DARK.get());
-        HBox after = (HBox) ((TableColumn<?, ?>) ((javafx.scene.control.TableView<?>) field(view, "table"))
-            .getColumns().get(1)).getGraphic();
+        HBox after = words(((TableColumn<?, ?>) ((javafx.scene.control.TableView<?>) field(view, "table"))
+            .getColumns().get(1)).getGraphic());
         // A header is painted ONCE. refresh() re-asks Theme for every cell and no header at all, so
         // without a repaint the field colours above the rows stay in the palette the window just left.
         check("the header follows the window into the other palette", !fill(after, 0).equals(was));
@@ -348,6 +350,11 @@ public class HeaderColoursCheck {
         cell.updateTableView((javafx.scene.control.TableView<String[]>) grid);
         cell.updateIndex(row);
         return cell;
+    }
+
+    /** The words a header was painted as, out of the box that keeps them in their column. */
+    private static HBox words(Object graphic) {
+        return WindowCheckSupport.headerWords((Node) graphic);
     }
 
     private static String said(HBox flow, int at) {

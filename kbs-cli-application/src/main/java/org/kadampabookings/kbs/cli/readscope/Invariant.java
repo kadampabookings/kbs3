@@ -59,6 +59,10 @@ public enum Invariant {
             if (!Boolean.FALSE.equals(measurement.reachable()))
                 return Verdict.notEvaluated(this, "this event is reachable by this caller (or reachability was"
                                                   + " not stated), so this invariant does not apply");
+            // A zero where even an unrestricted caller reads zero is an empty event, not a restriction.
+            if (measurement.scopedCount() == 0 && Long.valueOf(0).equals(measurement.unscopedCount()))
+                return Verdict.notEvaluated(this, "0, but an unrestricted caller reads 0 as well: this event holds"
+                                                  + " none of these rows, so the zero proves nothing");
             if (measurement.scopedCount() == 0)
                 return Verdict.holds(this, "0, as it must be");
             return Verdict.violated(this, "this caller read " + measurement.scopedCount() + " row(s) of an event"
@@ -418,6 +422,46 @@ public enum Invariant {
     },
 
     /**
+     * {@code scoped = 0} for a statement that selects only rows of events the caller is NOT granted.
+     *
+     * <p>The back office's counterpart of {@link #NOTHING_OUTSIDE_MY_ACCOUNT}, with one difference that makes it
+     * stronger: a back-office run CAN record what an unrestricted caller reads. The grant terms bind empty for
+     * a platform super administrator, so their answer is every row the statement asks about, and it is the
+     * proof that a restricted caller's zero was a restriction and not an empty question.
+     *
+     * <p>So the unrestricted caller's own step is reported unevaluated: reading everything is what they are for.
+     * A refusal is unevaluated too -- staff may read these classes, so it is a page not working.
+     */
+    NOTHING_OUTSIDE_MY_GRANTS("staff read no row outside the events they are granted") {
+        @Override
+        public Verdict evaluate(Measurement measurement) {
+            if (measurement.refused())
+                return Verdict.notEvaluated(this, "refused"
+                    + (measurement.refusal() == null ? "" : " " + measurement.refusal().because())
+                    + " — staff may read this class, so a refusal is the page not working, and it carries no"
+                    + " count to judge");
+            if (measurement.unrestricted())
+                return Verdict.notEvaluated(this, measurement.scopedCount() + " — the unrestricted caller's own"
+                    + " figure, which the others are judged against");
+            Long unscoped = measurement.unscopedCount();
+            // BEFORE the baseline test: a row outside the caller's grants is a leak whatever the baseline did. With
+            // it after, a baseline step that timed out or was refused turned every leak into "not evaluated".
+            if (measurement.scopedCount() > 0)
+                return Verdict.violated(this, "this caller read " + measurement.scopedCount()
+                                              + (unscoped == null ? "" : " of the " + unscoped)
+                                              + " row(s) asked about, all of them outside their grants. The"
+                                              + " back-office row rule is not restricting this root.");
+            if (unscoped == null)
+                return Verdict.notEvaluated(this, "0, but with no unrestricted caller's figure there is nothing to"
+                    + " show there was anything to leak");
+            if (unscoped == 0)
+                return Verdict.notEvaluated(this, "0, but an unrestricted caller reads 0 as well, so there was"
+                                                  + " nothing to leak and the zero proves nothing");
+            return Verdict.holds(this, "0 of the " + unscoped + " an unrestricted caller reads");
+        }
+    },
+
+    /**
      * Refused by the compiler's CTE-path rule, and by nothing else.
      *
      * <p>For a statement that follows a dot path from a column a client CTE's body made up (an alias, a literal,
@@ -465,7 +509,8 @@ public enum Invariant {
      */
     public boolean needsUnscopedBaseline() {
         return switch (this) {
-            case NEVER_WIDER, EQUAL_WHERE_GRANTED, OWN_ROWS_ONLY, UNCHANGED_FOR_EVERY_CALLER -> true;
+            case NEVER_WIDER, EQUAL_WHERE_GRANTED, OWN_ROWS_ONLY, UNCHANGED_FOR_EVERY_CALLER,
+                 NOTHING_OUTSIDE_MY_GRANTS -> true;
             case EMPTY_WHERE_NOT_GRANTED, BOUNDED_READ_STILL_ANSWERS, REFUSED_WITHOUT_A_SESSION,
                  NOTHING_WITHOUT_A_SESSION, REFUSED_FOR_EVERY_CALLER, SERVED_WHERE_NO_RULE_FORBIDS,
                  NOTHING_OUTSIDE_MY_ACCOUNT, CTE_PATH_REFUSED -> false;
@@ -483,9 +528,13 @@ public enum Invariant {
      * @param reachable     whether this caller is granted this event, or null when nobody has said
      * @param refusal       which of the server's three refusals turned this caller away, or null when the
      *                      read was answered — or when it was refused and nothing recorded which
+     * @param unrestricted  whether this caller is the platform super administrator whose count IS the baseline.
+     *                      Only {@link #NOTHING_OUTSIDE_MY_GRANTS} reads it: there a count above zero is a leak
+     *                      for anybody else, baseline or none, and is the figure itself for this caller
      */
     public record Measurement(String probeName, String callerLabel, long scopedCount, Long unscopedCount,
-                              Boolean reachable, boolean refused, ReadPolicy.Refusal refusal) {
+                              Boolean reachable, boolean refused, ReadPolicy.Refusal refusal,
+                              boolean unrestricted) {
 
         /**
          * A refusal carries no count and no baseline, and this refuses to build one that says otherwise.
@@ -509,6 +558,18 @@ public enum Invariant {
             if (!refused && refusal != null)
                 throw new IllegalArgumentException(
                     "a read that was answered has no refusal reason — " + refusal);
+        }
+
+        /** A measurement by anybody but the unrestricted caller. */
+        public Measurement(String probeName, String callerLabel, long scopedCount, Long unscopedCount,
+                           Boolean reachable, boolean refused, ReadPolicy.Refusal refusal) {
+            this(probeName, callerLabel, scopedCount, unscopedCount, reachable, refused, refusal, false);
+        }
+
+        /** The same measurement, taken by the platform super administrator whose count is the baseline. */
+        public Measurement asUnrestricted() {
+            return new Measurement(probeName, callerLabel, scopedCount, unscopedCount, reachable, refused, refusal,
+                                   true);
         }
 
         /** A measurement of an answer, which is what every probe before the no-session pair produced. */

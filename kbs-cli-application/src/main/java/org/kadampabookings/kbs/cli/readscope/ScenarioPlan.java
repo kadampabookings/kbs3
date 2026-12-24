@@ -53,7 +53,14 @@ public final class ScenarioPlan {
         NO_VALUE,
 
         /** The slot holds no live session. A run refuses before this can reach a result. */
-        NO_SESSION
+        NO_SESSION,
+
+        /**
+         * A leak question about an event whose whole organisation the caller holds: only another organisation's
+         * bookings could leak there, and on a large event the count outlasts the read timeout (attendances of
+         * 1898, 2026-12-17).
+         */
+        HOLDS_THE_EVENT
     }
 
     /**
@@ -132,12 +139,34 @@ public final class ScenarioPlan {
                         "slot '" + slot + "' holds no live session"));
                     continue;
                 }
+                if (!baseline && asksOnlyForALeak(probe) && holdsTheWholeOrganisation(scenario, slot)
+                    && Boolean.TRUE.equals(ScenarioRunner.reachable(scenario, probe, slot, values))) {
+                    steps.add(new Step(probe, slot, false, Reason.HOLDS_THE_EVENT,
+                        "this caller holds the event's whole organisation, so the only rows it could leak under the"
+                        + " event's sessions are another organisation's bookings (1 attendance in 298,968 since"
+                        + " 2025 on staging): the callers that do not hold it answer this one"));
+                    continue;
+                }
                 String wrongArm = probe.audienceRefusal(arm);
                 steps.add(new Step(probe, slot, baseline,
                                    wrongArm == null ? Reason.ASKED : Reason.WRONG_ARM, wrongArm));
             }
         }
         return steps;
+    }
+
+    /**
+     * An organisation grant, not an event grant. A session of event X can carry a booking of another event (32,886
+     * of 298,968 attendances since 2025 on staging, 2026-12-20): for a caller granted X alone those are the leak
+     * to count, so the step is asked. For a caller granted X's organisation they are its own, all but one.
+     */
+    private static boolean holdsTheWholeOrganisation(Scenario scenario, String slot) {
+        RehearsalMatrix.Caller caller = scenario.expectedCaller(slot);
+        return caller != null && !caller.unrestricted() && caller.grant().startsWith("organisation grant");
+    }
+
+    private static boolean asksOnlyForALeak(Probe probe) {
+        return probe.invariants().equals(List.of(Invariant.NOTHING_OUTSIDE_MY_GRANTS));
     }
 
     /** The scenario's callers with the baseline moved to the front — see {@link #of}. */

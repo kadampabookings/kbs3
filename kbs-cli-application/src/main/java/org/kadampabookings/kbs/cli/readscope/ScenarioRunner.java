@@ -9,6 +9,7 @@ import dev.webfx.stack.db.query.cli.ServerEndpoint;
 import dev.webfx.stack.db.query.cli.SessionCache;
 import org.kadampabookings.kbs.cli.config.AuthorizationPushSink;
 import org.kadampabookings.kbs.cli.analyze.DqlAnalyze;
+import org.kadampabookings.kbs.cli.writescope.CallerOwnPerson;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -38,8 +39,10 @@ import java.util.Map;
  *
  * <p>Two of the seven relations need to know whether a caller's grants reach the event being asked
  * about, and that mapping lives in {@link RehearsalMatrix} keyed by GRANT SHAPE, not by cache slot —
- * nothing here can derive which grant a signed-in slot holds. So {@code reachable} is left unknown and
- * those two answer "reachability was not recorded", which is a true statement and visibly not a pass.
+ * nothing here can derive which grant a signed-in slot holds. A scenario that declares who each slot must
+ * hold ({@link Scenario#expectedCallers}) supplies it, and the runner checks the person first. For the others
+ * {@code reachable} is left unknown and those two answer "reachability was not recorded", which is a true
+ * statement and visibly not a pass.
  * Four more need an unscoped baseline, which is why {@link Scenario#baselineSlot} exists.
  *
  * @author Claude Code
@@ -134,7 +137,51 @@ public final class ScenarioRunner {
                 return "the slots are on different servers (" + server + " and " + itsServer
                        + "). A scenario measures one server, or it compares nothing.";
         }
-        return null;
+        return wrongPeople(scenario, sessions);
+    }
+
+    /**
+     * Which slots hold somebody other than the person the scenario expects, or null when all agree.
+     *
+     * <p>The person is read from the session's own token, the thing the server resolves the caller from, and not
+     * from the cached username: staging's anonymiser gave several people one address, which is how a platform
+     * super administrator once answered as "one organisation". Every wrong slot is named at once, so putting
+     * them right is one round of sign-ins. Person ids only, never a name or an address.
+     */
+    private static String wrongPeople(Scenario scenario, Map<String, SessionCache.Entry> sessions) {
+        List<String> wrong = new ArrayList<>();
+        for (String slot : scenario.expectedCallers().keySet()) {
+            RehearsalMatrix.Caller expected = scenario.expectedCaller(slot);
+            String token = sessions.get(slot).token();
+            Integer actual = CallerOwnPerson.of(token);
+            if (actual == null)
+                wrong.add("'" + slot + "' must hold person " + expected.personId() + ", and "
+                          + CallerOwnPerson.whyNot(token));
+            else if (actual != expected.personId())
+                wrong.add("'" + slot + "' holds person " + actual + ", not person " + expected.personId() + " ("
+                          + expected.grant() + ")");
+        }
+        return wrong.isEmpty() ? null
+               : "the wrong person is signed in — " + String.join("; ", wrong)
+                 + ". Sign in again as the person expected: what each caller must read is judged from their grants.";
+    }
+
+    /**
+     * Whether the grants of the person in this slot reach the event being asked about, or null when nothing
+     * says: the scenario declares nobody for the slot, the probe takes no event, or the event is outside the
+     * matrix. Null leaves the relations that need it unevaluated, and they say so.
+     */
+    private static boolean unrestricted(Scenario scenario, String slot) {
+        RehearsalMatrix.Caller caller = slot == null ? null : scenario.expectedCaller(slot);
+        return caller != null && caller.unrestricted();
+    }
+
+    static Boolean reachable(Scenario scenario, Probe probe, String slot, Map<String, Object> parameters) {
+        RehearsalMatrix.Caller caller = scenario.expectedCaller(slot);
+        if (caller == null || !probe.parameters().contains(Probes.EVENT)
+            || !(parameters.get(Probes.EVENT) instanceof Number event))
+            return null;
+        return RehearsalMatrix.reachable(caller, event.intValue());
     }
 
     /**
@@ -295,7 +342,11 @@ public final class ScenarioRunner {
             Invariant.Measurement measurement = refused
                 ? Invariant.Measurement.refused(probe.name(), step.callerLabel(), refusalReason)
                 : new Invariant.Measurement(probe.name(), step.callerLabel(), count,
-                                            baselines.get(probe.name()), null, false);
+                                            baselines.get(probe.name()),
+                                            reachable(scenario, probe, step.caller(), parameters), false);
+            // The baseline step's count is the figure itself, and so is a slot the scenario declares unrestricted.
+            if (!refused && (step.baseline() || unrestricted(scenario, step.caller())))
+                measurement = measurement.asUnrestricted();
             List<Invariant.Verdict> verdicts = new ArrayList<>();
             for (Invariant invariant : probe.invariants())
                 verdicts.add(invariant.evaluate(measurement));
