@@ -472,7 +472,13 @@ public class EndpointPanelCheck {
         // once: "check" returned eighteen rows, sixteen of them matched on sentences describing what
         // each operation checks, and nothing on screen accounted for them. A result a reader cannot
         // explain is worse than a narrow one, because it cannot be told from a broken filter.
-        filter.setText("guest");
+        // The word is a guard's class name, not an everyday one: this read "guest" until loadSameGuests
+        // arrived and carried it in an address, which turned a correct filter red.
+        String onlyInSummaries = "routeaccessguard";
+        check("that word is in a summary and in no address, so an empty table means something",
+              Endpoints.catalogue().stream().anyMatch(row -> row.summary().toLowerCase().contains(onlyInSummaries))
+              && Endpoints.catalogue().stream().noneMatch(row -> row.address().toLowerCase().contains(onlyInSummaries)));
+        filter.setText(onlyInSummaries);
         settle(stage);
         check("a word that appears only in the summaries finds nothing: " + list.getItems().size(),
               list.getItems().isEmpty());
