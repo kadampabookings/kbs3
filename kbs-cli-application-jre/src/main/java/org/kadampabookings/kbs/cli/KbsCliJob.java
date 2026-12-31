@@ -46,6 +46,10 @@ public final class KbsCliJob implements ApplicationJob {
         // Named before any command runs, because the name rides in the state of the first message sent. The
         // generic module defaults to "CLI", which already tells a session apart from a browser; this says WHICH.
         CallerSession.setClientName(CLIENT_NAME);
+        // The terminal's rule about unattended runs on a host that is neither staging nor local, asked where
+        // a cached token is put on the wire so the runners that load their own slots are covered too. Set
+        // here and not in the window: a window is somebody sitting at it. See KbsCli.unattendedProblem.
+        CallerSession.setPresentationGuard(KbsCli::unattendedProblem);
         System.exit(KbsCli.run(ApplicationBooter.getMainArgs()));
     }
 }
