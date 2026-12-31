@@ -641,6 +641,11 @@ public final class KbsCli {
         // caller label says nothing the confirmed arm beside it does not.
         String namedSlot = slotOf(parsed);
         String label = parsed.value("label", namedSlot != null ? namedSlot : "(approved in a browser)");
+        // A restricted-read session: one the server holds to a short list of configuration columns, because
+        // what it reads is sent on to a model outside the organisation (docs/security/
+        // no-personal-data-accounts.md). Asked for here; whether it IS one is read back from the server's
+        // principal below, never taken from this flag.
+        boolean restrictedRead = parsed.flag("restricted-read");
 
         SessionCache cache = new SessionCache(confDirectory);
         // Settled before anybody is asked to approve anything, for the reason signIn gives. The label is
@@ -649,7 +654,8 @@ public final class KbsCli {
 
         try (ClientRuntime runtime = connected(endpoint, parsed)) {
             Object reply = CallerSession.callWithAudience(
-                new RequestDeviceLoginCredentials(audience.backofficeFlag()), audience, timeout(parsed),
+                new RequestDeviceLoginCredentials(audience.backofficeFlag(), restrictedRead), audience,
+                timeout(parsed),
                 "Requesting a device login");
             DeviceLoginTicket ticket = DeviceLoginTicket.parse(reply);
             if (ticket == null)
@@ -691,14 +697,37 @@ public final class KbsCli {
                 return EXIT_NOTHING_EVALUATED;
             }
 
+            // WHAT WAS GRANTED MUST BE WHAT WAS ASKED, in both directions, read from the principal the
+            // server pushed. The server never answers a restricted-read request with an ordinary session;
+            // this is the client not relying on that. The dangerous direction is the first: a session that
+            // can read people, cached under a run that was told it could not. Ended server-side, not cached.
+            boolean grantedRestrictedRead = session.userId() instanceof ModalityUserPrincipal principal
+                                            && principal.isRestrictedRead();
+            if (grantedRestrictedRead != restrictedRead) {
+                session.signOut(timeout(parsed));
+                throw new IllegalStateException(restrictedRead
+                    ? "A restricted-read session was asked for and the server granted an ordinary one. It has"
+                      + " been signed out and nothing was cached."
+                    : "The server granted a restricted-read session to a request that did not ask for one."
+                      + " It has been signed out and nothing was cached.");
+            }
+
             // The arm comes from the APPROVING session, so a wrong one here is the honest outcome when a
             // factored account approves from the recovery-only session its mailbox buys. SignIn.accept
             // ends it server-side rather than caching it.
-            cache.store(slot, SignIn.accept(session, label, audience, endpoint, timeout(parsed)));
+            // Recorded as restricted-read ONLY from what the server's principal said just above. The mark is
+            // what later lets an unattended run present this session to a host that is neither staging nor
+            // local (see unattendedProblem); every other session is refused there without a terminal.
+            SessionCache.Entry accepted = SignIn.accept(session, label, audience, endpoint, timeout(parsed));
+            cache.store(slot, grantedRestrictedRead ? accepted.asRestrictedRead() : accepted);
             System.out.println();
             System.out.println("Approved, confirmed " + audience.optionValue()
                                + " (read back from the server's own token signature).");
             System.out.println("READ-ONLY and capped at thirty minutes by the server, whatever this cache says.");
+            if (restrictedRead)
+                System.out.println("RESTRICTED-READ (read back from the server's principal): it may query the"
+                                   + " listed configuration columns and nothing else, and every answer it is"
+                                   + " given is logged by the server.");
             System.out.println("Cached as '" + slot + "' in " + cache.file()
                                + " — a live session token; mode 600.");
             return EXIT_OK;
@@ -816,7 +845,7 @@ public final class KbsCli {
             return EXIT_OK;
         }
         try (ClientRuntime runtime = connected(endpoint, parsed)) {
-            CallerSession.restore(entry, timeout(parsed)).signOut(timeout(parsed));
+            CallerSession.restoreToSignOut(entry, timeout(parsed)).signOut(timeout(parsed));
             System.out.println("Signed out of '" + slotName + "', and its token is gone.");
         } catch (RuntimeException e) {
             System.out.println("The token for '" + slotName + "' is gone. The server was not reached ("
@@ -853,7 +882,7 @@ public final class KbsCli {
         try (ClientRuntime runtime = connected(endpoint, parsed)) {
             for (SessionCache.Slot slot : reachable) {
                 try {
-                    CallerSession.restore(slot.entry(), timeout(parsed)).signOut(timeout(parsed));
+                    CallerSession.restoreToSignOut(slot.entry(), timeout(parsed)).signOut(timeout(parsed));
                     System.out.println("Signed out of '" + slot.name() + "'.");
                 } catch (RuntimeException e) {
                     // One slot's token may already have been rejected; that is no reason to leave the rest
@@ -932,7 +961,8 @@ public final class KbsCli {
                                         + "' leaves anonymous mode" : ""));
             System.out.println("      caller   " + entry.username());
             System.out.println("      audience "
-                               + (entry.audience() == null ? "(unknown)" : entry.audience().optionValue()));
+                               + (entry.audience() == null ? "(unknown)" : entry.audience().optionValue())
+                               + (entry.restrictedRead() ? "   restricted-read" : ""));
             // MARKED, not judged. The tool cannot know a host is production; it can say that this one is
             // neither staging nor local, which is the fact worth noticing in a list where every other line
             // looks the same.
@@ -4149,6 +4179,8 @@ public final class KbsCli {
                 + " Sign in to it (signin --as " + adminSlot + "), or name another with --admin <slot>. A"
                 + " plan of a scoped read contains the scope itself, so the server hands one only to a"
                 + " platform super administrator — which is why this cannot simply analyse as the caller.");
+        // The administrator's session is loaded beside requireSession, so it is asked the same question.
+        refuseUnattended(admin);
         SessionCache.Entry under = anonymous ? null : requireSession(cache, slotOf(parsed));
         ServerEndpoint server = ServerEndpoint.parse(admin.server());
         if (server == null)
@@ -4647,7 +4679,8 @@ public final class KbsCli {
         // server to name, no session to pick and no timeout to wait for.
         Map.entry("describe", Map.of()),
         Map.entry("signin", common(Map.of("username", Arity.OPTION, "with-code", Arity.FLAG))),
-        Map.entry("device-login", common(Map.of("label", Arity.OPTION, "approval-origin", Arity.OPTION))),
+        Map.entry("device-login", common(Map.of("label", Arity.OPTION, "approval-origin", Arity.OPTION,
+                                               "restricted-read", Arity.FLAG))),
         Map.entry("guest", common(Map.of())),
         Map.entry("signout", common(Map.of())),
         Map.entry("status", common(Map.of("anonymous", Arity.FLAG))),
@@ -5036,7 +5069,42 @@ public final class KbsCli {
         }
         if (entry.server() == null || ServerEndpoint.parse(entry.server()) == null)
             throw new IllegalStateException("The cached session does not record a usable server. Sign in again.");
+        refuseUnattended(entry);
         return entry;
+    }
+
+    /**
+     * Why this session may not be presented by a run nobody typed, or null when it may.
+     *
+     * <p><b>The rule</b> (Bruno, 31 December 2026; point 6 of docs/security/cli-device-login-design.md): on
+     * a host that is neither staging nor local, a session is presented without a terminal only when it is
+     * a restricted-read one. A person's own session there stays cached and works as before when a person
+     * types the command; what stops is an unattended run borrowing it. The restricted-read session is the
+     * deliberate exception, because it is the one an agent is meant to hold.
+     *
+     * <p><b>What this is not.</b> It is a speed bump on this tool, not a control: a run started in a real
+     * terminal passes it whoever started it, and the mark is read from the cache file. What a
+     * restricted-read session may read is enforced by the server and does not depend on either.
+     *
+     * <p>Pure, so both sides of every condition are checkable without a terminal or a server.
+     */
+    static String unattendedProblem(SessionCache.Entry entry, boolean typedAtATerminal) {
+        if (entry == null || typedAtATerminal || entry.restrictedRead() || isRecognisedEnvironment(entry.server()))
+            return null;
+        return "This session is on " + hostLabel(entry.server()) + ", which is neither staging nor local, and"
+               + " this run was not typed at a terminal. Only a restricted-read session may be used there"
+               + " unattended (device-login --restricted-read). Run the command from a terminal to use this one.";
+    }
+
+    /** The rule as the terminal applies it, for {@code CallerSession.setPresentationGuard}. */
+    static String unattendedProblem(SessionCache.Entry entry) {
+        return unattendedProblem(entry, stdinIsTerminal());
+    }
+
+    private static void refuseUnattended(SessionCache.Entry entry) {
+        String problem = unattendedProblem(entry, stdinIsTerminal());
+        if (problem != null)
+            throw new IllegalStateException(problem);
     }
 
     /**
@@ -5418,10 +5486,15 @@ public final class KbsCli {
                            ALONE IN THIS TOOL, IT CAN WRITE: the server mints and attaches a
                            booking-access link when the cart has none. Staging, not production.
 
-              device-login [--as <slot>] [--label <text>] [--approval-origin <url>]
+              device-login [--as <slot>] [--label <text>] [--approval-origin <url>] [--restricted-read]
                            asks a person to approve this terminal in a browser, and waits for the
                            session they grant. For accounts a password cannot reach: the operator
                            authenticates where their factor lives. Read-only, thirty minutes.
+                           --restricted-read asks for a session held to a short list of
+                           configuration columns: for runs whose output goes to a model outside
+                           the organisation. Only an account enabled for it can approve one, the
+                           server refuses rather than granting an ordinary session, and this tool
+                           reads the answer back and caches nothing that does not match.
                            --label is what the cache and the run log call this session, since a
                            browser-approved login has no username to record; it defaults to the
                            slot name, or "(approved in a browser)". It is a LABEL, never a
@@ -5576,6 +5649,11 @@ public final class KbsCli {
               Staging for agent runs; production probes are the maintainer's. A CLI holding a production
               back-office session is the same category as the production database. The tool runs anywhere; who
               runs it where is the rule.
+
+              One part of that rule the tool applies itself: on a host that is neither staging nor local, a
+              cached session is presented by a run that was not typed at a terminal only when it is a
+              restricted-read one (device-login --restricted-read). Any other session there is refused
+              unattended and works as before from a terminal.
             """.formatted(RehearsalMatrix.labels(), DEFAULT_LIMIT, DEFAULT_TIMEOUT_MILLIS);
     }
 }
