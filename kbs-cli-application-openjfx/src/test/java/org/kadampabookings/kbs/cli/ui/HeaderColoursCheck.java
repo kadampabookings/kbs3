@@ -85,7 +85,7 @@ public class HeaderColoursCheck {
             // Text AND graphic would draw the header twice.
             check("a painted header carries no plain text of its own", column.getText() == null);
             // THE BOX AND THE WORDS. What a column carries is the box that keeps the name inside
-            // the column (see PaintedHeader); the words it was painted as are in there.
+            // the column (see CutToFit); the words it was painted as are in there.
             check("it is drawn instead", words(column.getGraphic()) != null);
         }
         HBox path = words(((TableColumn<?, ?>) columns.get(2)).getGraphic());
@@ -272,10 +272,10 @@ public class HeaderColoursCheck {
         stage.getScene().getRoot().layout();
         javafx.scene.control.TableCell<?, ?> groupCell = onScreen(grid, 1, 0);
         check("the group cell draws nodes, not a string",
-              groupCell != null && groupCell.getGraphic() instanceof javafx.scene.layout.HBox);
+              groupCell != null && words(groupCell.getGraphic()) != null);
         check("and holds no text of its own beside them", groupCell.getText() == null);
         java.util.List<javafx.scene.text.Text> drawnParts = new java.util.ArrayList<>();
-        for (javafx.scene.Node node : ((javafx.scene.layout.HBox) groupCell.getGraphic()).getChildren())
+        for (javafx.scene.Node node : words(groupCell.getGraphic()).getChildren())
             if (node instanceof javafx.scene.text.Text text)
                 drawnParts.add(text);
         check("three runs: a member, a separator, a member — not " + drawnParts.size(),
@@ -354,7 +354,7 @@ public class HeaderColoursCheck {
 
     /** The words a header was painted as, out of the box that keeps them in their column. */
     private static HBox words(Object graphic) {
-        return WindowCheckSupport.headerWords((Node) graphic);
+        return WindowCheckSupport.wordsIn((Node) graphic);
     }
 
     private static String said(HBox flow, int at) {

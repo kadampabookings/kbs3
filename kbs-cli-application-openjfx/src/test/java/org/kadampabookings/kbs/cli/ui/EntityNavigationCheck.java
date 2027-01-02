@@ -173,7 +173,7 @@ public final class EntityNavigationCheck {
     /** One drawn run of a group cell. */
     private static javafx.scene.text.Text memberOf(TableCell<?, ?> cell, int at) {
         return (javafx.scene.text.Text)
-            ((javafx.scene.layout.HBox) cell.getGraphic()).getChildren().get(at);
+            WindowCheckSupport.wordsIn(cell.getGraphic()).getChildren().get(at);
     }
 
     private static javafx.scene.input.MouseEvent click() {

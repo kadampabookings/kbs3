@@ -9544,7 +9544,11 @@ public final class KbsCliUiApplication extends Application {
                 // to print an array's address.
                 if (!empty && held != null && held.kind() == dev.webfx.stack.db.query.cli.DqlEntityTable.Value.Kind.GROUP) {
                     setText(null);
-                    setGraphic(groupBox(view, row, held));
+                    // IN A BOX THAT SAYS WHERE IT STOPPED. A cell clips its graphic at its own edge,
+                    // tidily and silently, so a group too wide for its column used to end mid-word and
+                    // read as a value that was simply short. The tooltip has always carried the whole
+                    // of it; this is what says there is a whole of it to ask for.
+                    setGraphic(new CutToFit(groupBox(view, row, held), Pos.CENTER_LEFT));
                 } else if (!empty && held != null && held.isBoolean()) {
                     // A YES OR NO IS A BOX, NOT A WORD. A column of "true" and "false" is read word
                     // by word; a column of boxes is read at a glance, which is what a reader scanning
@@ -15428,7 +15432,7 @@ public final class KbsCliUiApplication extends Application {
      * <p>An HBox for the reason {@link #preview} gives at length: a TextFlow wraps, and asked how tall
      * it wants to be inside a header it answers for a paragraph.
      *
-     * <p>Returned inside a {@link PaintedHeader}, which is what keeps the words below in the column they
+     * <p>Returned inside a {@link CutToFit}, which is what keeps the words below in the column they
      * belong to. Nothing else does: a header's graphic is not clipped by anything above it.
      */
     private javafx.scene.Node headerText(String header, String root) {
@@ -15451,7 +15455,7 @@ public final class KbsCliUiApplication extends Application {
             flow.getChildren().add(gap(header.substring(at)));
         // THE WORDS ARE NOT THE WHOLE HEADER. What the column carries is the box below, whose one job
         // is to keep these words inside the width the column actually turned out to have.
-        return new PaintedHeader(flow);
+        return new CutToFit(flow, Pos.CENTER);
     }
 
     /**
@@ -15483,21 +15487,52 @@ public final class KbsCliUiApplication extends Application {
      * spelled here, because the two readings of one answer are one toggle apart and should cut a name
      * the same way.
      */
-    private static final class PaintedHeader extends StackPane {
+    /**
+     * Words held inside the room they were given, with a mark where they had to stop.
+     *
+     * <p>TWO THINGS NEED THIS AND THEY FAIL IN OPPOSITE DIRECTIONS, which is why one box does both
+     * rather than each being fixed where it sits. A painted COLUMN HEADER is laid out at the width of
+     * its own words, so it spills out of both ends of its column and into its neighbours. A GROUP CELL
+     * does not spill: JavaFX hangs a clip the width of the column on every cell, so the cell is cut
+     * neatly at its edge, mid-glyph, with nothing at all to say it happened. The second is the worse
+     * of the two — a header smeared over its neighbour is obviously broken, while
+     * {@code United Kingdom · Euro} reads as a value that simply ends there.
+     *
+     * <p>It does not CHOOSE the width it holds to: whatever lays it out gives it one — its column for
+     * a header, the cell's own skin for a cell — and it holds the words to that. A binding onto the
+     * cell's width was written first and taken out the same day, once a mutation run showed every
+     * assertion still passing without it: a graphic that says it may be shrunk is already handed the
+     * cell's content width, so the binding was doing nothing but adding a listener per cell.
+     */
+    private static final class CutToFit extends StackPane {
 
         private final HBox words;
         private final javafx.scene.text.Text more;
         private final javafx.scene.shape.Rectangle room = new javafx.scene.shape.Rectangle();
+        /** Where the words sit while they all fit. Cut, they always start at the left. */
+        private final Pos whenItFits;
 
-        PaintedHeader(HBox words) {
+        CutToFit(HBox words, Pos whenItFits) {
             this.words = words;
+            this.whenItFits = whenItFits;
             // DIMMED, as everything that says "there is more of this than you can see" is dimmed in
             // this window: the preview's trailing `…`, the dot joining two names.
             this.more = piece(cutMark(), Theme.EXPIRED.get(), false);
+            // AN HBOX WILL NOT GO BELOW THE WIDTH OF ITS WORDS unless it is told it may, and this is
+            // the line that tells it. Both need it: without it the words keep their natural width
+            // inside a box that has already been narrowed and spill straight back out of it --
+            // measured by mutation on 2027-01-02, a cell's words 383 wide in 132 of room, and eight
+            // of twelve headers drawn wider than the column they belong to.
             words.setMinWidth(0);
             words.setClip(room);
+            // THIS ONE IS THE HEADER'S, and the same mutation run is how that was learned rather than
+            // assumed: taking it away fails HeaderCutCheck and leaves CellCutCheck entirely green. A
+            // column lays its graphic out at the width the graphic asks for, so a header that cannot
+            // shrink stays its natural width and spills out of both ends; a cell's skin shrinks a
+            // graphic that may be shrunk and was handing this box the room it had all along. Set for
+            // both regardless, so what the box does does not depend on which of the two laid it out.
             setMinWidth(0);
-            getChildren().addAll(words, more);
+            getChildren().addAll(words, more);  // the mark over the last letter it stands in for
             StackPane.setAlignment(more, Pos.CENTER_RIGHT);
         }
 
@@ -15505,10 +15540,10 @@ public final class KbsCliUiApplication extends Application {
         protected void layoutChildren() {
             double have = getWidth();
             boolean cut = words.prefWidth(-1) > have + 0.5;
-            // CENTRED WHILE IT FITS, which is where a header sits and what the raw reading's headers do
-            // beside it. Hard left once it does not: centring a name too long for its column cuts the
-            // START of it as well as the end, and the start is the half that says which field this is.
-            words.setAlignment(cut ? Pos.CENTER_LEFT : Pos.CENTER);
+            // WHERE IT BELONGS WHILE IT FITS -- centred under a header, left in a cell -- and hard left
+            // once it does not: centring something too long for its room cuts the START of it as well as
+            // the end, and the start is the half that says what this is.
+            words.setAlignment(cut ? Pos.CENTER_LEFT : whenItFits);
             more.setVisible(cut);
             super.layoutChildren();
             // The clip stops where the mark begins, so the mark is never drawn on top of the letter it

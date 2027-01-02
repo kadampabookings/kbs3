@@ -201,20 +201,18 @@ public final class WindowCheckSupport {
     }
 
     /**
-     * The WORDS of a painted column header, wherever they are wrapped.
+     * The row of coloured words inside a painted header or a group cell.
      *
-     * <p>A painted header is two things: the coloured pieces of the name, and a box whose job is to keep
-     * them inside the width the column turned out to have. Checks that are about the words — their
-     * colours, their pieces, where a dot is dimmed — ask for them here rather than reaching through the
-     * wrapper by index, so a change to the wrapper is one change and not nine.
-     *
-     * <p>Returns the node itself when it already is the words, so this reads the same on a header that
-     * has never been wrapped at all.
+     * <p>NOT THE GRAPHIC ITSELF since 2026-12-17, and not only for headers since 2027-01-02: both are
+     * handed to the control wrapped in a {@code CutToFit}, which holds them to the room there is and
+     * draws the cut mark over the end. A check that reads the graphic's own children finds that mark
+     * and no words at all — which is exactly how four checks failed when group cells were wrapped.
+     * Given the words themselves it returns them, so a caller need not know which it has.
      */
-    public static javafx.scene.layout.HBox headerWords(Node graphic) {
+    public static javafx.scene.layout.HBox wordsIn(Node graphic) {
         if (graphic instanceof javafx.scene.layout.HBox words)
             return words;
-        return graphic == null ? null : firstChild(graphic, WindowCheckSupport::headerWords);
+        return graphic == null ? null : firstChild(graphic, WindowCheckSupport::wordsIn);
     }
 
     /** The caller selector, found by the one item only it holds rather than by position. */

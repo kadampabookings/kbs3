@@ -960,8 +960,11 @@ public final class CellEditingCheck {
         if (cell.getText() != null)
             return cell.getText();
         StringBuilder said = new StringBuilder();
-        if (cell.getGraphic() instanceof javafx.scene.Parent parent)
-            for (javafx.scene.Node piece : parent.getChildrenUnmodifiable())
+        // THE WORDS, NOT THE BOX AROUND THEM. A group cell is wrapped in a CutToFit, whose own
+        // children are the row of words and the cut mark; reading those directly spells the mark.
+        javafx.scene.layout.HBox words = WindowCheckSupport.wordsIn(cell.getGraphic());
+        if (words != null)
+            for (javafx.scene.Node piece : words.getChildren())
                 if (piece instanceof javafx.scene.text.Text run)
                     said.append(run.getText());
         return said.toString();

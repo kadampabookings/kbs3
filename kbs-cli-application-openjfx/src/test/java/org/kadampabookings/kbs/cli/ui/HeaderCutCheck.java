@@ -18,7 +18,7 @@ import java.util.List;
 import static org.kadampabookings.kbs.cli.ui.WindowCheckSupport.call;
 import static org.kadampabookings.kbs.cli.ui.WindowCheckSupport.check;
 import static org.kadampabookings.kbs.cli.ui.WindowCheckSupport.field;
-import static org.kadampabookings.kbs.cli.ui.WindowCheckSupport.headerWords;
+import static org.kadampabookings.kbs.cli.ui.WindowCheckSupport.wordsIn;
 import static org.kadampabookings.kbs.cli.ui.WindowCheckSupport.section;
 
 /**
@@ -63,7 +63,7 @@ public class HeaderCutCheck {
 
         section("1. A header asks for no more room than its column has");
         Region header = (Region) headerText.invoke(app, "accountPersonRevokedDate", null);
-        HBox words = headerWords(header);
+        HBox words = wordsIn(header);
         double natural = words.prefWidth(-1);
         check("the words do know how wide they would like to be: " + natural, natural > 60);
         // THE BUG, IN ONE LINE. An HBox will not go below the width of the words in it unless it is
@@ -141,7 +141,7 @@ public class HeaderCutCheck {
         StringBuilder widths = new StringBuilder();
         for (Object each : grid.getColumns()) {
             TableColumn<?, ?> column = (TableColumn<?, ?>) each;
-            HBox painted = headerWords(column.getGraphic());
+            HBox painted = wordsIn(column.getGraphic());
             if (painted == null) {
                 spilling++;                      // a header with no words at all is a failure too
                 continue;
@@ -164,7 +164,7 @@ public class HeaderCutCheck {
 
     /** The cut mark of a painted header: the one piece of it that is not one of the name's words. */
     private static Text mark(Node header) {
-        HBox words = headerWords(header);
+        HBox words = wordsIn(header);
         if (header instanceof Parent parent)
             for (Node child : parent.getChildrenUnmodifiable())
                 if (child != words && child instanceof Text found)
