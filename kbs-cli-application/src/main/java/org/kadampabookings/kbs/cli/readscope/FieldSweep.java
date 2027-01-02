@@ -53,7 +53,7 @@ import java.util.Set;
  *       reach it — and some of them do not even parse ({@code Document}'s legacy {@code listing_*}
  *       reference an alias that exists only where they are used). A compile error there would read as a
  *       closed column.</li>
- *   <li><b>Watched columns.</b> Nine of them, and asking spends the instrument that decides their deny —
+ *   <li><b>Watched columns.</b> Ten of them, and asking spends the instrument that decides their deny —
  *       {@link ColumnRules#WATCHED} says why at length.</li>
  *   <li><b>Classes the caller cannot read at all.</b> Where the tier refuses the root, every column of it
  *       is refused for the root's reason; a field query there re-measures the entity sweep one statement
@@ -195,7 +195,7 @@ public final class FieldSweep {
      * <ul>
      *   <li>{@code MailAccount.smtpAccount} expands into {@code SmtpAccount}'s foreign fields,
      *       {@code icon,username + '@' + host} — and {@code smtp_account.username} is one of the
-     *       nine WATCHED columns this tool must never read. The server's watch pass runs in
+     *       ten WATCHED columns this tool must never read. The server's watch pass runs in
      *       {@code DqlClientQueryInspector.describe()}, BEFORE it decides whether to refuse, so the
      *       counter moves even for a caller whose statement is then refused.</li>
      *   <li>Sixteen keys expand onto a staff-only {@code comment}: eleven point at {@code Document},

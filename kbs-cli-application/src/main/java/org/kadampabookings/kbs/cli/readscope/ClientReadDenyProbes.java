@@ -80,12 +80,13 @@ import java.util.Map;
  *       to a deny without its readers being given another way to do their job.</li>
  * </ul>
  *
- * <h3>Nine columns are WATCHED, and none of them gets a refusal probe</h3>
+ * <h3>Ten columns are WATCHED, and none of them gets a refusal probe</h3>
  *
  * <p>{@code mail.content}, {@code smtp_account.username},
  * {@code gateway_company.generate_payment_url_accesscode}, {@code money_transfer.gateway_accesscode},
  * {@code money_transfer.sessionid}, {@code volunteering_application.share_code} and
- * {@code volunteering_date_proposal.action_token_expires_at} / {@code _used_at} are watched flat;
+ * {@code volunteering_date_proposal.action_token_expires_at} / {@code _used_at} are watched flat, and so is
+ * {@code history.changes}, which is no credential but a booking's events whole, personal data included;
  * {@code cart.uuid} is watched as a capability. A watch reports and SERVES, so a probe expecting a refusal
  * on one would fail every time it ran and would be read, eventually, as the instrument being broken. The
  * two watched columns that do appear here expect to be ANSWERED, and are the alarm for somebody promoting a
@@ -669,7 +670,7 @@ public final class ClientReadDenyProbes {
     }
 
     // There is deliberately no watchOf(table, column) beside it. WATCHED holds the TWO watches that
-    // carry a probe, out of the nine columns ClientReadSecrets observes, because a watch only needs a
+    // carry a probe, out of the ten columns ClientReadSecrets observes, because a watch only needs a
     // probe where promoting it would break a live reader. A lookup over it would answer "not watched"
     // for smtp_account.username, which is watched -- the shape of wrong that is worst in a reference,
     // being wrong exactly where somebody trusts it. A caller wanting the watch list needs the

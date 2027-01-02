@@ -17,7 +17,7 @@ import java.util.Set;
  * <ul>
  *   <li>{@code ClientReadSecrets} — the columns whose disclosure is a way in, refused to EVERY caller.
  *       Mirrored by {@link ClientReadDenyProbes}, which this class delegates to rather than copying.</li>
- *   <li>the same file's WATCHES — nine columns reported when read and never refused. Not a protection:
+ *   <li>the same file's WATCHES — ten columns reported when read and never refused. Not a protection:
  *       a watched column is one that is not protected YET, and the count is how a deny gets decided.</li>
  *   <li>{@code ClientReadStaffOnlyColumns} — every {@code comment}, refused to everyone except a
  *       VERIFIED back office. This is the only column rule that depends on who is asking.</li>
@@ -88,7 +88,7 @@ public final class ColumnRules {
     private static final Verdict NOTHING = new Verdict(Rule.NONE, null, null);
 
     /**
-     * The nine columns {@code ClientReadSecrets} OBSERVES — reported when a client reads one, and served.
+     * The ten columns {@code ClientReadSecrets} OBSERVES — reported when a client reads one, and served.
      *
      * <p><b>A tool must not read one of these, and that is the opposite of the obvious reading.</b> Each
      * read writes a line carrying its own running total, and that total is the evidence somebody uses to
@@ -97,7 +97,7 @@ public final class ColumnRules {
      * column would add to every one of these counters on every run, so no deny could ever again be
      * promoted on a quiet window. {@link FieldSweep} leaves them out and says it did.
      *
-     * <p>Two of them carry probes in {@link ClientReadDenyProbes}; this is all nine, which is why the set
+     * <p>Two of them carry probes in {@link ClientReadDenyProbes}; this is all ten, which is why the set
      * is here and not derived from that map. A lookup over the probed two would answer "not watched"
      * about {@code smtp_account.username}, which is watched.
      */
@@ -110,7 +110,8 @@ public final class ColumnRules {
         "money_transfer.sessionid",
         "volunteering_application.share_code",
         "volunteering_date_proposal.action_token_expires_at",
-        "volunteering_date_proposal.action_token_used_at");
+        "volunteering_date_proposal.action_token_used_at",
+        "history.changes");
 
     /**
      * The nine columns {@code ClientReadStaffOnlyColumns} denies outside staff: every {@code comment} but a room's.

@@ -21,7 +21,7 @@ import java.util.TreeSet;
  * <p>Both were the same mistake. Selecting a foreign key BARE is compiled into the target class's
  * default foreign fields, so a statement reaches columns the planner never named — and the exclusions
  * are keyed on the columns it names. {@code MailAccount.smtpAccount} expands into {@code SmtpAccount}'s
- * {@code icon,username + '@' + host}, and {@code smtp_account.username} is one of the nine WATCHED
+ * {@code icon,username + '@' + host}, and {@code smtp_account.username} is one of the ten WATCHED
  * columns this tool promises never to read; sixteen more keys reach a staff-only {@code comment}. On a
  * server where those rules are merely watched there is no refusal to notice, so nothing in a run would
  * have said so — the tool would simply have spent the counts somebody is waiting to see stay still.

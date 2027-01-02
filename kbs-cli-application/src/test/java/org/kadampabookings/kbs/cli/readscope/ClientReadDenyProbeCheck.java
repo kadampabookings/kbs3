@@ -33,7 +33,7 @@ import java.util.regex.Pattern;
  *
  * <h3>Watched columns get no refusal probe, and that is checked rather than remembered</h3>
  *
- * <p>Nine columns are WATCHED: reported when read, and served. A probe expecting a refusal on one would
+ * <p>Ten columns are WATCHED: reported when read, and served. A probe expecting a refusal on one would
  * fail every single run and be read, soon enough, as the instrument being broken rather than as a rule
  * that was never enforced. The two watched columns that do appear expect to be ANSWERED.
  *

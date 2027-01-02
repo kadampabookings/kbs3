@@ -15,7 +15,7 @@ import java.util.regex.Pattern;
  *
  * <p>{@code ClientReadDenyProbeCheck} holds the PROBES against the declarations, and it reads the same
  * two files. It covers the denies and, for the watches, only that no probe expects one to be refused —
- * because the catalogue carries probes for two of the nine watched columns and never claimed to hold the
+ * because the catalogue carries probes for two of the ten watched columns and never claimed to hold the
  * other seven. {@link ColumnRules} does claim to: it answers "what does this build say about this
  * column" for every column in the model, and it is consulted by the field sweep to decide which columns
  * must never be asked and by the Domain panel's padlock to decide what a field looks like. A set of
@@ -86,7 +86,7 @@ public final class ColumnRulesCheck {
         section("Every column the server WATCHES is one this build knows is watched");
         Set<String> declaredWatches = keys(OBSERVED.matcher(secretsSource));
         // A parse that found nothing would make the comparison below trivially true, which is the shape
-        // of green this whole tool is written against. The floor is well under today's nine.
+        // of green this whole tool is written against. The floor is well under today's ten.
         check("enough observe() calls were parsed to be reading the real thing — "
               + declaredWatches.size(), declaredWatches.size() >= 5);
         Set<String> watched = ColumnRules.watchedColumns();
