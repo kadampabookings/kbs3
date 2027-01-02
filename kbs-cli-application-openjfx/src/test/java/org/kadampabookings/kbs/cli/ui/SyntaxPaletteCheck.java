@@ -26,6 +26,16 @@ import static org.kadampabookings.kbs.cli.ui.WindowCheckSupport.section;
  * comment is grey on purpose, it is the one span saying nothing about the query, and a hue it does
  * not have cannot collide with anything.
  *
+ * <h3>And the refusal red, which is not a role but lands on the same words</h3>
+ *
+ * <p>It went wrong a second way on 2027-01-02, which nothing here was watching. A class or field the
+ * caller cannot read is painted in {@link Theme#badMark()}, beside names that are not — so that red
+ * is a sixth colour in the same column, and it had drifted to 28° of hue and 3.7 points of lightness
+ * from the field amber. Bruno read a column of OPEN History fields as refused ones. The field colour
+ * moved for it (#FFA657 → #FFC44D, #9C5100 → #7F6000), and the last section below is what keeps it
+ * moved: the red must clear every name it can be mistaken for on ONE axis by more than the 25° two
+ * ordinary roles need — 35° of hue, or 10 points of lightness. The amber had neither.
+ *
  * @author Claude Code
  */
 public final class SyntaxPaletteCheck {
@@ -44,6 +54,26 @@ public final class SyntaxPaletteCheck {
 
     /** Below this, a colour is a grey: it has no hue to collide with. */
     private static final double HAS_A_HUE = 0.2;
+
+    /**
+     * What the refusal red needs against a name it is painted instead of, on one axis or the other.
+     *
+     * <p>Wider than {@link #HUE_APART} on purpose: two ordinary roles sit in different places in a
+     * line and are read in sequence, while these two occupy the SAME place — one column of field
+     * names, some refused and some not — and are told apart only by looking.
+     *
+     * <p>THE LIGHTNESS ARM IS 14 BECAUSE 10 WAS NOT ENOUGH, and only a mutation said so. Two pairs
+     * had to fail this: the dark amber at 28° and 3.7 points, and the light #9C5100 at 28° and 10.4.
+     * The first figure written here was 10, which the dark pair failed and the LIGHT one cleared by
+     * four tenths of a point — and by ΔE2000 the light pair was the closer of the two (18.1 against
+     * 25.4), so the threshold was letting the worse of them through. 14 fails both and still sits
+     * under the 15.9 and 16.1 the palette now holds, the same way {@link #HUE_APART} sits under the
+     * 39° of the roles: it fails a collision, not an ordinary adjustment.
+     */
+    private static final double REFUSAL_HUE_APART = 35, REFUSAL_LIGHTNESS_APART = 14;
+
+    /** The roles a refused name wears this red INSTEAD of: see the field table's {@code ink()}. */
+    private static final int[] PAINTED_WHEN_REFUSED = {1, 2}; // class, field
 
     private static final String[] ROLES = {"keyword", "class", "field", "parameter", "comment"};
 
@@ -84,12 +114,37 @@ public final class SyntaxPaletteCheck {
                         check(String.format("%s and %s are %.0f° apart", ROLES[i], ROLES[j], apart),
                               apart >= HUE_APART);
                     }
+
+                section("And the refusal red is none of them on " + where);
+                Color refusal = Theme.badMark();
+                // IT IS TEXT TOO, and on the same surface as the five: a refused name is a word in the
+                // statement and a row in the field table, not a badge with a fill of its own.
+                double readable = contrast(refusal, background);
+                check(String.format("it can be read at all: %.2f:1", readable), readable >= AA_BODY_TEXT);
+                for (int i : PAINTED_WHEN_REFUSED) {
+                    double apart = hueGap(refusal, colours[i]), lighter =
+                        Math.abs(lightness(refusal) - lightness(colours[i]));
+                    check(String.format("a refused %s is %.0f° and %.1f points from an open one",
+                                        ROLES[i], apart, lighter),
+                          apart >= REFUSAL_HUE_APART || lighter >= REFUSAL_LIGHTNESS_APART);
+                }
             }
         } finally {
             // RESTORED whatever happens: this check shares its JVM with nothing today, and the next
             // one to be added to this file would inherit a flipped theme if it did not.
             Theme.DARK.set(was);
         }
+    }
+
+    /**
+     * HSL lightness, as a percentage, which is what the notes in {@link Theme} are written in.
+     *
+     * <p>JavaFX hands out HSB, where brightness is the top of the colour rather than its middle:
+     * #FFC44D is 100% bright and 65% light. The palette was picked in HSL and the two disagree most
+     * exactly where this check looks — a saturated colour — so it is converted rather than read off.
+     */
+    private static double lightness(Color c) {
+        return c.getBrightness() * (2 - c.getSaturation()) / 2 * 100;
     }
 
     /** The shorter way round the wheel, which is the only distance that means anything here. */

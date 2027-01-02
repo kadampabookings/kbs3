@@ -80,12 +80,12 @@ final class Theme {
     //
     // So the keywords are blue and the parameters purple, which is where they began. The two that
     // sit side by side in the model panel -- a field name and the class its foreign key points at
-    // -- are separated three ways: cool against warm, 134° of hue, and 55% lightness against 67%.
+    // -- are separated three ways: cool against warm, 128° of hue, and 55% lightness against 65%.
     //
     // The comment is the one meant to RECEDE -- the only span saying nothing about the query -- so
     // it is the quietest thing that still clears 4.5:1, and grey here rather than a sixth hue.
     private static final Syntax LIGHT = new Syntax(
-        Color.web("#0033B3"), Color.web("#008060"), Color.web("#9C5100"), Color.web("#6D28D9"),
+        Color.web("#0033B3"), Color.web("#008060"), Color.web("#7F6000"), Color.web("#6D28D9"),
         Color.web("#6A737D"));
 
     // On the dark editor's #2b2b2b: the same ROLES in the same hues as above, re-picked for this
@@ -93,14 +93,14 @@ final class Theme {
     // colour, it is a smudge. The two themes agree about which role owns which hue, because a
     // reader who learns the convention in one should not have to learn it again in the other.
     //
-    // Measured here: keyword 4.80:1, class 6.95:1, field 7.31:1, parameter 6.93:1, comment 4.64:1.
+    // Measured here: keyword 4.80:1, class 6.95:1, field 8.94:1, parameter 6.93:1, comment 4.64:1.
     //
     // THE PARAMETER IS PINK HERE AND VIOLET IN THE LIGHT THEME, which is the one place the two
     // disagree about a hue, and it is not an oversight. Asked for as "lighter"; on #2b2b2b lighter
     // means more contrast (#C586C0 at 65% lightness and 5.09:1 became #FF92D0 at 79% and 6.93:1),
     // and on white it means less. The light theme's equivalent of this move would be a deep rose,
-    // which is not lighter at all, so it keeps the violet it can actually read. It stays 62° from
-    // the field orange and 12 points of lightness above it, the other way round from the classes.
+    // which is not lighter at all, so it keeps the violet it can actually read. It stays 74° from
+    // the field gold and 14 points of lightness above it, the other way round from the classes.
     //
     // THE EDITOR DOES NOT PAINT A THIN STROKE AT FULL STRENGTH, and a measurement of a colour is
     // not a measurement of what lands on screen. Sampled from a screenshot of the real window while
@@ -123,7 +123,7 @@ final class Theme {
     // 4.64:1, so nothing became louder in the swap. The two themes now agree about the comment as
     // they agree about every other role.
     private static final Syntax NIGHT = new Syntax(
-        Color.web("#569CD6"), Color.web("#4EC9B0"), Color.web("#FFA657"), Color.web("#FF92D0"),
+        Color.web("#569CD6"), Color.web("#4EC9B0"), Color.web("#FFC44D"), Color.web("#FF92D0"),
         Color.web("#949494"));
 
     private Theme() {
@@ -230,18 +230,35 @@ final class Theme {
      * table's own background — white, or #2b2b2b in the dark — so they are picked against that instead,
      * and clear 6:1 on each.
      *
-     * <h3>It sits close to the field amber, and that was left alone deliberately</h3>
+     * <h3>It sat close to the field colour, and on 2027-01-02 that pair proved too close</h3>
      *
      * <p>Measured: #F87171 is 168° of hue and 16 points of lightness from the class teal, which is why
-     * a refused CLASS name reads instantly — but only 28° and 3.7 points from the field amber #FFA657,
-     * the closest pair in the palette and the one now side by side in the field table and the
-     * statement pane. Moving the red is not available: the parameter pink is 34° the other way, so
-     * opening one gap closes the other.
+     * a refused CLASS name reads instantly — but it had only 28° and 3.7 points from the field amber
+     * #FFA657, the closest pair in the palette and the one standing side by side in the field table and
+     * the statement pane. Bruno read a column of OPEN History fields as refused ones: every padlock
+     * beside them was the open green and every name was the ordinary amber, and the amber was warm
+     * enough, light enough and near enough to this red to be taken for it.
+     *
+     * <p>THE RED STILL CANNOT MOVE, which is what this note concluded before and it was right. The
+     * parameter pink is 34° the other way and is in fact the nearest thing to this red in the whole
+     * palette — ΔE2000 20.9, against the amber's 25.4 — so going that way closes a gap that is already
+     * tighter. And every red dark enough to separate on LIGHTNESS falls through this palette's 4.5:1
+     * floor on #2b2b2b: #EF4444 is 3.76:1, #E5484D 3.62:1, #E03131 3.14:1. Opening one gap closed the
+     * other, or the floor.
+     *
+     * <p>SO THE FIELD COLOUR MOVED INSTEAD, which the old note never considered because it had only
+     * asked what the red could do: #FFA657 → #FFC44D in the dark theme, #9C5100 → #7F6000 in the light.
+     * That separates the pair on both axes this palette cares about — 40° of hue and 5.7 points of
+     * lightness in the dark (ΔE2000 25.4 → 38.6), 42° and 16.1 points in the light (18.1 → 31.5) — and
+     * it widens the field's other gaps rather than trading one for another: the parameter went 62° →
+     * 74°, the class stayed 128° away, and the field's own contrast went 7.31:1 → 8.94:1 in the dark
+     * while the light one did not move at all (5.85:1 → 5.87:1). {@code SyntaxPaletteCheck} now holds
+     * this pair apart on two axes, so it cannot quietly close again.
      *
      * <p>A strike-through on refused names was built for exactly this and REMOVED on 2026-12-11:
-     * Bruno tried it in the window and found it less readable, not more. The colour alone is the
-     * decision, taken with the measurement in front of us. Do not re-propose the line through the
-     * word; if the pair ever does prove too close to read, the thing to reach for is something else.
+     * Bruno tried it in the window and found it less readable, not more. Do not re-propose the line
+     * through the word — the colour is the decision, and it is now a measured distance rather than an
+     * accepted risk.
      */
     static Color badMark() {
         return DARK.get() ? Color.web("#F87171") : Color.web("#B3261E");
