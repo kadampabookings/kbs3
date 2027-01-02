@@ -113,14 +113,15 @@ public final class ColumnRules {
         "volunteering_date_proposal.action_token_used_at");
 
     /**
-     * The ten columns {@code ClientReadStaffOnlyColumns} denies outside staff: every {@code comment}.
+     * The nine columns {@code ClientReadStaffOnlyColumns} denies outside staff: every {@code comment} but a room's.
      *
      * <p>No comment is read back by the front office — a booker's "special request" goes in once and is
      * read by staff — and free text is assumed to carry special-category data whatever its label. A row
      * rule could not say this: the booking-line scope lets a room owner read a room-mate's whole line,
      * which is rightly theirs to see, and the comment on it is not.
      *
-     * <p>Not in it, deliberately: {@code scheduled_item.comment} and the {@code *_comment_label_id}
+     * <p>Not in it, deliberately: {@code resource_configuration.comment}, which the same file refuses to staff
+     * too (a probe in {@link ClientReadDenyProbes}); {@code scheduled_item.comment} and the {@code *_comment_label_id}
      * columns, which are catalogue text staff write for the public, and {@code lt_test_set.comment},
      * whose table is denied whole — declaring that one here throws at boot.
      */
@@ -132,7 +133,6 @@ public final class ColumnRules {
         "history.comment",
         "list_item.comment",
         "room_cleaning.comment",
-        "resource_configuration.comment",
         "rate.comment",
         "option.document_line_comment");
 

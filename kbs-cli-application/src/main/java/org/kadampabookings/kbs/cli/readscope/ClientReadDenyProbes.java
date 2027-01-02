@@ -311,6 +311,18 @@ public final class ClientReadDenyProbes {
         + " oracle. The one flat deny that shipped with no watch behind it.",
         "select count(1) as n from Organization where bunnyApiKey != null");
 
+    /**
+     * The one {@code comment} refused to staff as well: see {@code ClientReadStaffOnlyColumns}, which declares it.
+     * On a production server older than that switch this probe is answered, which is then the truth about it.
+     */
+    public static final Probe ROOM_SETUP_NOTE = denied(
+        "resource_configuration.comment",
+        "room-setup-note-denied",
+        "That resource_configuration.comment is refused, to staff too. It is a centre's note on its room and can"
+        + " name people, while other organisations' staff read the same set-ups; loadRoomSetupNotes gives the"
+        + " notes to those who may read them.",
+        "select count(1) as n from ResourceConfiguration where comment != null");
+
     // ===== capability columns: testable by equality, never readable ==============================
     //
     // A different refusal path, and worth knowing which when one of these fails. The reader does not
@@ -684,7 +696,7 @@ public final class ClientReadDenyProbes {
     public static List<Probe> all() {
         List<Probe> secrets = List.of(MAGIC_LINK_TABLE, GATEWAY_PARAMETER_TABLE,
                                       ACCOUNT_PASSWORD, ACCOUNT_SALT, ACCOUNT_RESET_TOKEN, SMTP_PASSWORD,
-                                      PUSH_AUTH_KEY, PUSH_P256DH_KEY, BUNNY_API_KEY,
+                                      PUSH_AUTH_KEY, PUSH_P256DH_KEY, BUNNY_API_KEY, ROOM_SETUP_NOTE,
                                       INVITATION_TOKEN, PUSH_ENDPOINT, ARRIVAL_TOKEN,
                                       PROPOSAL_ACTION_TOKEN);
         List<Probe> served = List.of(ACCOUNT_TABLE_STILL_READABLE, INVITATION_TOKEN_STILL_TESTABLE,

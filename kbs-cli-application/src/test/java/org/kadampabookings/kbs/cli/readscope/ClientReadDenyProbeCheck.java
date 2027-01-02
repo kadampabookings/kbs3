@@ -74,13 +74,15 @@ public final class ClientReadDenyProbeCheck {
         Path root = Path.of(args.length > 0 ? args[0] : ".");
         Path authz = root.resolve("modality-fork/modality-crm/modality-crm-server-authz-required-plugin"
                                   + "/src/main/java/one/modality/crm/server/services/authz");
-        // BOTH declaring files, because there are two and the second one arrived after this check did.
+        // EVERY declaring file, because there were two and the second one arrived after this check did.
         // A check that went on reading one of them would pass over twenty-one denies with no probe behind
         // them -- which is precisely the drift it was written to catch, in the one direction it could not
         // see. Any file here that declares is read: a THIRD reason to deny a table will show up without
         // anybody having to remember this line.
         List<Path> sources = List.of(authz.resolve("ClientReadSecrets.java"),
-                                     authz.resolve("ClientReadUnusedTables.java"));
+                                     authz.resolve("ClientReadUnusedTables.java"),
+                                     // For the one comment it denies to staff too; the rest are ColumnRulesCheck's.
+                                     authz.resolve("ClientReadStaffOnlyColumns.java"));
 
         section("The declarations are read out of declare(), not remembered");
         StringBuilder declaringSource = new StringBuilder();
