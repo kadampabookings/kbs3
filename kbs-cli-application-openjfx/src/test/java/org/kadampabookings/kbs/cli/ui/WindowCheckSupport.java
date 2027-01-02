@@ -200,6 +200,76 @@ public final class WindowCheckSupport {
                 collect(child, into);
     }
 
+
+    /**
+     * Whether a clip of this width would cut BETWEEN two letters rather than through one.
+     *
+     * <p>Measured here from scratch, with a ruler of this check's own, so that it says nothing about
+     * HOW the window arrived at the width — only whether the width it arrived at falls where a letter
+     * ends. A clip is a rectangle and knows nothing about letters; left at an arbitrary edge it slices
+     * the straddling glyph down the middle, and half a letter reads as a different letter
+     * ({@code bookedCount} as {@code bookec}, a {@code B} as an {@code E}).
+     *
+     * <p>True when the width lands past the last piece, or in the gap between two of them.
+     */
+    public static boolean betweenLetters(javafx.scene.layout.HBox words, double stop) {
+        for (Node child : words.getChildren()) {
+            javafx.geometry.Bounds where = child.getBoundsInParent();
+            if (where.getMaxX() <= stop + 0.3)
+                continue;                       // this piece is shown whole
+            if (where.getMinX() >= stop - 0.3)
+                return true;                    // and this one is not shown at all
+            if (!(child instanceof javafx.scene.text.Text written))
+                return false;                   // a piece that is not letters, cut in half
+            javafx.scene.text.Text ruler = new javafx.scene.text.Text();
+            ruler.setFont(written.getFont());
+            String said = written.getText();
+            for (int letters = 0; letters <= said.length(); letters++) {
+                ruler.setText(said.substring(0, letters));
+                if (Math.abs(where.getMinX() + ruler.getLayoutBounds().getWidth() - stop) < 0.3)
+                    return true;
+            }
+            return false;
+        }
+        return true;
+    }
+
+
+    /**
+     * Whether a cut at this width kept everything that would have fitted inside that edge.
+     *
+     * <p>The companion to {@link #betweenLetters}, and the half that says the cut is not merely LEGAL
+     * but RIGHT. Landing on a letter's end is satisfied just as well by showing nothing at all, or by
+     * dropping a whole piece the moment one of its letters will not fit — both of which hide text
+     * there was room for, and a mutation run found that both passed a check which only asked about
+     * the boundary.
+     *
+     * <p>Asked as a property rather than by working the answer out a second way: is there ANY letter's
+     * end after the cut and still inside the edge? If there is, more would have fitted.
+     */
+    public static boolean nothingMoreFits(javafx.scene.layout.HBox words, double stop, double edge) {
+        javafx.scene.text.Text ruler = new javafx.scene.text.Text();
+        for (Node child : words.getChildren()) {
+            javafx.geometry.Bounds where = child.getBoundsInParent();
+            if (where.getMinX() > edge + 0.3)
+                break;
+            if (!(child instanceof javafx.scene.text.Text written)) {
+                if (where.getMaxX() > stop + 0.3 && where.getMaxX() <= edge + 0.3)
+                    return false;
+                continue;
+            }
+            ruler.setFont(written.getFont());
+            String said = written.getText();
+            for (int letters = 1; letters <= said.length(); letters++) {
+                ruler.setText(said.substring(0, letters));
+                double ends = where.getMinX() + ruler.getLayoutBounds().getWidth();
+                if (ends > stop + 0.3 && ends <= edge + 0.3)
+                    return false;
+            }
+        }
+        return true;
+    }
+
     /**
      * The row of coloured words inside a painted header or a group cell.
      *

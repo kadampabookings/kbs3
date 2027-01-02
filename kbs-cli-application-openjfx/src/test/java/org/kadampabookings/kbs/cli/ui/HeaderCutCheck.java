@@ -90,9 +90,39 @@ public class HeaderCutCheck {
         // cut a header the same way, not that either of them uses any particular string.
         check("it is the mark a plain header would have used: " + (mark == null ? "-" : mark.getText()),
               mark != null && new Label().getEllipsisString().equals(mark.getText()));
-        check("and the clip stops where the mark starts, so neither is drawn over the other",
-              mark != null && room != null
-              && Math.abs(room.getWidth() + mark.prefWidth(-1) - 60) < 1);
+        check("the two together still fit the column, so neither is drawn over the other",
+              mark != null && room != null && room.getWidth() + mark.prefWidth(-1) <= 60.5);
+        // HALF A LETTER IS A DIFFERENT LETTER. A clip is a rectangle and knows nothing about letters,
+        // so at an arbitrary edge it slices the straddling glyph down the middle: `organization.name`
+        // came out as `organizatic` and `bookedCount` as `bookec`, each reading as a name that exists.
+        // Found by opening the window on 2027-01-02, not by this check, which is why it is here now.
+        //
+        // SWEPT, because whether any ONE width cuts mid-glyph is an accident of the name and the font:
+        // written against 60 alone this passed on the broken build, 60 happening to fall where a
+        // letter ended. The negative control underneath is what the sweep is for.
+        int tried = 0, whole = 0, sliced = 0, flush = 0;
+        for (double wide = 40; wide <= 180; wide += 3) {
+            header.resize(wide, 20);
+            header.layout();
+            if (!mark.isVisible())
+                continue;
+            tried++;
+            double stop = room.getWidth(), edge = wide - mark.prefWidth(-1);
+            if (WindowCheckSupport.betweenLetters(words, stop)
+                && WindowCheckSupport.nothingMoreFits(words, stop, edge))
+                whole++;
+            if (Math.abs(mark.getLayoutX() + mark.getTranslateX() - (words.getLayoutX() + stop)) < 1)
+                flush++;
+            if (!WindowCheckSupport.betweenLetters(words, edge))
+                sliced++;
+        }
+        check("cut at " + tried + " widths, and at every one the clip lands where a letter ends"
+              + " with nothing more that would have fitted: " + whole, tried > 20 && whole == tried);
+        check("and at every one the mark begins where the clip stops: " + flush, flush == tried);
+        check("while the edge it used to stop at would have sliced one at " + sliced + " of them",
+              sliced > 0);
+        header.resize(60, 20);
+        header.layout();
 
         section("4. A cut name starts at its own beginning");
         // CENTRED, a name too long for its column loses its first letters as well as its last --

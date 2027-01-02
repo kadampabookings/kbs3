@@ -113,11 +113,52 @@ public class CellCutCheck {
         check("there is a mark, and it is shown", mark != null && mark.isVisible());
         check("it is the same one a plain cell beside it would use: " + mark.getText(),
               new Label().getEllipsisString().equals(mark.getText()));
-        check(String.format("the clip stops where the mark starts: %.1f + %.1f vs %.1f",
+        check(String.format("the two together still fit the cell: %.1f + %.1f vs %.1f",
                             clip.getWidth(), mark.prefWidth(-1), box.getWidth()),
-              Math.abs(clip.getWidth() + mark.prefWidth(-1) - box.getWidth()) < 1.5);
+              clip.getWidth() + mark.prefWidth(-1) <= box.getWidth() + 0.5);
+        check(String.format("and the mark begins exactly where the clip stops: %.1f vs %.1f",
+                            mark.getLayoutX() + mark.getTranslateX(), words.getLayoutX() + clip.getWidth()),
+              Math.abs(mark.getLayoutX() + mark.getTranslateX()
+                       - (words.getLayoutX() + clip.getWidth())) < 1);
         check("and the words start at the left, so the FIRST member is the one kept",
               words.getAlignment() == Pos.CENTER_LEFT);
+
+        section("2b. And the cut falls between two letters, not through one");
+        // HALF A LETTER IS A DIFFERENT LETTER, which is the whole of this section. Found by opening
+        // the window rather than by any check: `United Kingdom of Great B` with the B sliced down its
+        // stem reads as an E, and nothing on screen says otherwise. The plain cell in the same row,
+        // truncated by JavaFX itself, has always stopped at a whole character.
+        //
+        // AT A RANGE OF WIDTHS, NOT ONE, and that is not thoroughness for its own sake: whether any
+        // single width cuts mid-glyph is an accident of the string and the font. Written against one
+        // width this section passed on the broken build, because that width happened to land on a
+        // letter's end. The sweep is what makes the negative control below mean anything.
+        int tried = 0, whole = 0, sliced = 0, flush = 0;
+        for (double wide = 130; wide <= 330; wide += 7) {
+            settle(stage, grid, wide);
+            StackPane at = (StackPane) cellWithABox(grid).getGraphic();
+            HBox said = wordsIn(at);
+            Text says = markOf(at);
+            if (says == null || !says.isVisible())
+                continue;                       // not cut at this width: nothing to land anywhere
+            tried++;
+            double stop = ((Rectangle) said.getClip()).getWidth(), edge = at.getWidth() - says.prefWidth(-1);
+            if (WindowCheckSupport.betweenLetters(said, stop)
+                && WindowCheckSupport.nothingMoreFits(said, stop, edge))
+                whole++;
+            if (Math.abs(says.getLayoutX() + says.getTranslateX() - (said.getLayoutX() + stop)) < 1)
+                flush++;
+            // What the clip used to stop at: the box less the mark, wherever in a letter that fell.
+            if (!WindowCheckSupport.betweenLetters(said, edge))
+                sliced++;
+        }
+        check("cut at " + tried + " widths, and at every one the clip lands where a letter ends"
+              + " with nothing more that would have fitted: " + whole, tried > 10 && whole == tried);
+        check("and at every one the mark begins where the clip stops: " + flush, flush == tried);
+        // THE NEGATIVE CONTROL. Without it this section passes on a build that never moved the clip
+        // at all, which is exactly what happened the first time it was written.
+        check("while the edge it used to stop at would have sliced one at " + sliced + " of them",
+              sliced > 0);
 
         section("3. A group that fits is not marked at all");
         settle(stage, grid, 640);

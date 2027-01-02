@@ -15532,8 +15532,11 @@ public final class KbsCliUiApplication extends Application {
             // graphic that may be shrunk and was handing this box the room it had all along. Set for
             // both regardless, so what the box does does not depend on which of the two laid it out.
             setMinWidth(0);
-            getChildren().addAll(words, more);  // the mark over the last letter it stands in for
-            StackPane.setAlignment(more, Pos.CENTER_RIGHT);
+            getChildren().addAll(words, more);
+            // PLACED BY HAND IN layoutChildren, not pinned to the far edge: the clip now stops at a
+            // whole letter, which is usually short of the edge, and a mark left at the edge would float
+            // a letter's width away from the word it stands in for.
+            StackPane.setAlignment(more, Pos.CENTER_LEFT);
         }
 
         @Override
@@ -15546,11 +15549,96 @@ public final class KbsCliUiApplication extends Application {
             words.setAlignment(cut ? Pos.CENTER_LEFT : whenItFits);
             more.setVisible(cut);
             super.layoutChildren();
-            // The clip stops where the mark begins, so the mark is never drawn on top of the letter it
-            // is standing in for.
-            room.setWidth(Math.max(0, cut ? have - more.prefWidth(-1) : have));
+            // A CLIP IS A RECTANGLE, AND A RECTANGLE KNOWS NOTHING ABOUT LETTERS. Left at the edge it
+            // slices whichever glyph straddles that edge down the middle -- and half a letter is not a
+            // letter that is missing, it is a DIFFERENT letter. Found by opening the window and
+            // looking, 2027-01-02: `bookedCount` cut to `bookec`, `organization.name` to
+            // `organizatic`, and a country whose `B` was left reading as an `E`. The plain cell beside
+            // it, truncated by JavaFX itself, never does this -- it stops at a whole character -- so
+            // the clip is pulled back to one too. The mark still begins where the clip stops.
+            double stop = Math.max(0, cut ? wholeLettersBefore(words, have - more.prefWidth(-1)) : have);
+            room.setWidth(stop);
             room.setHeight(getHeight());
+            more.setTranslateX(cut ? stop : 0);
         }
+    }
+
+
+    /**
+     * Where a clip must stop so that it cuts BETWEEN letters and not through one.
+     *
+     * <p>Walks the pieces to the one the edge falls inside and asks how much of it fits whole. A piece
+     * that ends before the edge is kept entire; a piece that starts after it is dropped entire; only
+     * the one that straddles is measured, and only that one costs anything — a binary search over its
+     * characters, about six measurements for a name of any length anyone writes.
+     *
+     * <p>Not a piece of text: a piece that is not letters (none is drawn here today) is kept whole or
+     * dropped whole, because there is no sensible half of it.
+     */
+    private static double wholeLettersBefore(HBox words, double edge) {
+        if (edge <= 0)
+            return 0;
+        double ends = 0;
+        for (Node child : words.getChildrenUnmodifiable()) {
+            javafx.geometry.Bounds where = child.getBoundsInParent();
+            // A THIRD OF A PIXEL IS NOT A LETTER. A piece's drawn bounds and the width its own letters
+            // measure to differ by a fraction, so an exact comparison here drops the last character of
+            // a piece that ends within a rounding error of the edge -- which showed up as two widths
+            // in thirty where more would have fitted than was kept.
+            if (where.getMaxX() <= edge + 0.5) {
+                ends = where.getMaxX();
+                continue;
+            }
+            if (where.getMinX() >= edge)
+                return ends;
+            if (child instanceof javafx.scene.text.Text written)
+                return where.getMinX() + widestPrefix(written, edge - where.getMinX());
+            return Math.max(ends, where.getMinX());
+        }
+        return edge;
+    }
+
+    /** How much of this piece's text fits in that much room, measured to the end of a whole character. */
+    private static double widestPrefix(javafx.scene.text.Text written, double room) {
+        String said = written.getText();
+        if (said == null || said.isEmpty())
+            return 0;
+        javafx.scene.text.Text ruler = ruler();
+        // THE PIECE'S OWN FONT, not the default one: these pieces are bold where the grid is bold and
+        // the lexer's palette sets no size, so a ruler in the default font would measure a different
+        // string every time and cut in the wrong place.
+        ruler.setFont(written.getFont());
+        int fits = 0;
+        for (int low = 0, high = said.length(); low <= high; ) {
+            int middle = (low + high) / 2;
+            ruler.setText(said.substring(0, middle));
+            if (ruler.getLayoutBounds().getWidth() <= room + 0.5) {
+                fits = middle;
+                low = middle + 1;
+            } else
+                high = middle - 1;
+        }
+        // A CHARACTER AND A CODE UNIT ARE NOT THE SAME THING. Nothing in this window writes outside the
+        // basic plane today, but a name that did would be cut between the two halves of one character,
+        // which draws as the replacement glyph -- a worse lie than the half letter this fixes.
+        if (fits > 0 && Character.isHighSurrogate(said.charAt(fits - 1)))
+            fits--;
+        ruler.setText(said.substring(0, fits));
+        return ruler.getLayoutBounds().getWidth();
+    }
+
+    private static javafx.scene.text.Text ruler;
+
+    /**
+     * A text node that is never shown, kept only to measure with.
+     *
+     * <p>Lazily, for the reason {@link #cutMark()} is: this class is loaded long before the toolkit is
+     * up, and a node built at class-loading time would be built against no toolkit at all.
+     */
+    private static javafx.scene.text.Text ruler() {
+        if (ruler == null)
+            ruler = new javafx.scene.text.Text();
+        return ruler;
     }
 
     /**
